@@ -815,4 +815,21 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         $catalog = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'capture/postgresql.sql'))
         $catalog | Should -Match ([regex]::Escape('ON w.start_time = s.start_time AND w.query_id = s.query_id'))
     }
+
+    It 'measures a plan change''s before from the earlier plans'' own rows, takes a plan that comes back, and reports a forcing alone (R1)' {
+        # The coordinator's decision R1 (2026-11-24): in the showcase, the lookup runs only in its plan-regression runs, so
+        # cycle 2's plan A runs about 3 minutes before the switch, at most 1 whole interval, and cycle 3's plan B ran in
+        # cycle 2, inside the read. Query Store's rows are per plan, with their first and last executions, so the earlier
+        # plan's row in the switch's interval is measured before it when its last execution ended by then.
+        $readme = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'README.md'))
+        $claims = [regex]::Match($readme, '(?s)- \*\*What a reader may claim,\*\*.*?(?=\r?\n- \*\*Plans:\*\*)').Value
+        $claims | Should -Not -BeNullOrEmpty
+        $claims | Should -Match ([regex]::Escape('before and after a plan change come from intervals wholly before or after the new plan''s first execution, or from an earlier plan''s row in the interval that holds it whose last execution ended by then (below); an interval with both plans is mixed, and named so;'))
+        $claims | Should -Match ([regex]::Escape('counts as before when its last execution ended no later than 5 seconds after that first one: the executions still in flight at the switch'))
+        $claims | Should -Match ([regex]::Escape('A comparison needs 2 such intervals, or at least 100 of the earlier plans'' executions in them; otherwise the new plan''s figures are stated, never compared'))
+        $claims | Should -Match ([regex]::Escape('**a plan that comes back** is a change, as a new plan is'))
+        $claims | Should -Match ([regex]::Escape('Its before is the other plans'' executions between its last earlier execution and its return, by the same rows and the same 5 seconds at each end; it''s named as a plan that came back, never as new'))
+        $claims | Should -Match ([regex]::Escape('**a forcing** (QS-PLAN-FORCED), by hand or by automatic plan correction, is a finding of its own, with the forced plan''s figures after, whether or not a regression is found'))
+        $claims | Should -Not -Match ([regex]::Escape('wholly before or after the new plan''s first execution; an interval with both plans is mixed'))
+    }
 }
