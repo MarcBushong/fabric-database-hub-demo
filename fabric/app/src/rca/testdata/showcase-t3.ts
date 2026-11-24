@@ -6,7 +6,7 @@
 //   Cycle 3 (minutes 75 to 85, 2 sessions): the run unforces plan A at its start, plan A to 35 % of it, plan B back at
 //   15:18:30 with cycle 2's plan ID, and automatic plan correction forces plan A again in the same interval.
 
-import { emptySidecar, type QueryEvent, type QueryPlan, type QueryStat, type SidecarEvidence } from "../sidecar";
+import { emptySidecar, type QueryEvent, type QueryPlan, type QueryStat, type QueryWait, type SidecarEvidence } from "../sidecar";
 
 /** The lookup's query and its two plans. */
 export const SHOWCASE = { lookup: "412", a: "31", b: "58" } as const;
@@ -54,6 +54,19 @@ export const showcasePlan = (planId: string, read: string, extra: Partial<QueryP
 
 /** A Query Store event of the lookup's plan A, seen between `from` and `at`. */
 export const showcaseEvent = (kind: QueryEvent["kind"], from: string, at: string, extra: Partial<QueryEvent>): QueryEvent => ({ target: "T3", kind, from: showcaseAt(from), at: showcaseAt(at), queryId: SHOWCASE.lookup, planId: SHOWCASE.a, ...extra });
+
+/** A wait category's total for a plan of a query in Query Store's 15-minute interval from `interval`, read 2 minutes after it. */
+export function showcaseWait(queryId: string, planId: string, interval: string, category: string, waitMs: number): QueryWait {
+    const start = showcaseAt(interval);
+    return { target: "T3", capturedAt: new Date(start.getTime() + 17 * 60_000), intervalStart: start, intervalEnd: new Date(start.getTime() + 15 * 60_000), queryId, planId, category, waitMs };
+}
+
+/** Cycle 3's log-rate-pressure run's writer, query 640, with its Log Rate Governor waits, in the interval from 15:15. */
+export function showcaseLogWriter(s: SidecarEvidence): SidecarEvidence {
+    s.stats.push(showcaseStat("7", "15:15:00", 1_200, 3.5, "15:15:02", "15:29:58", "640", "INSERT INTO care.visit_notes (visit_id, note) VALUES (?, ?)"));
+    s.waits.push(showcaseWait("640", "7", "15:15:00", "Log Rate Governor", 48_000));
+    return s;
+}
 
 /** Cycle 2, with plan A's last execution before the switch ending at `aLast`. */
 export function showcaseCycle2(aLast = "14:32:58"): SidecarEvidence {

@@ -1,8 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { analyzeQueries, notInHistoryYet, QS_EVIDENCE_FIX, QS_RETENTION_DAYS, type QueryIncident } from "./queries";
-import { emptySidecar, type QueryCoverage, type QueryWait, type SidecarEvidence } from "./sidecar";
+import { emptySidecar, type QueryCoverage, type SidecarEvidence } from "./sidecar";
 import { fixtureSidecar, namesAScenario, readContractText } from "./testdata/contract";
-import { SHOWCASE, showcaseAt, showcaseCycle2, showcaseCycle3, showcaseHms, showcasePlan, showcaseStat, showcaseSteady } from "./testdata/showcase-t3";
+import { SHOWCASE, showcaseAt, showcaseCycle2, showcaseCycle3, showcaseHms, showcaseLogWriter, showcasePlan, showcaseStat, showcaseSteady, showcaseWait } from "./testdata/showcase-t3";
 
 const at = (text: string) => new Date(`2026-11-${text}Z`);
 const NOW = at("21T12:00:00");
@@ -136,14 +136,12 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
     const incident = (family: string, start: string, end: string): QueryIncident => ({ family, start: day(start), end: day(end), last: day(end) });
     const cpu = (start: string, end: string) => incident("cpu", start, end);
     const analyze = (sidecar: SidecarEvidence, from: string, to: string, inc?: QueryIncident) => analyzeQueries({ target: "T3", from: day(from), to: day(to), sidecar, now: day("23:00:00"), incident: inc });
-    /** A wait category's total for a plan of a query in Query Store's 15-minute interval from `interval`. */
-    const wait = (queryId: string, planId: string, interval: string, category: string, waitMs: number): QueryWait => {
-        const start = day(interval);
-        return { target: "T3", capturedAt: new Date(start.getTime() + 17 * 60_000), intervalStart: start, intervalEnd: new Date(start.getTime() + 15 * 60_000), queryId, planId, category, waitMs };
-    };
+    const wait = showcaseWait;
+    const severityOf = (a: ReturnType<typeof analyze>) => a.findings.find((f) => f.ruleId === "QS-PLAN-REGRESSION")?.severity;
 
     it("cycle 2: compares plan B with plan A's row in the switch's interval, whose last execution ended by plan B's first, and says so", () => {
         const a = analyze(cycle2(), "14:33:30", "14:56:00", cpu("14:33:30", "14:56:00"));
+        expect(severityOf(a)).toBe("critical");
         expect(a.details.planChanges.map((c) => [c.newPlan.planId, c.kind, c.regression])).toEqual([
             [B, "new", true],
             [A, "came-back", false],
@@ -268,12 +266,10 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(quiet.details.planChanges[0]).toMatchObject({ newPlan: { planId: B }, kind: "came-back", regression: true });
         expect(quiet.findings.map((f) => f.ruleId)).toEqual(expect.arrayContaining(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]));
         expect(quiet.rootCause).toBeNull();
+        expect(severityOf(quiet)).toBe("warning");
         expect(quiet.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
         // With the writer that waited on the log rate governor in Query Store: QS-WAITS is the cause, and the return a finding.
-        const s = cycle3();
-        s.stats.push(qs("7", "15:15:00", 1_200, 3.5, "15:15:02", "15:29:58", "640", "INSERT INTO care.visit_notes (visit_id, note) VALUES (?, ?)"));
-        s.waits.push(wait("640", "7", "15:15:00", "Log Rate Governor", 48_000));
-        const writer = analyze(s, "15:24:00", "15:30:00", logRate);
+        const writer = analyze(showcaseLogWriter(cycle3()), "15:24:00", "15:30:00", logRate);
         expect(writer.rootCause?.ruleIds).toEqual(["QS-WAITS"]);
         expect(writer.rootCause?.statement).toContain('query 640 ("INSERT INTO care.visit_notes (visit_id, note) VALUES (?, ?)") 48,000 ms');
         expect(writer.findings.map((f) => f.ruleId)).toContain("QS-PLAN-REGRESSION");
@@ -283,18 +279,30 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(analyze(cycle3(), "15:24:00", "15:30:00").rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
     });
 
-    it("makes it the cause of a wait class's incident when its query is among that class's top waiters: cycle 3's parallel scan", () => {
+    it("makes it the cause of a wait class's incident when its query waited most in that class: cycle 3's parallel scan", () => {
         const parallelism = incident("parallelism", "15:19:00", "15:25:00");
         const s = cycle3();
         s.waits.push(wait(LOOKUP, B, "15:15:00", "Parallelism", 9_400));
         const a = analyze(s, "15:18:00", "15:25:00", parallelism);
         expect(a.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        expect(severityOf(a)).toBe("critical");
         expect(a.recommendations.map((r) => r.id)).toEqual(expect.arrayContaining(["CPU-FORCE-PLAN", "PAR-MAXDOP"]));
         // Only a CPU incident's rise is the CPU's.
         expect(a.rootCause?.statement).not.toContain("The CPU rose");
         expect(a.rootCause?.statement).toContain("Automatic tuning recommended forcing the earlier plan for the same query.");
         // Without its waits in Query Store, the same incident's cause isn't the regression.
         expect(analyze(cycle3(), "15:18:00", "15:25:00", parallelism).rootCause).toBeNull();
+        // The re-check of 17b36ed1: among the waiters, but not the top one, and under half of the class's wait time: a finding.
+        // The top waiter, ahead of the steady query's 9,000 ms, it's the cause again.
+        const second = (steadyMs: number) => {
+            const t = cycle3();
+            t.waits.push(wait(LOOKUP, B, "15:15:00", "Parallelism", 9_400), wait("377", "12", "15:15:00", "Parallelism", steadyMs));
+            return analyze(t, "15:18:00", "15:25:00", parallelism);
+        };
+        expect(second(12_000).rootCause?.ruleIds).toEqual(["QS-WAITS"]);
+        expect(severityOf(second(12_000))).toBe("warning");
+        expect(second(12_000).recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        expect(second(9_000).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
     });
 
     // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the

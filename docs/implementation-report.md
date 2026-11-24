@@ -9842,7 +9842,7 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
   - Two plans side by side, 300 executions an interval each, 7 s apart at every boundary, by turns: no change.
 - On ef670638's `queries.ts`, the 6 cases fail as the review says: the log rate's cause, "The CPU rose" in a parallelism incident, explain_incident's second "came back to plan 58", the return to the usual plan, the later return's, and the plans side by side.
 - Mutations, each alone, each failing its cases: a regression always a cause (3 cases), "The CPU rose" for any family (1), CPU-FORCE-PLAN for any incident (1), the regression's forcing only as a cause (1), the edge rows as intervals (4), no usual-plan rule (1), a return with no before (8), the latest change winning (1), and the latest when none can be compared (1). R1's own again: no switch row (4), no executions path (11), no comeback (6), and no forcing of its own (1).
-- `npm run verify` runs on this commit at 13:00, after the final proof's deploys on this PC; its result is in the handoff.
+- `npm run verify`: on the re-check's commit, below.
 - markdownlint: clean.
 
 **Risks.**
@@ -9852,3 +9852,32 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 - A return to the usual plan, after a regression that began before the hour asked about, isn't named a regression: the hour before ran mostly on it.
 
 **What its live check needs.** Final tests' Run all session: in cycle 3, plan 58's return is the cause of T3's CPU incident, when there is one, and never of the log-rate incident after it.
+
+### The re-check of 17b36ed1: explain_queries' incident, and the top waiter (2026-11-24)
+
+**Why.** The re-check of 17b36ed1 was SHIP WITH FIXES, with one High and one Low.
+
+- **High:** `explain_queries` tied only a CPU incident to its minutes (`cpuIncidentIn`), so minutes with a wait-class incident and no CPU incident had none, and a regression in their read was their cause. Over cycle 3's log-rate minutes after its CPU incident's end, 15:26 to 15:30, "query 412 came back to plan 58 … 84 times" was their cause, at high confidence, and QS-WAITS didn't run. The playbook and explain_incident's log-rate cause send the chat to `explain_queries`.
+- **Low:** "among the top waiters" took any of the 3 queries that waited most, with any wait.
+
+**Work summary.**
+
+1. `explain_queries` answers to the incident in its minutes on the target (`incidentIn`, in `fabric/app/src/rca/explain-queries.ts`): its CPU incident, otherwise its earliest wait-class incident, otherwise its earliest incident of another signal. Only minutes with no incident on the target have none, and there a regression is their cause, as before. With a wait-class incident, QS-WAITS runs, as in explain_incident's analysis of it; with a blocking chain's, QS-LOCK-WAITS.
+2. A regression is the cause of a wait class's incident only when its query waited most in that class's Query Store category: the top waiter, or more than half of the category's wait time, over the query's logins.
+3. QS-PLAN-REGRESSION is critical as a cause, and a warning as a finding beside another incident's cause.
+
+**Changed files.** `fabric/app/src/rca/explain-queries.ts`, `fabric/app/src/rca/explain-queries.test.ts`, `fabric/app/src/rca/queries.ts`, `fabric/app/src/rca/queries.test.ts`, `fabric/app/src/rca/testdata/showcase-t3.ts`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `queries.test.ts`, `explain-queries.test.ts`, and `tools-query-store.test.ts`: 56 passed.
+  - `explain_queries` over cycle 3's 15:26 to 15:30, with its CPU and log-rate incidents: no cause, the return a warning, and no CPU-FORCE-PLAN. With the writer's Log Rate Governor waits, QS-WAITS is the cause, with LOG-BATCH. Over 15:19 to 15:26, the CPU incident's minutes, the return is its cause. In a blocking chain's minutes, a warning. In minutes with an incident only on another target, the return is their cause, as before.
+  - `incidentIn`: the CPU incident over an earlier wait class's and blocking chain's, the wait class's over an earlier blocking chain's, the blocking chain alone, and none for another target's incident.
+  - Cycle 3's parallelism incident, with the steady query's 12,000 ms of Parallelism waits ahead of the lookup's 9,400: QS-WAITS is the cause, and the return a warning. Behind 9,000, the lookup is the top waiter, and the return the cause.
+- Mutations, each alone, each failing its cases: `explain_queries` tying only a CPU incident (1 case), no incident of another signal (2), no wait-class preference (1), any of the top 3 waiters (1), and always critical (3).
+- `npm run verify` in `fabric/app` runs on this commit at 13:00, after the final proof's deploys on this PC, at below-normal priority; its result is in the handoff. markdownlint: clean.
+
+**Risks.**
+
+- `explain_queries` over minutes with a wait-class or blocking incident gives that incident's analysis, as explain_incident's: the top queries are in its details rather than a QS-TOP-CPU finding.
+- Of several incidents in the minutes, the CPU incident is taken first: a regression in minutes with both a CPU and a log-rate incident is their cause, as the CPU's.

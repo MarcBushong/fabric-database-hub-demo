@@ -7,9 +7,9 @@
 //                           back then after another of its plans ran, at 3 times or more the per-execution CPU (on
 //                           PostgreSQL, time) of its query's other plans before it, from their own rows: 2 whole
 //                           intervals, or at least 100 of their executions; never a return to the plan that ran most of
-//                           its query's executions in the hour before. The root cause with no incident, of a CPU or
-//                           connections incident, or of a wait class's when its query is among that class's top waiters;
-//                           otherwise a finding
+//                           its query's executions in the hour before. The root cause with no incident in the minutes, of
+//                           a CPU or connections incident, or of a wait class's when its query waited most in that
+//                           class's category; otherwise a finding, a warning
 //   QS-PLAN-FORCED          a plan forced (manually, or by automatic plan correction), with its figures after: a finding
 //                           of its own, and in a regression's cause too when the same query regressed
 //   QS-TOP-CPU              the top queries by CPU (on PostgreSQL, by time, all its Query Store records), each with its
@@ -871,6 +871,9 @@ const WAIT_CATEGORIES: Readonly<Record<string, { category: string; figure?: keyo
     network: { category: "Network IO", rec: "NET-CLIENT" },
 };
 
+/** Whether an incident's family is a wait class, whose queries QS-WAITS names by its Query Store category. */
+export const isWaitClass = (family: string): boolean => Object.prototype.hasOwnProperty.call(WAIT_CATEGORIES, family);
+
 const queryName = (v: { queryId: string; module?: string; statement?: string; login?: string }) => {
     const what = v.module ? ` (${v.module})` : v.statement ? ` ("${v.statement.length > 72 ? `${v.statement.slice(0, 72).trimEnd()}…` : v.statement}")` : "";
     return `query ${v.queryId}${what}${v.login ? `, run by ${v.login}` : ""}`;
@@ -968,23 +971,26 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     };
     const forcedFinding = (forced: ForcingView, text: string): Finding => ({ ruleId: "QS-PLAN-FORCED", target, title: `Plan ${forced.planId} forced ${forcedHow(forced)}`.trim(), detail: text, severity: "info", evidence: [ref(new Date(forced.at), text, "RCA Query Events")] });
 
-    // The incident's wait class, when it's one, and the queries that waited most in its Query Store category (QS-WAITS's).
+    // The incident's wait class, when it's one, and the queries that waited in its Query Store category, most first (QS-WAITS's).
     const family = input.incident?.family;
     const waitFamily = family ? WAIT_CATEGORIES[family] : undefined;
-    const topWaiters =
+    const waiters =
         waitFamily && recorded === "yes" && kind === "sql"
             ? queryViews(w, plans, from, to, "waits")
                   .map((q) => ({ q, waitMs: q.waits.filter((x) => x.category === waitFamily.category).reduce((n, x) => n + x.waitMs, 0) }))
                   .filter((x) => x.waitMs > 0)
                   .sort((a, b) => b.waitMs - a.waitMs)
-                  .slice(0, 3)
             : [];
-    // A regression is the root cause with no incident (a viewer's window, as explain_queries asks without a CPU incident in
-    // it), of a CPU or connections incident, as QS-TOP-CPU is, and of a wait class's when its query is among that class's
-    // top waiters. Of any other incident, a wait class's it didn't wait in, a blocking chain's, or a deadlock's, it's a
-    // finding alone (the review of ef670638: T3's log-rate incident took the lookup's return to its scan for its cause,
-    // though the lookup only reads).
-    const regressionCauses = (queryId: string) => !family || family === "cpu" || family === "connections" || topWaiters.some((x) => x.q.queryId === queryId);
+    const topWaiters = waiters.slice(0, 3);
+    const waitTotal = waiters.reduce((n, x) => n + x.waitMs, 0);
+    // Its query waited most in the category: the top waiter, or more than half of its wait time, over the query's logins.
+    const waitedMost = (queryId: string) => waiters[0]?.q.queryId === queryId || 2 * waiters.filter((x) => x.q.queryId === queryId).reduce((n, x) => n + x.waitMs, 0) > waitTotal;
+    // A regression is the root cause with no incident in the minutes (explain_queries' window with no episode on the target),
+    // of a CPU or connections incident, as QS-TOP-CPU is, and of a wait class's when its query waited most in that class's
+    // category. Of any other incident, a wait class's it waited less in, a blocking chain's, or a deadlock's, it's a finding
+    // alone (the review of ef670638: T3's log-rate incident took the lookup's return to its scan for its cause, though the
+    // lookup only reads; the re-check of 17b36ed1: a third of three waiters, with any wait, counted).
+    const regressionCauses = (queryId: string) => !family || family === "cpu" || family === "connections" || waitedMost(queryId);
 
     // QS-PLAN-REGRESSION, with its forcing (QS-PLAN-FORCED) in its cause when the capture saw one.
     const regression = changes.find((c) => c.regression);
@@ -1035,7 +1041,8 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         const title = cameBack
             ? `Plan ${n.planId} of query ${regression.queryId} came back: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} ${beforeNames}'s before it`
             : `Plan ${n.planId} of query ${regression.queryId}: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} its earlier plan's`;
-        findings.push({ ruleId: "QS-PLAN-REGRESSION", target, title, detail: statement, severity: "critical", evidence });
+        // Critical as a cause; a finding beside another incident's cause is a warning (the re-check of 17b36ed1).
+        findings.push({ ruleId: "QS-PLAN-REGRESSION", target, title, detail: statement, severity: isCause ? "critical" : "warning", evidence });
         regressionForcing = forcings.find((f) => f.kind === "forced" && f.queryId === regression.queryId && f.planId !== n.planId);
         if (regressionForcing) {
             const text = forcingWords(regressionForcing, n);
