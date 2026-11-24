@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { analyzeQueries, notInHistoryYet, QS_EVIDENCE_FIX, QS_RETENTION_DAYS, type QueryIncident } from "./queries";
-import { emptySidecar, type QueryCoverage, type QueryEvent, type QueryPlan, type QueryStat, type SidecarEvidence } from "./sidecar";
+import { emptySidecar, type QueryCoverage, type QueryWait, type SidecarEvidence } from "./sidecar";
 import { fixtureSidecar, namesAScenario, readContractText } from "./testdata/contract";
+import { SHOWCASE, showcaseAt, showcaseCycle2, showcaseCycle3, showcaseHms, showcasePlan, showcaseStat, showcaseSteady } from "./testdata/showcase-t3";
 
 const at = (text: string) => new Date(`2026-11-${text}Z`);
 const NOW = at("21T12:00:00");
@@ -64,17 +65,17 @@ describe("Query Store's rules: T3's plan regression (t3-plan-regression)", () =>
         expect(a.rootCause?.statement).not.toContain("a new plan");
     });
 
-    it("compares with 2 of the earlier plans' intervals, or at least 100 of their executions, and otherwise states the new plan's figures, never compared (R1)", () => {
+    it("compares with 2 of the earlier plans' whole intervals, or at least 100 of their executions, and otherwise states the new plan's figures, never compared (R1)", () => {
         const s = fixtureSidecar("t3");
         s.stats = s.stats.filter((r) => r.intervalStart.getTime() >= at("20T16:45:00").getTime());
         // One whole interval of plan 31's before plan 58's first execution, with 1,192 executions: enough to compare.
         const one = t3(s);
-        expect(one.details.planChanges[0]).toMatchObject({ newPlan: { planId: "58" }, beforeSize: { intervals: 1, executions: 1192, compared: true }, regression: true });
+        expect(one.details.planChanges[0]).toMatchObject({ newPlan: { planId: "58" }, beforeSize: { wholeIntervals: 1, executions: 1192, compared: true }, regression: true });
         expect(one.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
         // The same interval with 60: stated, never compared.
         s.stats = s.stats.map((r) => (r.planId === "31" && r.intervalStart.getTime() === at("20T16:45:00").getTime() ? { ...r, executions: 60, cpuMs: 126 } : r));
         const few = t3(s);
-        expect(few.details.planChanges[0]).toMatchObject({ times: null, regression: false, beforeSize: { intervals: 1, executions: 60, compared: false } });
+        expect(few.details.planChanges[0]).toMatchObject({ times: null, regression: false, beforeSize: { wholeIntervals: 1, executions: 60, compared: false } });
         expect(few.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
         expect(few.findings.map((f) => f.ruleId)).not.toContain("QS-PLAN-REGRESSION");
         // A query's own baseline (its top-list change) still needs 2 intervals in the hour before.
@@ -121,69 +122,25 @@ describe("Query Store's rules: T3's plan regression (t3-plan-regression)", () =>
     });
 });
 
-// R1 (2026-11-24; rca/README.md, What a reader may claim): T3's showcase regression, by the showcase's own timing
-// (scenarios/activity-profiles.json's showcase, scenarios/plan-regression/README.md) in a session from 14:00 UTC. The lookup
-// runs only in its plan-regression runs, and T3's Query Store intervals are 15 minutes. Cycle 2, the agent beat (minutes 30
-// to 60, 6 sessions): plan A from 14:30 to the switch at 14:33, the other sessions quiet from 2 s before it to 5 s after;
-// plan B from 14:33; plan A forced by hand at 85 % of the run, 14:55:30; the run's end at 15:00. Cycle 3 (minutes 75 to 85, 2
-// sessions): the run unforces plan A at its start, plan A to 35 % of it, plan B back at 15:18:30 with cycle 2's plan ID, and
-// automatic plan correction forces plan A again in the same interval.
+// R1 (2026-11-24; rca/README.md, What a reader may claim), and the review of ef670638: T3's showcase regression, by the
+// showcase's own timing (testdata/showcase-t3.ts).
 describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
-    const day = (hms: string) => new Date(`2026-11-24T${hms}Z`);
-    const [LOOKUP, A, B] = ["412", "31", "58"];
-    /** One plan's row for Query Store's 15-minute interval from `interval`: executions at `cpuEach` ms of CPU, its first and last execution's ends, read 2 minutes after it. */
-    const qs = (planId: string, interval: string, executions: number, cpuEach: number, first: string, last: string, queryId = LOOKUP): QueryStat => {
+    const day = showcaseAt;
+    const hms = showcaseHms;
+    const { lookup: LOOKUP, a: A, b: B } = SHOWCASE;
+    const qs = showcaseStat;
+    const steady = showcaseSteady;
+    const plan = showcasePlan;
+    const cycle2 = showcaseCycle2;
+    const cycle3 = showcaseCycle3;
+    const incident = (family: string, start: string, end: string): QueryIncident => ({ family, start: day(start), end: day(end), last: day(end) });
+    const cpu = (start: string, end: string) => incident("cpu", start, end);
+    const analyze = (sidecar: SidecarEvidence, from: string, to: string, inc?: QueryIncident) => analyzeQueries({ target: "T3", from: day(from), to: day(to), sidecar, now: day("23:00:00"), incident: inc });
+    /** A wait category's total for a plan of a query in Query Store's 15-minute interval from `interval`. */
+    const wait = (queryId: string, planId: string, interval: string, category: string, waitMs: number): QueryWait => {
         const start = day(interval);
-        return {
-            target: "T3",
-            capturedAt: new Date(start.getTime() + 17 * 60_000),
-            intervalStart: start,
-            intervalEnd: new Date(start.getTime() + 15 * 60_000),
-            queryId,
-            planId,
-            ...(queryId === LOOKUP ? { module: "[frontdesk].[usp_visit_summary]" } : { statement: "SELECT TOP (?) p.patient_id, p.last_name FROM care.patient AS p WHERE p.last_name = ?" }),
-            executions,
-            cpuMs: executions * cpuEach,
-            durationMs: executions * cpuEach * 1.25,
-            firstExecution: day(first),
-            lastExecution: day(last),
-        };
+        return { target: "T3", capturedAt: new Date(start.getTime() + 17 * 60_000), intervalStart: start, intervalEnd: new Date(start.getTime() + 15 * 60_000), queryId, planId, category, waitMs };
     };
-    const hms = (d: Date) => d.toISOString().slice(11, 19);
-    /** The baseline's steady query, on its one plan, in every interval from 13:15 to 15:30. */
-    const steady = (): QueryStat[] =>
-        Array.from({ length: 9 }, (_, i) => {
-            const start = new Date(day("13:15:00").getTime() + i * 15 * 60_000);
-            return qs("12", hms(start), 400, 0.9, hms(new Date(start.getTime() + 1_000)), hms(new Date(start.getTime() + 899_000)), "377");
-        });
-    const plan = (planId: string, read: string, extra: Partial<QueryPlan>): QueryPlan => ({ target: "T3", capturedAt: day(read), queryId: LOOKUP, planId, module: "[frontdesk].[usp_visit_summary]", ...extra });
-    const event = (kind: QueryEvent["kind"], from: string, at: string, extra: Partial<QueryEvent>): QueryEvent => ({ target: "T3", kind, from: day(from), at: day(at), queryId: LOOKUP, planId: A, ...extra });
-    const cpu = (start: string, end: string): QueryIncident => ({ family: "cpu", start: day(start), end: day(end), last: day(end) });
-    const analyze = (sidecar: SidecarEvidence, from: string, to: string, incident?: QueryIncident) => analyzeQueries({ target: "T3", from: day(from), to: day(to), sidecar, now: day("23:00:00"), incident });
-
-    /** Cycle 2, with plan A's last execution before the switch ending at `aLast`. */
-    function cycle2(aLast = "14:32:58"): SidecarEvidence {
-        const s = emptySidecar();
-        s.stats = [
-            ...steady(),
-            qs(A, "14:30:00", 9_000, 2.1, "14:30:00.400", aLast),
-            qs(B, "14:30:00", 3_900, 176, "14:33:00.600", "14:44:59.800"),
-            qs(B, "14:45:00", 3_600, 176, "14:45:00.200", "14:55:31"),
-            qs(A, "14:45:00", 25_000, 2.1, "14:55:30.500", "14:59:59.900"),
-        ];
-        s.plans = [plan(A, "14:47:05", { compiled: day("14:30:00"), lastCompiled: day("14:30:00"), forcingType: "NONE" }), plan(B, "14:47:05", { compiled: day("14:33:00"), lastCompiled: day("14:33:00"), forcingType: "NONE", isParallel: true })];
-        s.events = [event("forced", "14:55:05", "14:56:05", { forcingType: "MANUAL" })];
-        return s;
-    }
-
-    /** Cycle 3, after cycle 2: plan A's row with plan B's return runs past it, since automatic plan correction forced plan A in the same interval. */
-    function cycle3(): SidecarEvidence {
-        const s = cycle2();
-        s.stats.push(qs(A, "15:15:00", 4_300, 2.1, "15:15:01", "15:24:59.500"), qs(B, "15:15:00", 900, 176, "15:18:30.600", "15:22:01"));
-        s.plans.push(plan(A, "15:32:05", { compiled: day("14:30:00"), lastCompiled: day("15:22:01"), forcingType: "AUTO" }), plan(B, "15:32:05", { compiled: day("14:33:00"), lastCompiled: day("15:18:30"), forcingType: "NONE", isParallel: true }));
-        s.events.push(event("unforced", "15:14:45", "15:15:45", { forcingType: "MANUAL" }), event("tuning", "15:20:00", "15:20:30", { state: "Active" }), event("forced", "15:21:00", "15:22:00", { forcingType: "AUTO" }));
-        return s;
-    }
 
     it("cycle 2: compares plan B with plan A's row in the switch's interval, whose last execution ended by plan B's first, and says so", () => {
         const a = analyze(cycle2(), "14:33:30", "14:56:00", cpu("14:33:30", "14:56:00"));
@@ -195,7 +152,9 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(b).toMatchObject({
             before: [expect.objectContaining({ planId: A, intervals: 1, executions: 9_000, from: "2026-11-24T14:30:00Z", to: "2026-11-24T14:45:00Z" })],
             edges: [{ planId: A, side: "switch", start: "2026-11-24T14:30:00Z", end: "2026-11-24T14:45:00Z", executions: 9_000, lastExecutionUtc: "2026-11-24T14:32:58Z" }],
-            beforeSize: { intervals: 1, executions: 9_000, compared: true },
+            // The switch's row isn't a whole interval: it's compared by its executions.
+            beforeSize: { wholeIntervals: 0, executions: 9_000, compared: true },
+            predominantBefore: false,
             mixed: { start: "2026-11-24T14:30:00Z", end: "2026-11-24T14:45:00Z", otherExecutions: 9_000 },
         });
         expect(b.times).toBeCloseTo(176 / 2.1, 1);
@@ -216,7 +175,8 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
                 { planId: B, side: "stop", start: "2026-11-24T14:30:00Z", firstExecutionUtc: "2026-11-24T14:33:00Z" },
                 { planId: B, side: "switch", start: "2026-11-24T14:45:00Z", lastExecutionUtc: "2026-11-24T14:55:31Z" },
             ],
-            beforeSize: { intervals: 2, executions: 7_500, compared: true },
+            beforeSize: { wholeIntervals: 0, executions: 7_500, compared: true },
+            predominantBefore: false,
         });
         expect(a.details.planChanges[1].times).toBeLessThan(0.02);
         expect(a.findings.filter((f) => f.ruleId === "QS-PLAN-REGRESSION").map((f) => f.title)).toEqual(["Plan 58 of query 412: 176 ms of CPU an execution, 84 times its earlier plan's"]);
@@ -226,7 +186,7 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
 
     it("cycle 2: with plan A's row there ending more than 5 s after plan B's first, and no whole interval before, states plan B's figures, never compared", () => {
         const late = analyze(cycle2("14:33:06"), "14:33:30", "14:50:00", cpu("14:33:30", "14:50:00"));
-        expect(late.details.planChanges.find((c) => c.newPlan.planId === B)).toMatchObject({ kind: "new", before: [], edges: [], beforeSize: { intervals: 0, executions: 0, compared: false }, times: null, regression: false, mixed: { otherExecutions: 9_000 } });
+        expect(late.details.planChanges.find((c) => c.newPlan.planId === B)).toMatchObject({ kind: "new", before: [], edges: [], beforeSize: { wholeIntervals: 0, executions: 0, compared: false }, times: null, regression: false, mixed: { otherExecutions: 9_000 } });
         expect(late.findings.map((f) => f.ruleId)).not.toContain("QS-PLAN-REGRESSION");
         expect(late.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
         // Ending 5 s after it, an execution in flight at the switch: before.
@@ -247,13 +207,13 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
             return analyze(s, "14:30:30", "14:44:00", cpu("14:30:30", "14:44:00"));
         };
         const thousands = shifted(9_000);
-        expect(thousands.details.planChanges[0]).toMatchObject({ newPlan: { planId: B }, edges: [], mixed: null, beforeSize: { intervals: 1, executions: 9_000, compared: true }, regression: true });
+        expect(thousands.details.planChanges[0]).toMatchObject({ newPlan: { planId: B }, edges: [], mixed: null, beforeSize: { wholeIntervals: 1, executions: 9_000, compared: true }, regression: true });
         expect(thousands.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION"]);
         const few = shifted(60);
-        expect(few.details.planChanges[0]).toMatchObject({ beforeSize: { intervals: 1, executions: 60, compared: false }, times: null, regression: false });
+        expect(few.details.planChanges[0]).toMatchObject({ beforeSize: { wholeIntervals: 1, executions: 60, compared: false }, times: null, regression: false });
         expect(few.findings.map((f) => f.ruleId)).not.toContain("QS-PLAN-REGRESSION");
-        // Two intervals compare whatever their executions.
-        expect(shifted(80, 2).details.planChanges[0]).toMatchObject({ beforeSize: { intervals: 2, executions: 80, compared: true }, regression: true });
+        // Two whole intervals compare whatever their executions.
+        expect(shifted(80, 2).details.planChanges[0]).toMatchObject({ beforeSize: { wholeIntervals: 2, executions: 80, compared: true }, regression: true });
     });
 
     it("cycle 3: plan B came back with cycle 2's plan ID, against plan A's forced rows between alone, with automatic plan correction's force", () => {
@@ -267,7 +227,9 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
             // Plan A's forced rows from 14:55:30 to 15:00 alone: its row with plan B's return ends after it, at 15:24:59.
             before: [expect.objectContaining({ planId: A, intervals: 1, executions: 25_000, from: "2026-11-24T14:45:00Z", to: "2026-11-24T15:00:00Z" })],
             edges: [{ planId: A, side: "stop", start: "2026-11-24T14:45:00Z", firstExecutionUtc: "2026-11-24T14:55:30Z" }],
-            beforeSize: { intervals: 1, executions: 25_000, compared: true },
+            beforeSize: { wholeIntervals: 0, executions: 25_000, compared: true },
+            // Plan B ran 7,500 of the lookup's 41,500 executions in the hour before: not its usual plan.
+            predominantBefore: false,
             mixed: { start: "2026-11-24T15:15:00Z", otherExecutions: 4_300 },
         });
         expect(b.times).toBeCloseTo(176 / 2.1, 1);
@@ -292,10 +254,100 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(a.findings.filter((f) => f.ruleId === "QS-PLAN-FORCED")).toHaveLength(1);
         expect(namesAScenario(JSON.stringify(a))).toEqual([]);
         // Had plan A's executions there begun more than 5 s before plan B's last, its row would hold executions from while plan
-        // B still ran: never before, so plan B's return is stated, never compared.
+        // B still ran: never before. With nothing else between, plan B's return isn't counted at all (the review of ef670638).
         const interleaved = cycle3();
         interleaved.stats = interleaved.stats.map((r) => (r.planId === A && r.intervalStart.getTime() === day("14:45:00").getTime() ? { ...r, firstExecution: day("14:50:00") } : r));
-        expect(analyze(interleaved, "15:19:00", "15:22:30", cpu("15:19:00", "15:22:30")).details.planChanges).toMatchObject([{ kind: "came-back", before: [], edges: [], beforeSize: { compared: false }, times: null, regression: false }]);
+        expect(analyze(interleaved, "15:19:00", "15:22:30", cpu("15:19:00", "15:22:30")).details.planChanges).toEqual([]);
+    });
+
+    // The review of ef670638, High: a regression set the cause of whatever incident read its minutes. Cycle 3's log-rate
+    // incident (minutes 85 to 90) reads back to 15:09, past plan B's return at 15:18:30, and the lookup only reads.
+    it("keeps a regression a finding of a wait class's incident it didn't wait in: cycle 3's log rate, whose top waiter writes", () => {
+        const logRate = incident("log_rate", "15:25:00", "15:30:00");
+        const quiet = analyze(cycle3(), "15:24:00", "15:30:00", logRate);
+        expect(quiet.details.planChanges[0]).toMatchObject({ newPlan: { planId: B }, kind: "came-back", regression: true });
+        expect(quiet.findings.map((f) => f.ruleId)).toEqual(expect.arrayContaining(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]));
+        expect(quiet.rootCause).toBeNull();
+        expect(quiet.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        // With the writer that waited on the log rate governor in Query Store: QS-WAITS is the cause, and the return a finding.
+        const s = cycle3();
+        s.stats.push(qs("7", "15:15:00", 1_200, 3.5, "15:15:02", "15:29:58", "640", "INSERT INTO care.visit_notes (visit_id, note) VALUES (?, ?)"));
+        s.waits.push(wait("640", "7", "15:15:00", "Log Rate Governor", 48_000));
+        const writer = analyze(s, "15:24:00", "15:30:00", logRate);
+        expect(writer.rootCause?.ruleIds).toEqual(["QS-WAITS"]);
+        expect(writer.rootCause?.statement).toContain('query 640 ("INSERT INTO care.visit_notes (visit_id, note) VALUES (?, ?)") 48,000 ms');
+        expect(writer.findings.map((f) => f.ruleId)).toContain("QS-PLAN-REGRESSION");
+        expect(writer.recommendations.map((r) => r.id)).toContain("LOG-BATCH");
+        expect(writer.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        // With no incident, as explain_queries asks of a window without a CPU incident in it, it's the minutes' cause, as before.
+        expect(analyze(cycle3(), "15:24:00", "15:30:00").rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+    });
+
+    it("makes it the cause of a wait class's incident when its query is among that class's top waiters: cycle 3's parallel scan", () => {
+        const parallelism = incident("parallelism", "15:19:00", "15:25:00");
+        const s = cycle3();
+        s.waits.push(wait(LOOKUP, B, "15:15:00", "Parallelism", 9_400));
+        const a = analyze(s, "15:18:00", "15:25:00", parallelism);
+        expect(a.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        expect(a.recommendations.map((r) => r.id)).toEqual(expect.arrayContaining(["CPU-FORCE-PLAN", "PAR-MAXDOP"]));
+        // Only a CPU incident's rise is the CPU's.
+        expect(a.rootCause?.statement).not.toContain("The CPU rose");
+        expect(a.rootCause?.statement).toContain("Automatic tuning recommended forcing the earlier plan for the same query.");
+        // Without its waits in Query Store, the same incident's cause isn't the regression.
+        expect(analyze(cycle3(), "15:18:00", "15:25:00", parallelism).rootCause).toBeNull();
+    });
+
+    // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the
+    // 14:45 boundary, then plan 7 again. Two partial rows read as 2 intervals, and the return as a 3.3-times regression.
+    it("compares a return over partial rows only through their executions, and never calls a return to the query's usual plan a regression", () => {
+        const statement = "SELECT v.visit_id, v.status FROM care.visits AS v WHERE v.patient_id = ?";
+        const usual = (blip: number) => {
+            const s = emptySidecar();
+            s.stats = [
+                ...steady(),
+                qs("7", "14:00:00", 400, 1.0, "14:00:01", "14:14:59", "730", statement),
+                qs("7", "14:15:00", 400, 1.0, "14:15:01", "14:29:59", "730", statement),
+                qs("7", "14:30:00", 390, 1.0, "14:30:01", "14:44:29", "730", statement),
+                qs("9", "14:30:00", blip, 0.3, "14:44:30", "14:44:59", "730", statement),
+                qs("9", "14:45:00", blip, 0.3, "14:45:00", "14:45:20", "730", statement),
+                qs("7", "14:45:00", 380, 1.0, "14:45:21", "14:59:59", "730", statement),
+            ];
+            return analyze(s, "14:46:00", "14:55:00", cpu("14:46:00", "14:55:00"));
+        };
+        const back = (a: ReturnType<typeof usual>) => a.details.planChanges.find((c) => c.queryId === "730" && c.newPlan.planId === "7");
+        // 40 executions over 50 s, in two intervals' edges and no whole one: stated, never compared.
+        const light = usual(20);
+        expect(back(light)).toMatchObject({ kind: "came-back", beforeSize: { wholeIntervals: 0, executions: 40, compared: false }, times: null, regression: false });
+        // 300 in the same 50 s: compared, at 3.3 times plan 9's, but plan 7 ran most of the query's executions in the hour before.
+        const heavy = usual(150);
+        expect(back(heavy)).toMatchObject({ kind: "came-back", beforeSize: { wholeIntervals: 0, executions: 300, compared: true }, predominantBefore: true, regression: false });
+        expect(back(heavy)?.times).toBeCloseTo(1 / 0.3, 1);
+        for (const a of [light, heavy]) {
+            expect(a.findings.map((f) => f.ruleId)).not.toContain("QS-PLAN-REGRESSION");
+            expect(a.rootCause?.ruleIds ?? []).not.toContain("QS-PLAN-REGRESSION");
+            expect(a.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        }
+    });
+
+    it("keeps a change it can compare over a later return it can't, and when neither can be, the earlier: plan B after a blip of plan A at 15:00", () => {
+        const s = emptySidecar();
+        s.stats = [
+            ...steady(),
+            qs(A, "14:30:00", 9_000, 2.1, "14:30:00.400", "14:32:58"),
+            qs(B, "14:30:00", 3_900, 176, "14:33:00.600", "14:44:59.800"),
+            qs(B, "14:45:00", 3_600, 176, "14:45:00.200", "14:59:50"),
+            qs(A, "14:45:00", 20, 2.1, "14:59:52", "14:59:59.900"),
+            qs(A, "15:00:00", 20, 2.1, "15:00:00.100", "15:00:08"),
+            qs(B, "15:00:00", 3_500, 176, "15:00:10", "15:14:59"),
+        ];
+        s.plans = [plan(B, "15:02:05", { compiled: day("14:33:00"), lastCompiled: day("14:33:00"), forcingType: "NONE", isParallel: true })];
+        const a = analyze(s, "14:33:30", "15:10:00", cpu("14:33:30", "15:10:00"));
+        // Plan B's return at 15:00:10 has 40 executions of plan A's in edges before it: it can't be compared.
+        expect(a.details.planChanges.find((c) => c.newPlan.planId === B)).toMatchObject({ kind: "new", beforeSize: { wholeIntervals: 0, executions: 9_000, compared: true }, regression: true });
+        expect(a.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION"]);
+        // With plan A's row there ending past the switch, neither can be: the earlier is kept, stated, never compared.
+        s.stats = s.stats.map((r) => (r.planId === A && r.intervalStart.getTime() === day("14:30:00").getTime() ? { ...r, lastExecution: day("14:33:06") } : r));
+        expect(analyze(s, "14:33:30", "15:10:00", cpu("14:33:30", "15:10:00")).details.planChanges.find((c) => c.newPlan.planId === B)).toMatchObject({ kind: "new", beforeSize: { compared: false }, times: null, regression: false });
     });
 
     it("says a forcing as a finding of its own, by hand or by automatic plan correction, with its figures after, when no regression is found", () => {
@@ -327,13 +379,22 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(h.findings.filter((f) => f.ruleId === "QS-PLAN-REGRESSION" || f.ruleId === "QS-PLAN-FORCED")).toEqual([]);
         // Plan A ran again in cycle 3 after a quarter hour with no lookup: no other plan ran between, so it didn't change.
         expect(analyze(cycle3(), "15:15:30", "15:18:00").details.planChanges).toEqual([]);
-        // Two plans of one query side by side in every interval, each's last execution a second from the other's: neither came back.
-        const sideBySide = emptySidecar();
-        sideBySide.stats = Array.from({ length: 5 }, (_, i) => new Date(day("14:00:00").getTime() + i * 15 * 60_000)).flatMap((start) => [
-            qs(A, hms(start), 300, 2.1, hms(new Date(start.getTime() + 2_000)), hms(new Date(start.getTime() + 898_000))),
-            qs(B, hms(start), 300, 2.4, hms(new Date(start.getTime() + 1_000)), hms(new Date(start.getTime() + 899_000))),
-        ]);
-        expect(analyze(sideBySide, "14:33:30", "14:56:00").details.planChanges).toEqual([]);
+    });
+
+    // The review of ef670638, Medium: at about one execution every 3 s each, a plan's first or last execution in an interval
+    // falls more than 5 s from the other's at about one boundary in five, which read as a return with nothing before it.
+    it("finds no plan change in two plans that run side by side through every interval, at the lookups' own rate, wherever their boundaries fall", () => {
+        const s = emptySidecar();
+        s.stats = [
+            ...steady(),
+            ...Array.from({ length: 5 }, (_, i) => new Date(day("14:00:00").getTime() + i * 15 * 60_000)).flatMap((start, i) => {
+                // 7 s apart at each end, by turns: plan A first at one boundary, plan B at the next.
+                const [early, late] = i % 2 === 0 ? [2, 9] : [9, 2];
+                const second = (n: number) => hms(new Date(start.getTime() + n * 1000));
+                return [qs(A, hms(start), 300, 2.1, second(early), second(900 - late)), qs(B, hms(start), 300, 2.4, second(late), second(900 - early))];
+            }),
+        ];
+        expect(analyze(s, "14:33:30", "14:56:00", cpu("14:33:30", "14:56:00")).details.planChanges).toEqual([]);
     });
 
     it("finds no regression in a plan change that costs about what the plan before it did", () => {
