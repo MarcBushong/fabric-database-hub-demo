@@ -9775,3 +9775,39 @@ It asked for two fixes, each with a test, and corrected one claim.
 The four acknowledgement cases from before now expect the summary's new words. Mutations, each alone, each failing its tests: the first result latching the session (3 of 3); no settling of a stopped status (2 of 2); a stopped status settled aloud (2 of 2); a start's step standing for a later result (1 of 3); and "for the next start" while the session runs (3 of 3). `Rca.Contract` passed: 79. PSScriptAnalyzer and markdownlint found nothing, and the leak check prints nothing.
 
 **What its live check needs.** A session whose T2 host is busy through the start: the live view's `RCA.SIDECAR.ACK` line after the re-check that sends T2's acknowledgement, or the stop's, and the acknowledgement file gone after it.
+
+### R1: the showcase's own plan regression in the app's Query Store rules (2026-11-24)
+
+**Why.** The coordinator's decision R1, from Final tests' S1 question, after C0's analysis of the integration's code: QS-PLAN-REGRESSION couldn't fire for T3's showcase regression in a Run all session. The lookup runs only in its plan-regression runs (`scenarios/activity-profiles.json`'s showcase). In cycle 2, the agent beat, plan A runs about 3 minutes before the switch, at most 1 whole interval, where a comparison needed 2. In cycle 3, plan B had run in cycle 2, inside the read, so it wasn't new. QS-PLAN-FORCED came only inside a regression. The regression fell back to QS-TOP-CPU or QS-NEW-QUERY, at low or medium confidence. The fixture `t3-plan-regression` hid it: it has plan 31 in 3 whole intervals before plan 58. The contract is C0's 138def4e ([what a reader may claim](../rca/README.md#query-store)), with its values.
+
+**Work summary.** In `fabric/app/src/rca/queries.ts`'s `planChanges`:
+
+1. **The switch's interval:** an earlier plan's own row in the interval that holds the new plan's first execution counts as before when its last execution ended no later than `SWITCH_SECONDS` (5) after the new plan's first. Query Store keeps a row per plan and interval, with its first and last executions' ends. The interval is still named mixed, and the cause says which row counted and why.
+2. **The baseline:** a comparison needs `BASELINE_MIN_INTERVALS` (2) of those rows' intervals, or `PLAN_CHANGE_MIN_EXECUTIONS` (100) of their executions; otherwise the new plan's figures are stated, never compared (`beforeSize`). A query's own baseline in the top lists still needs 2 intervals.
+3. **A plan that came back** (`kind: "came-back"`): one that ran before the minutes asked about and stopped, then another of its query's plans ran, and it ran again in them or the interval before. Its before is the other plans' rows between its last execution and its return, with the same 5 s at each end. A return counts only where another plan's row shows it ran in between, in a whole interval or more than 5 s from either end. So a plan that ran again with no other plan between, after a recompile to the same plan or a pause, didn't change, and two plans that run side by side don't come back each interval. It's named as come back, never as new. A plan with both takes the later change: cycle 2's plan A, forced back at minute 55.5, is compared with plan B, an improvement, listed after plan B's regression.
+4. **QS-PLAN-FORCED** is a finding of its own for every plan forced by hand or by automatic plan correction in the minutes or the interval after them, with its figures after. With a regression of the same query, it's also in that regression's cause, as before.
+
+`PlanChangeView` gains `kind`, `lastBeforeUtc`, `edges` (the rows counted as before by their executions' ends), and `beforeSize`. `explain_queries`'s description names a plan that came back, and forcings with or without a regression; the CHANGELOG's line on the rules says the new claims.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `fabric/app/src/rca/queries.test.ts`, `fabric/app/src/rca/explain-queries.ts`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `queries.test.ts`: 28 passed. The new cases use the showcase's own timing, in a session from 14:00 UTC: cycle 2 with the force by hand at 85 % of the run, and cycle 3 with plan B back and automatic plan correction's force in the same interval.
+  - Cycle 2's switch row: QS-PLAN-REGRESSION, with the force by hand in its cause, and plan A's return after it as an improvement.
+  - Plan A's row there ending more than 5 s after plan B's first: stated, never compared; at 5 s: compared.
+  - Plan A wholly in one interval, in a session from 13:57: 9,000 executions compare, 60 don't, and 80 over 2 intervals do.
+  - Cycle 3: plan B came back, against plan A's forced rows alone, with the automatic force; with that interval interleaved, stated.
+  - A forcing on its own, automatic and by hand.
+  - The guards: the healthy baseline, a recompile to the same plan, a plan that ran again with no other plan between, two plans side by side in every interval, and a plan change that costs no more.
+  - The case that pinned "never one interval" now pins the contract: one interval with 1,192 executions compares, and with 60 it doesn't. The fixture's 3 whole intervals give the same result as before.
+- On acecf923's `queries.ts`, 7 of the 8 changed and new cases fail; the guards' case passes there too.
+- Mutations, each alone: no switch row (3 cases fail), intervals only (6), no comeback (2), no forcing of its own (1), the switch row without its 5 s (4, the fixture's among them), the stop's 5 s (1), the return's (1), a return with no other plan between (8), and a return seen without the 5 s at either end (1, the plans side by side).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 889 tests in 46 files, the license check (136 production packages), and the build pass. markdownlint: clean.
+
+**Risks.**
+
+- A plan's change within one interval stays invisible: a return inside an interval it also ran in before can't be told from per-interval rows, as the fixture's plan 31 at 17:09.
+- A plan with both a first run and a return in the read reports the later; its first run's change isn't reported then.
+
+**What its live check needs.** Final tests' Run all session at this head: QS-PLAN-REGRESSION for T3's cycle 2, with the force by hand in its cause, and in cycle 3 plan B named as come back, with the automatic force.
