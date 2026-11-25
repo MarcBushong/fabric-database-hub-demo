@@ -9,7 +9,8 @@
 //                           intervals, or at least 100 of their executions; never a return to the plan that ran most of
 //                           its query's executions in the hour before. The root cause with no incident in the minutes, of
 //                           a CPU or connections incident, or of a wait class's when its query waited most in that
-//                           class's category; otherwise a finding, a warning
+//                           class's category; with several incidents in the minutes, only when it's the cause of each;
+//                           otherwise a finding, a warning. So are the others' causes: each names every incident
 //   QS-PLAN-FORCED          a plan forced (manually, or by automatic plan correction), with its figures after: a finding
 //                           of its own, and in a regression's cause too when the same query regressed
 //   QS-TOP-CPU              the top queries by CPU (on PostgreSQL, by time, all its Query Store records), each with its
@@ -282,7 +283,13 @@ export interface QueryStoreInput {
     sidecar: SidecarEvidence;
     /** The target's RCA Resource rows, for its measured CPU beside the shares. */
     resource?: readonly ResourcePoint[];
+    /** The incident the answer is about, when the minutes hold one: its family's rules run (QS-WAITS, QS-LOCK-WAITS, the CPU's rise). */
     incident?: QueryIncident;
+    /**
+     * Every incident on the target in the minutes, `incident` among them, as explain_queries' window can hold several: a
+     * rule's root cause is the minutes' only when it's the cause of each (R1's final check of 51701f98). Absent, `incident` alone.
+     */
+    incidents?: readonly QueryIncident[];
     rankBy?: QueryRank;
     /** One query's plans over the minutes and the hour before them, instead of the top queries. */
     queryId?: string;
@@ -871,9 +878,6 @@ const WAIT_CATEGORIES: Readonly<Record<string, { category: string; figure?: keyo
     network: { category: "Network IO", rec: "NET-CLIENT" },
 };
 
-/** Whether an incident's family is a wait class, whose queries QS-WAITS names by its Query Store category. */
-export const isWaitClass = (family: string): boolean => Object.prototype.hasOwnProperty.call(WAIT_CATEGORIES, family);
-
 const queryName = (v: { queryId: string; module?: string; statement?: string; login?: string }) => {
     const what = v.module ? ` (${v.module})` : v.statement ? ` ("${v.statement.length > 72 ? `${v.statement.slice(0, 72).trimEnd()}…` : v.statement}")` : "";
     return `query ${v.queryId}${what}${v.login ? `, run by ${v.login}` : ""}`;
@@ -971,26 +975,36 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     };
     const forcedFinding = (forced: ForcingView, text: string): Finding => ({ ruleId: "QS-PLAN-FORCED", target, title: `Plan ${forced.planId} forced ${forcedHow(forced)}`.trim(), detail: text, severity: "info", evidence: [ref(new Date(forced.at), text, "RCA Query Events")] });
 
-    // The incident's wait class, when it's one, and the queries that waited in its Query Store category, most first (QS-WAITS's).
+    // The incident's wait class, when it's one, and the queries that waited in a wait class's Query Store category, most
+    // first (QS-WAITS's).
     const family = input.incident?.family;
     const waitFamily = family ? WAIT_CATEGORIES[family] : undefined;
-    const waiters =
-        waitFamily && recorded === "yes" && kind === "sql"
+    const waitersOf = (category: string): Array<{ q: QueryView; waitMs: number }> =>
+        recorded === "yes" && kind === "sql"
             ? queryViews(w, plans, from, to, "waits")
-                  .map((q) => ({ q, waitMs: q.waits.filter((x) => x.category === waitFamily.category).reduce((n, x) => n + x.waitMs, 0) }))
+                  .map((q) => ({ q, waitMs: q.waits.filter((x) => x.category === category).reduce((n, x) => n + x.waitMs, 0) }))
                   .filter((x) => x.waitMs > 0)
                   .sort((a, b) => b.waitMs - a.waitMs)
             : [];
+    const waiters = waitFamily ? waitersOf(waitFamily.category) : [];
     const topWaiters = waiters.slice(0, 3);
-    const waitTotal = waiters.reduce((n, x) => n + x.waitMs, 0);
     // Its query waited most in the category: the top waiter, or more than half of its wait time, over the query's logins.
-    const waitedMost = (queryId: string) => waiters[0]?.q.queryId === queryId || 2 * waiters.filter((x) => x.q.queryId === queryId).reduce((n, x) => n + x.waitMs, 0) > waitTotal;
+    const waitedMost = (list: ReadonlyArray<{ q: QueryView; waitMs: number }>, queryId: string) =>
+        list[0]?.q.queryId === queryId || 2 * list.filter((x) => x.q.queryId === queryId).reduce((n, x) => n + x.waitMs, 0) > list.reduce((n, x) => n + x.waitMs, 0);
+    // Every incident in the minutes: a root cause names each of them, or it's a finding (R1's final check of 51701f98: in
+    // the minutes of cycle 3's CPU incident's last sample and its log-rate incident, the CPU's cause was the minutes').
+    const incidents = input.incidents?.length ? input.incidents : input.incident ? [input.incident] : [];
+    const causedBy = (i: QueryIncident, queryId: string) => {
+        const category = WAIT_CATEGORIES[i.family]?.category;
+        return i.family === "cpu" || i.family === "connections" || (!!category && waitedMost(i.family === family ? waiters : waitersOf(category), queryId));
+    };
     // A regression is the root cause with no incident in the minutes (explain_queries' window with no episode on the target),
     // of a CPU or connections incident, as QS-TOP-CPU is, and of a wait class's when its query waited most in that class's
-    // category. Of any other incident, a wait class's it waited less in, a blocking chain's, or a deadlock's, it's a finding
-    // alone (the review of ef670638: T3's log-rate incident took the lookup's return to its scan for its cause, though the
-    // lookup only reads; the re-check of 17b36ed1: a third of three waiters, with any wait, counted).
-    const regressionCauses = (queryId: string) => !family || family === "cpu" || family === "connections" || waitedMost(queryId);
+    // category; with several incidents, only when it's the cause of each. Of any other incident, a wait class's it waited
+    // less in, a blocking chain's, or a deadlock's, it's a finding alone (the review of ef670638: T3's log-rate incident took
+    // the lookup's return to its scan for its cause, though the lookup only reads; the re-check of 17b36ed1: a third of
+    // three waiters, with any wait, counted).
+    const regressionCauses = (queryId: string) => incidents.every((i) => causedBy(i, queryId));
 
     // QS-PLAN-REGRESSION, with its forcing (QS-PLAN-FORCED) in its cause when the capture saw one.
     const regression = changes.find((c) => c.regression);
@@ -1071,7 +1085,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             const ruleId = q.change.kind === "more-calls" ? "QS-MORE-CALLS" : q.change.kind === "new-query" ? "QS-NEW-QUERY" : q.change.kind === "costlier" ? "QS-SAME-PLAN-COSTLIER" : null;
             if (ruleId) findings.push({ ruleId, target, title: `${queryName(q)}: ${q.change.text}`, detail: `${queryName(q)} in ${granularity}: ${q.change.text}.`, severity: "warning", evidence: [ref(new Date(q.intervals[0]?.start ?? from), `${queryName(q)}: ${q.change.text}`)] });
         }
-        if (!rootCause && input.incident && (input.incident.family === "cpu" || input.incident.family === "connections")) {
+        if (!rootCause && incidents.length > 0 && incidents.every((i) => i.family === "cpu" || i.family === "connections")) {
             const q = shown[0];
             const value = measureOf(q.figures, measure);
             rootCause = {
@@ -1097,7 +1111,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             ].filter(Boolean);
             const text = `In ${granularity}, the queries ${parts.join("; and ")}.`;
             findings.push({ ruleId: "QS-WAITS", target, title: `${target}'s queries behind its ${waitFamily.category} waits`, detail: text, severity: "warning", evidence: (byCategory.length ? byCategory.map((x) => x.q) : byFigure).map((q) => ref(new Date(q.intervals[0]?.start ?? from), queryName(q), "RCA Query Waits")) });
-            if (!rootCause && byCategory.length) rootCause = { statement: text, confidence: "medium", ruleIds: ["QS-WAITS"], evidence: [ref(new Date(byCategory[0].q.intervals[0]?.start ?? from), `${queryName(byCategory[0].q)}: ${waitFamily.category} ${ms(byCategory[0].waitMs)}`, "RCA Query Waits")] };
+            if (!rootCause && byCategory.length && incidents.every((i) => i.family === family)) rootCause = { statement: text, confidence: "medium", ruleIds: ["QS-WAITS"], evidence: [ref(new Date(byCategory[0].q.intervals[0]?.start ?? from), `${queryName(byCategory[0].q)}: ${waitFamily.category} ${ms(byCategory[0].waitMs)}`, "RCA Query Waits")] };
             recommendations.push(...recommend(waitFamily.rec));
         }
     }

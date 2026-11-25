@@ -124,7 +124,7 @@ export interface QueryCoverage {
     /** PostgreSQL only: the minutes its Query Store hadn't published yet when the window ended. */
     pendingFrom?: Date;
     pendingTo?: Date;
-    /** It holds intervals read after their session, which Query Store published later. */
+    /** It holds intervals that a backfill read: T4's pending ranges, at the observer's next start, or at its next read during the session for a range that T4's restart closed. */
     backfill: boolean;
     sources: string[];
     gaps: string[];

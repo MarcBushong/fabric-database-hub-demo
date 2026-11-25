@@ -2,6 +2,22 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [Unreleased]
+
+**The showcase's own plan regression, compared** (the coordinator's decision R1; [what a reader may claim](rca/README.md#the-sidecar)): the release of 2026-11-24 named a plan regression only when the earlier plan ran in 2 or more whole Query Store intervals before the switch, which T3's showcase regression doesn't give in the demo's own Run all session. Now the RCA compares it from the earlier plan's own rows, and names a plan that came back and each forcing.
+
+**How to update:** run `./scripts/deploy.ps1`, as for any update: nothing to set, and no new permission, resource, or meter.
+
+### Changed
+
+- **The app's Query Store rules:**
+  - a plan change's before also takes an earlier plan's own row in the switch's interval when its last execution ended no later than 5 seconds after the new plan's first, and a comparison needs 2 whole intervals or at least 100 executions;
+  - a plan that comes back after another of its query's plans ran is a change, named as come back, never as new; a return to the plan that ran most of its query's executions in the hour before is never a regression;
+  - a forcing, by hand or by automatic plan correction, is a finding of its own (`QS-PLAN-FORCED`);
+  - a regression is the root cause of a CPU or connections incident, or of a wait class's when its query waited most in that class's Query Store category; otherwise it's a warning.
+- **`explain_queries` answers to the incident** at its level for most of the minutes asked about, from its start to its last sample at its level, and names it with the others in them (`details.incident` and `details.otherIncidents`); with several incidents in them, a root cause is the cause of each.
+- **The history's `Backfill` column** (`rca_query_coverage.backfill`): its description says that a backfill can also read a range during the session, after T4 restarted, besides at the observer's next start.
+
 ## [2026-11-24] - Query-level evidence
 
 **Query-level evidence for the Incident RCA** ([ADR 0031's amendment](docs/adr/0031-incident-rca.md#amendment-2026-11-23-query-stores-evidence-in-a-sidecar)): investigating in the Insights app's chat, the owner was told that T1 had no Query Store, so the chat couldn't go further. T1 to T3 had it on; the capture never read it. Now the workload runner's observer reads Query Store on T1 to T4, and the RCA names the queries and plans behind an incident from what the capture saved. The evidence document stays version 1, byte for byte: Query Store's evidence travels in sidecars of its own, which a part of the demo that predates them never meets ([the sidecar](rca/README.md#the-sidecar)).

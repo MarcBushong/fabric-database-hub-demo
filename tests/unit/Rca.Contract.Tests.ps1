@@ -872,8 +872,14 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         $claims | Should -Match ([regex]::Escape('It comes back only when that before isn''t empty: a plan that runs again with no other plan''s rows between, after a recompile to the same plan or a pause, or that runs beside another plan through each interval, didn''t come back'))
         $claims | Should -Match ([regex]::Escape('A return to the plan that ran more than half of its query''s executions in the 60 minutes before the minutes asked about is a return to its usual plan, never a regression'))
         $claims | Should -Match ([regex]::Escape('**of a plan''s changes,** in time order, a later one replaces an earlier one only when it can be compared, so a later return that can''t be compared never hides an earlier change'))
-        $claims | Should -Match ([regex]::Escape('**which incident a regression is the cause of:** a CPU or connections incident''s; a wait-class incident''s when its query is among the 3 that waited most in that class''s Query Store category (QS-WAITS''s); and, with no incident, the minutes asked about'))
-        $claims | Should -Match ([regex]::Escape('it''s a finding, with its forcing''s QS-PLAN-FORCED, and CPU-FORCE-PLAN is recommended only when it''s the cause'))
+        $claims | Should -Match ([regex]::Escape('**which incident a regression is the cause of:** a CPU or connections incident''s; a wait-class incident''s when its query waited most in that class''s Query Store category (QS-WAITS''s): its top waiter, or more than half of the category''s wait time; and, with no incident on the target in the minutes asked about, those minutes'))
+        # R1's final check of 51701f98: an incident's end sample counted as in the minutes, and a CPU incident outranked the
+        # rest, so cycle 3's CPU incident, back under at 15:25, was the cause of its log-rate incident's minutes.
+        $claims | Should -Match ([regex]::Escape('An incident is in the minutes from its start to its last sample at its level; its end, the first sample back under its level, isn''t.'))
+        $claims | Should -Match ([regex]::Escape('With several incidents in them, a cause, a regression''s or another rule''s, is the minutes'' only when it''s the cause of each, and `explain_queries` answers to the one at its level for most of the minutes, which its answer names'))
+        $claims | Should -Not -Match ([regex]::Escape('among the 3 that waited most'))
+        $claims | Should -Not -Match ([regex]::Escape('**a plan regression is named** (QS-PLAN-REGRESSION) only when')) -Because 'R1''s claims replace R3''s limit'
+        $claims | Should -Match ([regex]::Escape('it''s a finding, a warning, with its forcing''s QS-PLAN-FORCED, and CPU-FORCE-PLAN is recommended only when it''s the cause'))
         $claims | Should -Match ([regex]::Escape('**a forcing** (QS-PLAN-FORCED), by hand or by automatic plan correction, is a finding of its own, with the forced plan''s figures after, whether or not a regression is found'))
         $claims | Should -Not -Match ([regex]::Escape('wholly before or after the new plan''s first execution; an interval with both plans is mixed'))
     }

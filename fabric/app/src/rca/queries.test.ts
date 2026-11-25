@@ -303,6 +303,13 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(severityOf(second(12_000))).toBe("warning");
         expect(second(12_000).recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
         expect(second(9_000).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        // In minutes that hold a CPU incident and that parallelism incident, the cause of each, by each one's own rule (R1's
+        // final check of 51701f98): with the lookup's Parallelism waits, both; without them, neither the return nor the top
+        // queries by CPU are the minutes' cause.
+        const both = (sidecar: SidecarEvidence) => analyzeQueries({ target: "T3", from: day("15:18:00"), to: day("15:25:00"), sidecar, now: day("23:00:00"), incident: cpu("15:19:00", "15:25:00"), incidents: [cpu("15:19:00", "15:25:00"), parallelism] });
+        expect(both(s).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        expect(both(cycle3()).rootCause).toBeNull();
+        expect(severityOf(both(cycle3()))).toBe("warning");
     });
 
     // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the

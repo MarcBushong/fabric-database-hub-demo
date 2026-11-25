@@ -10080,3 +10080,35 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 
 - `explain_queries` over minutes with a wait-class or blocking incident gives that incident's analysis, as explain_incident's: the top queries are in its details rather than a QS-TOP-CPU finding.
 - Of several incidents in the minutes, the CPU incident is taken first: a regression in minutes with both a CPU and a log-rate incident is their cause, as the CPU's.
+
+### R1 on main, and its final check's High (2026-11-25)
+
+**Why.** The owner asked to continue with the most valuable follow-up, and the coordinator chose finishing R1 as a small app-only release on main (2530cab5, #72), which shipped R3's scoping instead. R1's final check of 51701f98 had one High, at `explain-queries.ts`: an episode's `end`, its first sample back under its level, counted as in the minutes (`(x.end ?? x.last) >= from`), and any CPU incident outranked the rest. So `explain_queries` over cycle 3's log-rate minutes as explain_incident gives them, 15:25 to 15:30, or over 15:24 to 15:30, took the CPU incident, back under at 15:25: plan 58's return was their cause, critical and at high confidence, with "The CPU rose at 15:19:00" and CPU-FORCE-PLAN, and QS-WAITS never ran. T3's blocking chain, 15:13 to 15:22, overlaps the CPU incident too.
+
+**Work summary.**
+
+1. **The merge** (abeaf9fd): da84f31e, R1 at 51701f98 with its contract through 9ed27e02, onto 2530cab5. Five files conflicted, docs and the contract test only; `fabric/app` came in as 51701f98's. `rca/README.md` and `Rca.Contract.Tests.ps1` take R1's side, whose claims replace R3's bullet and pin; ADR 0031's decision 5 keeps both bullets, R3's limit as it shipped, now marked superseded, then R1's revision; the CHANGELOG's [2026-11-24] section and this report's H' lines stay as they shipped.
+2. **The incidents in the minutes** (`incidentsIn`, in `fabric/app/src/rca/explain-queries.ts`): every incident on the target at its level in them, from its start to its last sample at its level, the one at its level for most of the minutes first, then the earliest. A CPU incident's last sample never outranks the wait-class or blocking incident that holds the minutes. `explain_queries` answers to the first, and its details name it and the others (`incident` and `otherIncidents`, each with its key, family, signal, start, last sample, and end).
+3. **A cause is the cause of each incident in them** (`incidents`, in `fabric/app/src/rca/queries.ts`): QS-PLAN-REGRESSION only when its query causes each one, a CPU or connections incident, or a wait class's that its query waited most in, by that class's own Query Store category; QS-TOP-CPU only when each is a CPU or connections incident; QS-WAITS only when each is of its wait class. explain_incident's analyses read one incident each, as before. `cpuIncidentIn`, `incidentIn`, and `isWaitClass` are gone.
+4. **The `Backfill` column's description**, in `rca/history-tables.json`, the history model's TMDL, and `sidecar.ts`: a backfill also reads, during the session, a range that T4's restart closed. The Ask guide lists no `Backfill` column, so it has no copy to change.
+5. **The docs:** `rca/README.md`'s "which incident" bullet says the final rules, pinned in `Rca.Contract`, which also checks that R3's bullet and "among the 3 that waited most" are gone; ADR 0031's decision 5; and the CHANGELOG's new [Unreleased] section.
+
+**Changed files.** `fabric/app/src/rca/explain-queries.ts`, `explain-queries.test.ts`, `queries.ts`, `queries.test.ts`, and `sidecar.ts`; `rca/history-tables.json`, `rca/README.md`; `fabric/powerbi/SM_DatabaseHub_History.SemanticModel/definition/tables/RCA Query Coverage.tmdl`; `tests/unit/Rca.Contract.Tests.ps1`; `docs/adr/0031-incident-rca.md`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts` and `queries.test.ts`: 45 passed; with `tools-query-store`, `eval`, and `tools`, 132 passed before the split of the cycle 3 case.
+  - 15:25 to 15:30, and from 15:26: the log rate's incident alone; no cause, the return a warning, no CPU-FORCE-PLAN; with the writer's Log Rate Governor waits, QS-WAITS is the cause.
+  - 15:24 to 15:30, with the CPU incident's last sample: the log rate's still, QS-WAITS runs, and no cause, with or without the writer.
+  - 15:19 to 15:23, the CPU incident with the blocking chain: the CPU's, the chain among the others; no cause, the return a warning.
+  - Kept: the CPU incident's minutes alone, its cause, critical, with "The CPU rose at 15:19:00 UTC, as plan 58 came back"; minutes with no incident on the target, the return their cause; a blocking chain's alone, a warning; cycle 2's regression as its CPU incident's cause, and cycle 3's "came back to plan 58" once in explain_incident, with every guard of the three earlier reviews.
+  - The rules: a CPU and a parallelism incident together, the return the cause of both with the lookup's Parallelism waits, and neither the return nor the top queries by CPU without them.
+- On 51701f98's source, the three cases fail on their root cause, which was the return; the kept case fails only on the new `details.incident`.
+- Mutations, each alone, each failing its cases: the overlap through `end` (2 cases), earliest first (2), a CPU incident first (2), the regression the first incident's cause only (2), QS-TOP-CPU's likewise (2), QS-WAITS whatever else is in the minutes (1), the first incident's waiters for every incident (1), and no incident or other incidents named (1 each).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 899 tests in 46 files, the license check (136 production packages), and the build pass; `npm run guide:build` leaves the Ask guide as it was.
+- `Rca.Contract`, `Fabric.PowerBI`, `DbHubDemo.PowerBI`, and `Repo.Conventions`, under strict mode with the Azure CLI guard, at below-normal priority: 268 passed, 1 skipped, none failed, and no unit test reached the Azure CLI. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the 10 findings main's copy has; the ASCII check, markdownlint, the leak check, and gitleaks find nothing.
+
+**Risks.**
+
+- Minutes that hold several incidents can have no root cause where an earlier version named one: the answer then names each incident, and explain_incident gives each one's cause.
+- The incident answered to is the one at its level longest in the minutes, by its samples' times; an incident whose samples are sparse can be held shorter than it was.
