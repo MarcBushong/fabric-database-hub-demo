@@ -9113,6 +9113,8 @@ The script type-checks with the app's strict settings and lints clean, and `Fabr
 - **A restart while the observer runs** (the review of A2's a9c3c5e1, 2026-11-24; moved into this release from the follow-ups): a read that finds T4 started later than the previous read closes the observation's unsettled time as a pending range up to the new start, with the earlier start. The next read's backfill then reports the window T4 held in memory as "Lost when T4 stopped", as at a stop, and the observation's own reads go on from the new start, each interval taken once. The README also says that a stop's lost part starts at the end of the old lifetime's newest interval (c7113273, after a9c3c5e1), and that the new lifetime's first window can show a fraction of a second before the start, since Query Store gives its start to the second. A contract test pins them. One description is left as it is: the `backfill` column's "intervals read after the session" doesn't fit a restart's backfill during the session, and changing it reaches the model's description and its guide, so it waits for after Wednesday. With A2's b1187ff4, the contract then said it as built: the range starts at what had settled when a read last found T4's start, so a read that couldn't read the start doesn't cut it short; what the observation wrote of the range's intervals goes with it, and the observation's own reads leave the old lifetime's windows to it, so each interval is taken once while the observation runs (after it ends, the next observer's backfill writes them again, and the latest read wins); no range is closed when there's nothing to tell; a window up to 2 seconds before the start is the new lifetime's; and a range splits at the first restart that a backfill reading it finds, and keeps it, so a later stop inside it isn't told apart from time in which nothing ran. With A2's 8a1b5ae4, the range every observation keeps starts the same way, where its reads had settled when one last found T4's start, so a restart that no read had found yet is reported lost from the end of the old lifetime's newest interval, not from where a read that couldn't read T4's start had settled.
 - **L0a's windows, and A2's 2fb849dc** (Final tests' live check on fc, 2026-11-24): T4, stopped and started inside a window, lost that window and kept the one before it, which Query Store had persisted about 30 s after its end, as the contract assumed. Its windows start on whole seconds and run exactly 15 minutes, and the next can start a second after the previous one ends, so that second lies in no window. A2's 2fb849dc calls no stretch of 2 seconds or less lost, so a range that ends inside such a second isn't reported "Lost when T4 stopped". The README states L0a's facts and the rule, and a contract test pins them. L0a also settles C0's question on the floor at the range's start (from the check of 56bc5f6e): the watermark settles only on interval ends a read saw, and a stop kept the persisted window, so the old lifetime's newest interval never ends before the range's start, and the floor can't bind.
 - **L0b and T4's waits** (Final tests' live check on fc, 2026-11-24): `pgms_wait_sampling_view`'s and `qs_view`'s window starts were identical, 12 of 12, to the microsecond, the 1-second gap and 5-minute windows included. RCA-PG-14 and the runner's reader match T4's sampled waits to its statistics by interval start, so they take every window's waits. The README states it, and a contract test pins it, with the catalog's join; no code changes. L0b's costs went to the coordinator's decision to keep T4's interval at 15 minutes for this release.
+- **R1, the showcase's own plan regression** (C0, from Final tests' S1 question, 2026-11-24; the coordinator's decision): by the rule's code, QS-PLAN-REGRESSION couldn't fire for T3's regression in a Run all session. It needed the earlier plan in 2 whole intervals before the switch, and the lookup runs only in its plan-regression runs: the second cycle gives plan A about 3 minutes, and the third cycle's plan B had run in the second, inside the read. QS-PLAN-FORCED came only with a regression. The fixture hid it, with plan 31 in 3 whole intervals before plan 58: that was the design's assumption, not the showcase's timing. The contract now says a plan change's before also takes an earlier plan's own row in the switch's interval when its last execution ended no later than 5 seconds after the new plan's first, with 2 intervals or 100 executions; that a plan that comes back after another ran is a change; and that a forcing is a finding of its own. A contract test pins it; the rule is the RCA release integration session's, in `queries.ts`. The cut line: reviewed and merged by 15:30 ET, or the CHANGELOG, README, and ADR claims are scoped to "when the earlier plan ran 2 or more whole intervals before the switch". After R1's review (SHIP WITH FIXES; the builder's 17b36ed1), the contract follows its fixes: 2 whole intervals, the switch's rows counting only through their executions; a return to the query's usual plan never a regression; a return only with a before; a later change in place of an earlier one only when it can be compared; and which incident a regression is the cause of, with CPU-FORCE-PLAN only then. The pin grows with them (red first).
+- **Run all's Cleanup, as the control notebook does it** (C0, from Final tests' S13.1 question, 2026-11-24): the README said a `-runall-` acknowledgement goes once the start that carried it, or the session's stopped status, lists its IDs as sent. T2c-2's `_settle_rca_acks` settles at every read of the status, so one also goes after a re-check that sent the rest. The README now says so, and the contract test that pinned the old words pins the new ones (red first); no code changes.
 
 **The integration,** `marcbushong-microsoft-qs-evidence-integration`, takes only reviewed heads:
 
@@ -9972,3 +9974,109 @@ The four acknowledgement cases from before now expect the summary's new words. M
 - T2's real first-sample minutes after its dispatch, against `FIRST_SAMPLE_MINUTES` (20 and 30).
 - A late T2 ending as a **Pass** at a check again, and a silent one as a **Fail** at the last.
 - The beats around a check again, in the live view.
+
+### R1: the showcase's own plan regression in the app's Query Store rules (2026-11-24)
+
+**Why.** The coordinator's decision R1, from Final tests' S1 question, after C0's analysis of the integration's code: QS-PLAN-REGRESSION couldn't fire for T3's showcase regression in a Run all session. The lookup runs only in its plan-regression runs (`scenarios/activity-profiles.json`'s showcase). In cycle 2, the agent beat, plan A runs about 3 minutes before the switch, at most 1 whole interval, where a comparison needed 2. In cycle 3, plan B had run in cycle 2, inside the read, so it wasn't new. QS-PLAN-FORCED came only inside a regression. The regression fell back to QS-TOP-CPU or QS-NEW-QUERY, at low or medium confidence. The fixture `t3-plan-regression` hid it: it has plan 31 in 3 whole intervals before plan 58. The contract is C0's 138def4e ([what a reader may claim](../rca/README.md#query-store)), with its values.
+
+**Work summary.** In `fabric/app/src/rca/queries.ts`'s `planChanges`:
+
+1. **The switch's interval:** an earlier plan's own row in the interval that holds the new plan's first execution counts as before when its last execution ended no later than `SWITCH_SECONDS` (5) after the new plan's first. Query Store keeps a row per plan and interval, with its first and last executions' ends. The interval is still named mixed, and the cause says which row counted and why.
+2. **The baseline:** a comparison needs `BASELINE_MIN_INTERVALS` (2) of those rows' intervals, or `PLAN_CHANGE_MIN_EXECUTIONS` (100) of their executions; otherwise the new plan's figures are stated, never compared (`beforeSize`). A query's own baseline in the top lists still needs 2 intervals.
+3. **A plan that came back** (`kind: "came-back"`): one that ran before the minutes asked about and stopped, then another of its query's plans ran, and it ran again in them or the interval before. Its before is the other plans' rows between its last execution and its return, with the same 5 s at each end. A return counts only where another plan's row shows it ran in between, in a whole interval or more than 5 s from either end. So a plan that ran again with no other plan between, after a recompile to the same plan or a pause, didn't change, and two plans that run side by side don't come back each interval. It's named as come back, never as new. A plan with both takes the later change: cycle 2's plan A, forced back at minute 55.5, is compared with plan B, an improvement, listed after plan B's regression.
+4. **QS-PLAN-FORCED** is a finding of its own for every plan forced by hand or by automatic plan correction in the minutes or the interval after them, with its figures after. With a regression of the same query, it's also in that regression's cause, as before.
+
+`PlanChangeView` gains `kind`, `lastBeforeUtc`, `edges` (the rows counted as before by their executions' ends), and `beforeSize`. `explain_queries`'s description names a plan that came back, and forcings with or without a regression; the CHANGELOG's line on the rules says the new claims.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `fabric/app/src/rca/queries.test.ts`, `fabric/app/src/rca/explain-queries.ts`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `queries.test.ts`: 28 passed. The new cases use the showcase's own timing, in a session from 14:00 UTC: cycle 2 with the force by hand at 85 % of the run, and cycle 3 with plan B back and automatic plan correction's force in the same interval.
+  - Cycle 2's switch row: QS-PLAN-REGRESSION, with the force by hand in its cause, and plan A's return after it as an improvement.
+  - Plan A's row there ending more than 5 s after plan B's first: stated, never compared; at 5 s: compared.
+  - Plan A wholly in one interval, in a session from 13:57: 9,000 executions compare, 60 don't, and 80 over 2 intervals do.
+  - Cycle 3: plan B came back, against plan A's forced rows alone, with the automatic force; with that interval interleaved, stated.
+  - A forcing on its own, automatic and by hand.
+  - The guards: the healthy baseline, a recompile to the same plan, a plan that ran again with no other plan between, two plans side by side in every interval, and a plan change that costs no more.
+  - The case that pinned "never one interval" now pins the contract: one interval with 1,192 executions compares, and with 60 it doesn't. The fixture's 3 whole intervals give the same result as before.
+- On acecf923's `queries.ts`, 7 of the 8 changed and new cases fail; the guards' case passes there too.
+- Mutations, each alone: no switch row (3 cases fail), intervals only (6), no comeback (2), no forcing of its own (1), the switch row without its 5 s (4, the fixture's among them), the stop's 5 s (1), the return's (1), a return with no other plan between (8), and a return seen without the 5 s at either end (1, the plans side by side).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 889 tests in 46 files, the license check (136 production packages), and the build pass. markdownlint: clean.
+
+**Risks.**
+
+- A plan's change within one interval stays invisible: a return inside an interval it also ran in before can't be told from per-interval rows, as the fixture's plan 31 at 17:09.
+- A plan with both a first run and a return in the read reports the later; its first run's change isn't reported then.
+
+**What its live check needs.** Final tests' Run all session at this head: QS-PLAN-REGRESSION for T3's cycle 2, with the force by hand in its cause, and in cycle 3 plan B named as come back, with the automatic force.
+
+### The review of ef670638: a regression's incident, a return to the usual plan, and plans side by side (2026-11-24)
+
+**Why.** The review of ef670638 was SHIP WITH FIXES, with one High and two Mediums in R1's rules.
+
+- **High:** any compared regression set the root cause, whatever the incident's family, and QS-WAITS only filled an empty one. T3's log-rate incident in cycle 3 (15:25 to 15:30) is read from 15:24, back to 15:09, past plan 58's return at 15:18:30. So its cause read "query 412 came back to plan 58 … 84 times", at high confidence through automatic tuning's recommendation, though the lookup only reads. explain_incident said the same regression twice, as the CPU incident's cause and the log rate's.
+- **Medium:** a plan that came back was compared only with the plan that ran between, never with the query's own hour before, and the edge rows counted as intervals. Plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms for 50 s across 14:45, then plan 7 again, read as a 3.3-times regression and a critical root cause, with CPU-FORCE-PLAN recommending plan 9. Two partial rows, 40 executions over 50 s, counted as 2 intervals.
+- **Medium:** the guard against plans side by side worked only when they ran seconds apart. At about one execution every 3 s each, a plan's first or last execution in an interval falls more than 5 s from the other's at about one boundary in five, which read as a return with nothing before it. And the later change won, so such a return could replace a compared new plan's regression.
+
+**Work summary.** In `fabric/app/src/rca/queries.ts`:
+
+1. **A regression's incident:** QS-PLAN-REGRESSION is the root cause of a CPU or connections incident, as QS-TOP-CPU is, and of a wait class's incident when its query is among the 3 that waited most in that class's Query Store category, QS-WAITS's top waiters. Otherwise it's a finding, with its forcing's QS-PLAN-FORCED, and the incident's cause is QS-WAITS's or none. CPU-FORCE-PLAN and its companions go with it only as a cause, and "The CPU rose" is said only of a CPU incident. With no incident, as explain_queries asks of a window without a CPU incident in it, it's the minutes' cause, as before.
+2. **Whole intervals:** only intervals wholly before a new plan's first execution, or wholly between a plan's stop and its return, count toward `BASELINE_MIN_INTERVALS`. The edge rows count only through their executions, toward `PLAN_CHANGE_MIN_EXECUTIONS`. `beforeSize.intervals` is now `beforeSize.wholeIntervals`.
+3. **The usual plan:** a return to the plan that ran more than half of its query's executions in the hour before the minutes asked about is compared and stated, never a regression (`predominantBefore`). In cycle 3's fixture, plan 58 ran 7,500 of the lookup's 41,500 executions there, so its return stays one.
+4. **A return needs a before:** a plan counts as come back only when another plan's rows hold executions between its stop and its return: a row wholly between, or a row in the stop's or the return's interval within 5 s of that end. The heuristics that read a plan's first or last execution more than 5 s from another's as a stop or a return are gone. Of a plan's changes, in time order, a later one replaces an earlier one only when it can be compared.
+
+The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, for the rules' tests and the investigations'.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `fabric/app/src/rca/queries.test.ts`, `fabric/app/src/rca/tools-query-store.test.ts`, `fabric/app/src/rca/testdata/showcase-t3.ts` (new), `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `queries.test.ts`: 33 passed; `tools-query-store.test.ts`: 13.
+  - Cycle 3's log-rate incident: the return is a finding, with its automatic force, and gives no cause and no CPU-FORCE-PLAN. With a writer's 48,000 ms of Log Rate Governor waits, QS-WAITS is the cause, with LOG-BATCH. With no incident, the return is the cause.
+  - Cycle 3's return in a parallelism incident: the cause when the lookup is among the Parallelism waiters, with CPU-FORCE-PLAN and PAR-MAXDOP and no "The CPU rose"; without its waits, no cause.
+  - explain_incident over cycle 3's CPU and log-rate incidents: the return is the CPU incident's cause, once; the log rate's says that Query Store names no query behind it.
+  - The review's trace: plan 9's 40 executions over 50 s aren't compared; 300 are, at 3.3 times, but plan 7 was the usual plan, so there's no regression and no CPU-FORCE-PLAN.
+  - A compared new plan's regression stays over a later return that can't be compared; when neither can be, the earlier is kept.
+  - Two plans side by side, 300 executions an interval each, 7 s apart at every boundary, by turns: no change.
+- On ef670638's `queries.ts`, the 6 cases fail as the review says: the log rate's cause, "The CPU rose" in a parallelism incident, explain_incident's second "came back to plan 58", the return to the usual plan, the later return's, and the plans side by side.
+- Mutations, each alone, each failing its cases: a regression always a cause (3 cases), "The CPU rose" for any family (1), CPU-FORCE-PLAN for any incident (1), the regression's forcing only as a cause (1), the edge rows as intervals (4), no usual-plan rule (1), a return with no before (8), the latest change winning (1), and the latest when none can be compared (1). R1's own again: no switch row (4), no executions path (11), no comeback (6), and no forcing of its own (1).
+- `npm run verify`: on the re-check's commit, below.
+- markdownlint: clean.
+
+**Risks.**
+
+- In explain_incident, a regression in the minutes of two incidents stays a finding of each incident's analysis, so the findings list it twice, with the same numbers; the cause says it once.
+- A wait class's top waiters are the 3 queries that waited most in its Query Store category; a regression whose query waited less than 3 others stays a finding.
+- A return to the usual plan, after a regression that began before the hour asked about, isn't named a regression: the hour before ran mostly on it.
+
+**What its live check needs.** Final tests' Run all session: in cycle 3, plan 58's return is the cause of T3's CPU incident, when there is one, and never of the log-rate incident after it.
+
+### The re-check of 17b36ed1: explain_queries' incident, and the top waiter (2026-11-24)
+
+**Why.** The re-check of 17b36ed1 was SHIP WITH FIXES, with one High and one Low.
+
+- **High:** `explain_queries` tied only a CPU incident to its minutes (`cpuIncidentIn`), so minutes with a wait-class incident and no CPU incident had none, and a regression in their read was their cause. Over cycle 3's log-rate minutes after its CPU incident's end, 15:26 to 15:30, "query 412 came back to plan 58 … 84 times" was their cause, at high confidence, and QS-WAITS didn't run. The playbook and explain_incident's log-rate cause send the chat to `explain_queries`.
+- **Low:** "among the top waiters" took any of the 3 queries that waited most, with any wait.
+
+**Work summary.**
+
+1. `explain_queries` answers to the incident in its minutes on the target (`incidentIn`, in `fabric/app/src/rca/explain-queries.ts`): its CPU incident, otherwise its earliest wait-class incident, otherwise its earliest incident of another signal. Only minutes with no incident on the target have none, and there a regression is their cause, as before. With a wait-class incident, QS-WAITS runs, as in explain_incident's analysis of it; with a blocking chain's, QS-LOCK-WAITS.
+2. A regression is the cause of a wait class's incident only when its query waited most in that class's Query Store category: the top waiter, or more than half of the category's wait time, over the query's logins.
+3. QS-PLAN-REGRESSION is critical as a cause, and a warning as a finding beside another incident's cause.
+
+**Changed files.** `fabric/app/src/rca/explain-queries.ts`, `fabric/app/src/rca/explain-queries.test.ts`, `fabric/app/src/rca/queries.ts`, `fabric/app/src/rca/queries.test.ts`, `fabric/app/src/rca/testdata/showcase-t3.ts`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `queries.test.ts`, `explain-queries.test.ts`, and `tools-query-store.test.ts`: 56 passed.
+  - `explain_queries` over cycle 3's 15:26 to 15:30, with its CPU and log-rate incidents: no cause, the return a warning, and no CPU-FORCE-PLAN. With the writer's Log Rate Governor waits, QS-WAITS is the cause, with LOG-BATCH. Over 15:19 to 15:26, the CPU incident's minutes, the return is its cause. In a blocking chain's minutes, a warning. In minutes with an incident only on another target, the return is their cause, as before.
+  - `incidentIn`: the CPU incident over an earlier wait class's and blocking chain's, the wait class's over an earlier blocking chain's, the blocking chain alone, and none for another target's incident.
+  - Cycle 3's parallelism incident, with the steady query's 12,000 ms of Parallelism waits ahead of the lookup's 9,400: QS-WAITS is the cause, and the return a warning. Behind 9,000, the lookup is the top waiter, and the return the cause.
+- Mutations, each alone, each failing its cases: `explain_queries` tying only a CPU incident (1 case), no incident of another signal (2), no wait-class preference (1), any of the top 3 waiters (1), and always critical (3).
+- `npm run verify` in `fabric/app` runs on this commit at 13:00, after the final proof's deploys on this PC, at below-normal priority; its result is in the handoff. markdownlint: clean.
+
+**Risks.**
+
+- `explain_queries` over minutes with a wait-class or blocking incident gives that incident's analysis, as explain_incident's: the top queries are in its details rather than a QS-TOP-CPU finding.
+- Of several incidents in the minutes, the CPU incident is taken first: a regression in minutes with both a CPU and a log-rate incident is their cause, as the CPU's.

@@ -3,7 +3,7 @@
 // investigations and gives it their window, episodes, and envelope; this file holds what's its own: its parameters, its
 // arguments' checks, the minutes it reads (the hour before, for a baseline), and its answer.
 
-import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails } from "./queries";
+import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, isWaitClass, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails } from "./queries";
 import { unexplainedByQuery } from "./query-store";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import type { SidecarTableKey } from "./spec";
@@ -22,7 +22,7 @@ export type SidecarRead = (from: Date, to: Date, targets: readonly RcaTarget[], 
 
 /** Its description, before the investigations' common sentences (tools.ts adds them). */
 export const EXPLAIN_QUERIES_DESCRIPTION =
-    "Query Store's evidence for one target around a time or in a window, from what the capture saved of it in Query Store's 15-minute intervals: the top queries by CPU (on T4 by time: PostgreSQL's Query Store records no CPU time), duration, logical reads, waits, or executions, each with its share of the captured top queries and its change against the hour before; plan changes and regressions; plans forced by hand or by automatic plan correction, with their figures after; and Query Store's state. With queryId, that query's plans over the window and the hour before, with their shapes from their showplans. Every claim names its intervals; what the history doesn't hold says why (T4's last minutes pending publication, a read replica records nothing in Query Store, T5 has none), never that a target lacks Query Store. Call it for CPU and the wait classes, and for a blocking chain's statements.";
+    "Query Store's evidence for one target around a time or in a window, from what the capture saved of it in Query Store's 15-minute intervals: the top queries by CPU (on T4 by time: PostgreSQL's Query Store records no CPU time), duration, logical reads, waits, or executions, each with its share of the captured top queries and its change against the hour before; plan changes, each a new plan or one that came back after another of the query's plans ran, and regressions; plans forced by hand or by automatic plan correction, with their figures after, with or without a regression; and Query Store's state. With queryId, that query's plans over the window and the hour before, with their shapes from their showplans. Every claim names its intervals; what the history doesn't hold says why (T4's last minutes pending publication, a read replica records nothing in Query Store, T5 has none), never that a target lacks Query Store. Call it for CPU and the wait classes, and for a blocking chain's statements.";
 
 /** Its own parameters; tools.ts adds the window's (at, from, to, minutesBefore, minutesAfter). */
 export const EXPLAIN_QUERIES_PROPS = {
@@ -60,6 +60,21 @@ export function queryReadWindow(from: Date, to: Date, minutes = QS_INTERVAL_MINU
 /** The CPU incident on the target in the window, earliest first: when its CPU rose times a new plan's first run (QS-PLAN-REGRESSION's confidence). */
 export function cpuIncidentIn(episodes: readonly Episode[], target: RcaTarget, from: Date, to: Date): QueryIncident | undefined {
     const e = episodes.filter((x) => x.target === target && x.family === "cpu" && x.start <= to && (x.end ?? x.last) >= from).sort((a, b) => a.start.getTime() - b.start.getTime())[0];
+    return e ? { family: e.family, start: e.start, end: e.end, last: e.last } : undefined;
+}
+
+/**
+ * The incident a window's queries answer to (the re-check of 17b36ed1): its CPU incident on the target (cpuIncidentIn);
+ * otherwise its earliest wait-class incident there, whose Query Store category QS-WAITS reads; otherwise its earliest
+ * incident of another signal. Only minutes with no incident on the target have none, and only there is a plan regression
+ * the minutes' cause whatever happened in them: cycle 3's log-rate minutes after its CPU incident's end had none, so plan
+ * 58's return was their cause, though the lookup only reads.
+ */
+export function incidentIn(episodes: readonly Episode[], target: RcaTarget, from: Date, to: Date): QueryIncident | undefined {
+    const cpu = cpuIncidentIn(episodes, target, from, to);
+    if (cpu) return cpu;
+    const inMinutes = episodes.filter((x) => x.target === target && x.start <= to && (x.end ?? x.last) >= from).sort((a, b) => a.start.getTime() - b.start.getTime());
+    const e = inMinutes.find((x) => isWaitClass(x.family)) ?? inMinutes[0];
     return e ? { family: e.family, start: e.start, end: e.end, last: e.last } : undefined;
 }
 
@@ -132,7 +147,7 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
     const { args, from, to, base } = input;
     const read = queryReadWindow(from, to);
     const sidecar = await input.sidecar(read.from, read.to, [args.target], QUERY_STORE_TABLES);
-    const a = analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: cpuIncidentIn(input.episodes, args.target, from, to), rankBy: args.rankBy, queryId: args.queryId, now: input.now });
+    const a = analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: incidentIn(input.episodes, args.target, from, to), rankBy: args.rankBy, queryId: args.queryId, now: input.now });
     // A read at its limit holds only up to there, as the RCA tables' (tools.ts's envelope). The plans, read newest first in
     // reads of PLAN_QUERY_IDS queries, back to there: one line for them, from the latest such read's stop.
     const plansCut = (sidecar.cut ?? []).filter((c) => c.newestFirst);
