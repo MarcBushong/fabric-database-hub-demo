@@ -312,6 +312,14 @@ export interface Episode {
     farMs?: number;
     /** Where it was seen: the RCA capture, Database Hub's telemetry, or Azure Monitor. */
     source: string;
+    /**
+     * Database Hub's telemetry only: each sample's interval, which it's stamped at the start of and averages (Telemetry
+     * Snapshots' Bucket UTC is the bin's start), the series' step. So its first sample at its level stands for the interval
+     * from its start to start + sampleMs, and a plan change in that interval can have raised it (R1's live check of 63f4f9bb).
+     * The capture's samples are stamped at their own instant or at the end of the interval they average (T3's resource rows,
+     * sys.dm_db_resource_stats' end_time); Azure Monitor's at their grain's start too, but on targets with no plans to change.
+     */
+    sampleMs?: number;
     confidence: Confidence;
 }
 

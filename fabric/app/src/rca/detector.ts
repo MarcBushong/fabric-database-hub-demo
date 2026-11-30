@@ -286,7 +286,8 @@ export function episodesFromBins(bins: readonly Bin[]): Episode[] {
         for (const [family, read] of BIN_FAMILIES) {
             const series = own.map((b) => ({ at: b.at, value: read(b) }));
             if (series.every((s) => s.value === null)) continue;
-            out.push(...detect(target, series, step, RULES[family], SOURCES.hub));
+            // Each bin is stamped at its start and averages (or totals) the step from it: its width, the episode's sampleMs.
+            out.push(...detect(target, series, step, RULES[family], SOURCES.hub).map((e) => ({ ...e, sampleMs: step })));
         }
     }
     return out;

@@ -3,11 +3,11 @@
 // investigations and gives it their window, episodes, and envelope; this file holds what's its own: its parameters, its
 // arguments' checks, the minutes it reads (the hour before, for a baseline), and its answer.
 
-import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails } from "./queries";
+import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, namesCausesOf, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails, type QueryStoreRecorded } from "./queries";
 import { unexplainedByQuery } from "./query-store";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import type { SidecarTableKey } from "./spec";
-import { dateTime, fromTo, hhmmss, isRcaTarget, RCA_TARGETS, type Episode, type InvestigationResult, type RcaTarget, type ResourcePoint } from "./types";
+import { dateTime, fromTo, hhmmss, iso, isRcaTarget, RCA_TARGETS, type Episode, type InvestigationResult, type RcaTarget, type ResourcePoint } from "./types";
 
 export const EXPLAIN_QUERIES = "explain_queries";
 
@@ -22,7 +22,7 @@ export type SidecarRead = (from: Date, to: Date, targets: readonly RcaTarget[], 
 
 /** Its description, before the investigations' common sentences (tools.ts adds them). */
 export const EXPLAIN_QUERIES_DESCRIPTION =
-    "Query Store's evidence for one target around a time or in a window, from what the capture saved of it in Query Store's 15-minute intervals: the top queries by CPU (on T4 by time: PostgreSQL's Query Store records no CPU time), duration, logical reads, waits, or executions, each with its share of the captured top queries and its change against the hour before; plan changes and regressions; plans forced by hand or by automatic plan correction, with their figures after; and Query Store's state. With queryId, that query's plans over the window and the hour before, with their shapes from their showplans. Every claim names its intervals; what the history doesn't hold says why (T4's last minutes pending publication, a read replica records nothing in Query Store, T5 has none), never that a target lacks Query Store. Call it for CPU and the wait classes, and for a blocking chain's statements.";
+    "Query Store's evidence for one target around a time or in a window, from what the capture saved of it in Query Store's 15-minute intervals: the top queries by CPU (on T4 by time: PostgreSQL's Query Store records no CPU time), duration, logical reads, waits, or executions, each with its share of the captured top queries and its change against the hour before; plan changes, each a new plan or one that came back after another of the query's plans ran, and regressions; plans forced by hand or by automatic plan correction, with their figures after, with or without a regression; and Query Store's state. With queryId, that query's plans over the window and the hour before, with their shapes from their showplans. Every claim names its intervals; what the history doesn't hold says why (T4's last minutes pending publication, a read replica records nothing in Query Store, T5 has none), never that a target lacks Query Store. Call it for CPU and the wait classes, and for a blocking chain's statements.";
 
 /** Its own parameters; tools.ts adds the window's (at, from, to, minutesBefore, minutesAfter). */
 export const EXPLAIN_QUERIES_PROPS = {
@@ -57,10 +57,60 @@ export function queryReadWindow(from: Date, to: Date, minutes = QS_INTERVAL_MINU
     return { from: new Date(from.getTime() - (BASELINE_MINUTES + minutes) * 60_000), to: new Date(to.getTime() + minutes * 60_000) };
 }
 
-/** The CPU incident on the target in the window, earliest first: when its CPU rose times a new plan's first run (QS-PLAN-REGRESSION's confidence). */
-export function cpuIncidentIn(episodes: readonly Episode[], target: RcaTarget, from: Date, to: Date): QueryIncident | undefined {
-    const e = episodes.filter((x) => x.target === target && x.family === "cpu" && x.start <= to && (x.end ?? x.last) >= from).sort((a, b) => a.start.getTime() - b.start.getTime())[0];
-    return e ? { family: e.family, start: e.start, end: e.end, last: e.last } : undefined;
+/**
+ * The incidents on the target in the minutes asked about, each at its level in them: from its start to its last sample at
+ * its level. Its end, the first sample back under the level, isn't (R1's final check of 51701f98: cycle 3's CPU incident,
+ * back under at 15:25, outranked its log-rate incident in the log rate's minutes from 15:25). The one at its level for most
+ * of the minutes first, then the earliest, so a CPU incident's last sample never outranks the wait-class or blocking
+ * incident that holds the minutes. A root cause of the minutes is the cause of each (queries.ts's incidents).
+ */
+export function incidentsIn(episodes: readonly Episode[], target: RcaTarget, from: Date, to: Date): Episode[] {
+    const held = (x: Episode) => Math.min(x.last.getTime(), to.getTime()) - Math.max(x.start.getTime(), from.getTime());
+    return episodes.filter((x) => x.target === target && x.start <= to && x.last >= from).sort((a, b) => held(b) - held(a) || a.start.getTime() - b.start.getTime());
+}
+
+/** An episode as Query Store's rules read it, with the latest a plan change can have come and still raised it (QueryIncident.onsetBy). */
+const asIncident = (e: Episode): QueryIncident => ({ family: e.family, start: e.start, end: e.end, last: e.last, onsetBy: e.sampleMs ? new Date(e.start.getTime() + e.sampleMs) : e.start });
+
+/** An incident as explain_queries' answer names it: the one it answered to, and the others in its minutes. */
+const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.signal, startUtc: iso(e.start), lastUtc: iso(e.last), endUtc: e.end ? iso(e.end) : null });
+
+/**
+ * The first next step when the minutes hold several incidents (the review of 8197da54): the answer ran the rules for the
+ * first one's signal only, and a root cause had to be the cause of each, so a null one needs its why. It names each
+ * incident with its episodeKey, for explain_incident's own cause and evidence of it: a blocking chain's statements, a wait
+ * class's queries.
+ */
+function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined, withoutQueryId: QueryStoreAnalysis | null): string {
+    const each = inMinutes.map((e) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key})`);
+    const list = `${each.slice(0, -1).join("; ")}; and ${each[each.length - 1]}`;
+    const cause = a.rootCause ? "This answer's root cause is the cause of each of them" : `This answer names no root cause: ${noCauseWords(inMinutes, a, queryId, withoutQueryId)}`;
+    return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}. To see each one's own cause and evidence, call explain_incident with its episodeKey.`;
+}
+
+/** Why Query Store's evidence names no cause of minutes whose history doesn't hold it, as notRecordedWords says it in full. */
+const NOT_RECORDED: Record<Exclude<QueryStoreRecorded, "yes">, string> = {
+    pending: "Query Store's minutes here were pending publication when the capture read them",
+    "no-rows": "this history holds no query from Query Store's evidence of these minutes, as its notCaptured says",
+    "model-missing": "this history's model doesn't have Query Store's tables yet, as its notCaptured says",
+    replica: "Query Store doesn't record a read replica's queries",
+    none: "Azure Cosmos DB has no Query Store",
+};
+
+/**
+ * Why several incidents' minutes have no root cause, as the analysis found it (the review of 4b35ee1c): a cause that a rule
+ * found of one or more of them but not of each; Query Store's evidence not in this history; incidents no rule here names a
+ * cause of; a queryId that hid a cause the rules find without it; or nothing the rules it ran found. Only the first says
+ * that a cause doesn't cover them.
+ */
+function noCauseWords(inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined, withoutQueryId: QueryStoreAnalysis | null): string {
+    if (a.causeOfSome.length) return `${a.causeOfSome.join(" and ")}${a.causeOfSome.length > 1 ? " each" : ""} found the cause of one or more of them, not of each`;
+    if (a.details.recorded !== "yes") return NOT_RECORDED[a.details.recorded];
+    if (!inMinutes.some((e) => namesCausesOf(e.family))) return `explain_queries' rules name no cause of ${[...new Set(inMinutes.map((e) => e.signal))].join(" or ")}`;
+    // Only when the queryId hid what the rules find without it (the review of f1b76895): QS-WAITS and QS-LOCK-WAITS read every
+    // query, and QS-TOP-CPU runs only for a first incident of CPU or connections.
+    if (queryId && withoutQueryId && (withoutQueryId.rootCause || withoutQueryId.causeOfSome.length)) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries`;
+    return "the rules it ran found no cause of any of them in Query Store's evidence of these minutes";
 }
 
 /**
@@ -92,7 +142,7 @@ export async function incidentQueries(e: Episode, read: SidecarRead, resource: r
             return { failed: readFailure(e.target, from, to, err) };
         }
     }
-    return { analysis: analyzeQueries({ target: e.target, from, to, sidecar, resource, incident: { family: e.family, start: e.start, end: e.end, last: e.last }, now }) };
+    return { analysis: analyzeQueries({ target: e.target, from, to, sidecar, resource, incident: asIncident(e), now }) };
 }
 
 /** The last sentence of an incident's cause when Query Store's evidence names no query: why, about this history, never the target. */
@@ -132,7 +182,12 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
     const { args, from, to, base } = input;
     const read = queryReadWindow(from, to);
     const sidecar = await input.sidecar(read.from, read.to, [args.target], QUERY_STORE_TABLES);
-    const a = analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: cpuIncidentIn(input.episodes, args.target, from, to), rankBy: args.rankBy, queryId: args.queryId, now: input.now });
+    const inMinutes = incidentsIn(input.episodes, args.target, from, to);
+    const incidents = inMinutes.map(asIncident);
+    const analyze = (queryId: string | undefined) => analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: incidents[0], incidents, rankBy: args.rankBy, queryId, now: input.now });
+    const a = analyze(args.queryId);
+    // The same minutes without the queryId, for the several incidents' step: whether the queryId hid a cause (the review of f1b76895).
+    const withoutQueryId = args.queryId && inMinutes.length > 1 && !a.rootCause ? analyze(undefined) : null;
     // A read at its limit holds only up to there, as the RCA tables' (tools.ts's envelope). The plans, read newest first in
     // reads of PLAN_QUERY_IDS queries, back to there: one line for them, from the latest such read's stop.
     const plansCut = (sidecar.cut ?? []).filter((c) => c.newestFirst);
@@ -149,9 +204,10 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
         findings: a.findings,
         rootCause: a.rootCause,
         recommendations: a.recommendations,
-        nextSteps: a.nextSteps,
+        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a, args.queryId, withoutQueryId)] : []), ...a.nextSteps],
         notCaptured: [...new Set([...base.notCaptured, ...a.notCaptured, ...missingQuery, ...cut])],
-        // A literal's type has the index signature the envelope's details take, which an interface's doesn't.
-        details: { ...a.details },
+        // A literal's type has the index signature the envelope's details take, which an interface's doesn't. It names the
+        // incident it answered to, and the others in its minutes, whose causes a root cause has to be too.
+        details: { ...a.details, incident: inMinutes[0] ? incidentView(inMinutes[0]) : null, otherIncidents: inMinutes.slice(1).map(incidentView) },
     };
 }

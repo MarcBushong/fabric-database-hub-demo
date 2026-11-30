@@ -853,18 +853,43 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         $catalog | Should -Match ([regex]::Escape('ON w.start_time = s.start_time AND w.query_id = s.query_id'))
     }
 
-    It 'names a plan regression only from 2 whole intervals of the earlier plans, which the showcase''s own regression doesn''t give in a Run all session (R3)' {
-        # The coordinator's R3 (2026-11-24): R1, which measures the earlier plans from their own rows in the switch's interval,
-        # is deferred, so the contract says what the rules do. The showcase's agent beat runs plan A for about 3 minutes before
-        # the switch, and its third cycle's plan B ran in the second, so neither is compared, and a forcing is in a
-        # regression's cause or in the details.
+    It 'measures a plan change''s before from the earlier plans'' own rows, takes a plan that comes back, and reports a forcing alone (R1)' {
+        # The coordinator's decision R1 (2026-11-24): in the showcase, the lookup runs only in its plan-regression runs, so
+        # cycle 2's plan A runs about 3 minutes before the switch, at most 1 whole interval, and cycle 3's plan B ran in
+        # cycle 2, inside the read. Query Store's rows are per plan, with their first and last executions, so the earlier
+        # plan's row in the switch's interval is measured before it when its last execution ended by then.
         $readme = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'README.md'))
         $claims = [regex]::Match($readme, '(?s)- \*\*What a reader may claim,\*\*.*?(?=\r?\n- \*\*Plans:\*\*)').Value
         $claims | Should -Not -BeNullOrEmpty
-        $claims | Should -Match ([regex]::Escape('**a plan regression is named** (QS-PLAN-REGRESSION) only when its query''s earlier plans ran in 2 or more whole intervals before the new plan''s first execution'))
-        $claims | Should -Match ([regex]::Escape('a forcing (QS-PLAN-FORCED) is in the cause of such a regression of its query, and otherwise only in the details'' forcings'))
-        $claims | Should -Match ([regex]::Escape('So the demo''s own Run all session doesn''t compare T3''s showcase regression'))
-        $claims | Should -Match ([regex]::Escape('Its incident''s cause names the top queries by CPU (QS-TOP-CPU'))
-        $claims | Should -Not -Match ([regex]::Escape('**a plan that comes back** is a change')) -Because 'R1''s claims come with its code'
+        $claims | Should -Match ([regex]::Escape('before and after a plan change come from intervals wholly before or after the new plan''s first execution, or from an earlier plan''s row in the interval that holds it whose last execution ended by then (below); an interval with both plans is mixed, and named so;'))
+        $claims | Should -Match ([regex]::Escape('counts as before when its last execution ended no later than 5 seconds after that first one: the executions still in flight at the switch'))
+        $claims | Should -Match ([regex]::Escape('A comparison needs 2 whole intervals of the earlier plans'' rows, or at least 100 of their executions: a row in the switch''s interval holds part of an interval, seconds of it maybe, so it counts only through its executions, never as an interval. Otherwise the new plan''s figures are stated, never compared'))
+        $claims | Should -Not -Match ([regex]::Escape('A comparison needs 2 such intervals'))
+        $claims | Should -Match ([regex]::Escape('**a plan that comes back** is a change, as a new plan is'))
+        $claims | Should -Match ([regex]::Escape('Its before is the other plans'' executions between its last earlier execution and its return, by the same rows and the same 5 seconds at each end; it''s named as a plan that came back, never as new'))
+        # The review of R1's ef670638 (17b36ed1): a return counts only with a before, never to the query's usual plan, a later
+        # change replaces an earlier one only when it can be compared, and a regression is the cause only of its incidents.
+        $claims | Should -Match ([regex]::Escape('It comes back only when that before isn''t empty: a plan that runs again with no other plan''s rows between, after a recompile to the same plan or a pause, or that runs beside another plan through each interval, didn''t come back'))
+        $claims | Should -Match ([regex]::Escape('A return to the plan that ran more than half of its query''s executions in the 60 minutes before the minutes asked about is a return to its usual plan, never a regression'))
+        $claims | Should -Match ([regex]::Escape('**of a plan''s changes,** in time order, a later one replaces an earlier one only when it can be compared, so a later return that can''t be compared never hides an earlier change'))
+        $claims | Should -Match ([regex]::Escape('**which incident a regression is the cause of:** a CPU or connections incident''s; a wait-class incident''s when its query waited most in that class''s Query Store category (QS-WAITS''s): its top waiter, or more than half of the category''s wait time; and, with no incident on the target in the minutes asked about, those minutes'))
+        # R1's live check of 63f4f9bb: plan 203's return at 22:27:14, after T3's CPU incident's last sample at 22:23:45, was named
+        # as a cause of that incident; a regression raised only an incident its change came no later than the onset of.
+        $claims | Should -Match ([regex]::Escape('Of an incident, only when its change, the new plan''s first execution or its return as Query Store recorded it (an execution''s end), came no later than the incident''s onset: its first sample at its level, or, for a sample stamped at the start of the interval it averages (Database Hub''s bins), that interval''s end. A change after the onset, inside the incident or after its end, didn''t raise it, and one whose time Query Store didn''t record isn''t known to have.'))
+        $claims | Should -Match ([regex]::Escape('Of any other incident, one its change came after, a wait class whose top waiter isn''t its query, a blocking chain, or a deadlock, it''s a finding, a warning'))
+        # R1's final check of 51701f98: an incident's end sample counted as in the minutes, and a CPU incident outranked the
+        # rest, so cycle 3's CPU incident, back under at 15:25, was the cause of its log-rate incident's minutes.
+        $claims | Should -Match ([regex]::Escape('An incident is in the minutes from its start to its last sample at its level; its end, the first sample back under its level, isn''t.'))
+        $claims | Should -Match ([regex]::Escape('With several incidents in them, a cause, a regression''s or another rule''s, is the minutes'' only when it''s the cause of each, and `explain_queries` answers to the one at its level for most of the minutes, which its answer names'))
+        # The review of 8197da54: a null cause there says why, and where each incident's own cause is; the review of 4b35ee1c:
+        # the reason the answer found, never "no rule's cause covers them" for evidence not held or a queryId's narrowing.
+        $claims | Should -Match ([regex]::Escape('its first next step gives each one''s key for `explain_incident`, which gives that incident''s own cause, and, without a root cause, the reason the answer found: a rule''s cause of one or more of them but not of each, Query Store''s evidence not in this history, signals no rule here names a cause of, a `queryId` that hid a cause the rules find without it, or that the rules it ran found no cause of any of them.'))
+        # The review of 4b35ee1c: with a queryId, the asked query read as the one that used the most CPU, whatever its share.
+        $claims | Should -Match ([regex]::Escape('a query is named as the one that used the most CPU (time on T4) of the captured top queries, QS-TOP-CPU''s cause of a CPU or connections incident, only when it did, never because a `queryId` or a ranking by something else put it first in the answer''s list;'))
+        $claims | Should -Not -Match ([regex]::Escape('among the 3 that waited most'))
+        $claims | Should -Not -Match ([regex]::Escape('**a plan regression is named** (QS-PLAN-REGRESSION) only when')) -Because 'R1''s claims replace R3''s limit'
+        $claims | Should -Match ([regex]::Escape('it''s a finding, a warning, with its forcing''s QS-PLAN-FORCED, and CPU-FORCE-PLAN is recommended only when it''s the cause'))
+        $claims | Should -Match ([regex]::Escape('**a forcing** (QS-PLAN-FORCED), by hand or by automatic plan correction, is a finding of its own, with the forced plan''s figures after, whether or not a regression is found'))
+        $claims | Should -Not -Match ([regex]::Escape('wholly before or after the new plan''s first execution; an interval with both plans is mixed'))
     }
 }

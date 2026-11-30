@@ -8,6 +8,7 @@ import { QS_EVIDENCE_FIX, type QueryStoreDetails } from "./queries";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import type { SidecarTableKey } from "./spec";
 import { fixtureSidecar, namesAScenario } from "./testdata/contract";
+import { showcaseAt, showcaseCycle3 } from "./testdata/showcase-t3";
 import { createInvestigationTools } from "./tools";
 import { emptyEvidence, type Evidence, type InvestigationResult, type RcaTarget, type ResourcePoint, type SessionSample } from "./types";
 
@@ -135,6 +136,56 @@ describe("explain_incident's CPU and wait classes, from Query Store's evidence",
         expect(reads).toEqual([]);
         expect(r.rootCause?.statement).toMatch(/Which queries drove it is in neither this history nor Query Store, which doesn't record a read replica's queries\.$/);
         expect(r.notCaptured).toContain("T4-replica: Query Store doesn't record a read replica's queries (https://learn.microsoft.com/azure/postgresql/monitor/concepts-query-store), so neither this history nor T4-replica has them.");
+    });
+
+    // The review of ef670638, High: cycle 3's log-rate incident, from minute 85, reads back past plan 58's return at 15:18:30,
+    // and the lookup only reads: its return was the log rate's cause too, so explain_incident said it twice.
+    it("names cycle 3's plan regression once, as its CPU incident's cause, and never as the cause of the log-rate incident after it", async () => {
+        const minuteOf = (m: number) => new Date(showcaseAt("14:00:00").getTime() + m * 60_000);
+        const cycle3Bins = Array.from({ length: 120 }, (_, m) => ({ at: minuteOf(m), target: "T3" as const, cpu: m >= 79 && m < 85 ? 95 : 10, blocked: 0, lockWaitS: null, bufferIoS: null, logRateS: m >= 85 && m < 90 ? 12 : 0, waitS: null, ioMb: null, batch: null, sessions: null }));
+        const tools = createInvestigationTools({
+            load: async () => emptyEvidence(),
+            telemetry: async (from, to) => ({ bins: cycle3Bins.filter((b) => b.at >= from && b.at <= to) }),
+            sidecar: async () => showcaseCycle3(),
+            timeZone: "UTC",
+            latestDay: showcaseAt("00:00:00"),
+            now: () => showcaseAt("23:00:00"),
+        });
+        const r = await ask(tools, "explain_incident", { target: "T3", from: "2026-11-24T15:15:00Z", to: "2026-11-24T15:35:00Z" });
+        expect((r.details!.episodes as Array<{ family: string }>).map((e) => e.family)).toEqual(["cpu", "log_rate"]);
+        expect(r.rootCause).toMatchObject({ ruleIds: ["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"], confidence: "high" });
+        expect(r.rootCause!.statement).toMatch(/^T3: CPU .*from 15:19:00 to 15:25:00 UTC.* came back to plan 58, /);
+        const others = r.details!.alsoInTheseMinutes as string[];
+        expect([r.rootCause!.statement, ...others].join(" ").split("came back to plan 58")).toHaveLength(2);
+        expect(others).toEqual([expect.stringMatching(/^T3: .*from 15:25:00 to 15:30:00 UTC.* Query Store's evidence in this history names no query behind it: explain_queries gives its top queries for those minutes\.$/)]);
+        expect(r.recommendations.map((x) => x.id)).toContain("CPU-FORCE-PLAN");
+        expect(namesAScenario(JSON.stringify(r))).toEqual([]);
+    });
+
+    // R1's live check of 63f4f9bb: a regression after a CPU incident's onset was named as its cause. Database Hub's bins are
+    // stamped at their minute's start, so a change in the incident's first busy minute can have raised it, and a later one can't.
+    it("names cycle 3's return the cause of a CPU incident whose first busy minute holds it, and a finding of one that opened a minute earlier", async () => {
+        const minuteOf = (m: number) => new Date(showcaseAt("14:00:00").getTime() + m * 60_000);
+        const cause = async (firstBusy: number) => {
+            const bins = Array.from({ length: 120 }, (_, m) => ({ at: minuteOf(m), target: "T3" as const, cpu: m >= firstBusy && m < 85 ? 95 : 10, blocked: 0, lockWaitS: null, bufferIoS: null, logRateS: 0, waitS: null, ioMb: null, batch: null, sessions: null }));
+            const tools = createInvestigationTools({
+                load: async () => emptyEvidence(),
+                telemetry: async (from, to) => ({ bins: bins.filter((b) => b.at >= from && b.at <= to) }),
+                sidecar: async () => showcaseCycle3(),
+                timeZone: "UTC",
+                latestDay: showcaseAt("00:00:00"),
+                now: () => showcaseAt("23:00:00"),
+            });
+            return ask(tools, "explain_incident", { target: "T3", from: "2026-11-24T15:15:00Z", to: "2026-11-24T15:30:00Z" });
+        };
+        // Its first busy minute from 15:18 holds the return at 15:18:30.600.
+        expect((await cause(78)).rootCause).toMatchObject({ ruleIds: ["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"] });
+        // From 15:17, it opened before the return: its cause is the minutes' top query, and the return a warning.
+        const earlier = await cause(77);
+        expect(earlier.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+        expect(earlier.rootCause?.statement).toMatch(/^T3: CPU .*from 15:17:00 to 15:25:00 UTC.* query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) used the most CPU/);
+        expect(earlier.findings.find((f) => f.ruleId === "QS-PLAN-REGRESSION")?.severity).toBe("warning");
+        expect(earlier.recommendations.map((x) => x.id)).not.toContain("CPU-FORCE-PLAN");
     });
 });
 

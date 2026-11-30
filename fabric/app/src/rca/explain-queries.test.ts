@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { cpuIncidentIn, EXPLAIN_QUERIES, EXPLAIN_QUERIES_PROPS, explainQueries, queryArgs, queryReadWindow, type QueryArgs } from "./explain-queries";
+import { EXPLAIN_QUERIES, EXPLAIN_QUERIES_PROPS, explainQueries, incidentsIn, queryArgs, queryReadWindow, type QueryArgs } from "./explain-queries";
+import { INVESTIGATION_PLAYBOOK } from "./playbook";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import { fixtureSidecar, namesAScenario } from "./testdata/contract";
+import { SHOWCASE, showcaseCycle2, showcaseCycle3, showcaseLogWriter, showcaseWait } from "./testdata/showcase-t3";
 import type { Episode, InvestigationResult, RcaTarget } from "./types";
 
 const at = (text: string) => new Date(`2026-11-${text}Z`);
@@ -29,6 +31,9 @@ const episode = (target: RcaTarget, family: string, start: string, last: string)
     source: "Database Hub's telemetry",
     confidence: "high",
 });
+
+/** An episode as the detector gives one that ended: at its level from `start` to `last`, its first sample back under at `end`. */
+const ended = (target: RcaTarget, family: string, start: string, last: string, end: string): Episode => ({ ...episode(target, family, start, last), end: at(end) });
 
 /** The envelope tools.ts gives it: the window, the targets, and a line of what wasn't captured, which the answer keeps. */
 const envelope = (target: RcaTarget, from: Date, to: Date): InvestigationResult => ({
@@ -88,11 +93,23 @@ describe("the minutes explain_queries reads", () => {
         expect(queryReadWindow(FROM, TO)).toEqual({ from: at("20T15:48:00"), to: at("20T17:25:00") });
     });
 
-    it("ties the earliest CPU incident on the target in the minutes to them, never another target's or signal's", () => {
-        const episodes = [episode("T3", "cpu", "20T17:30:00", "20T17:40:00"), episode("T1", "cpu", "20T17:02:00", "20T17:08:00"), episode("T3", "blocking", "20T17:01:00", "20T17:09:00"), episode("T3", "cpu", "20T17:04:00", "20T17:10:00")];
-        expect(cpuIncidentIn(episodes, "T3", FROM, TO)).toEqual({ family: "cpu", start: at("20T17:04:00"), end: null, last: at("20T17:10:00") });
-        expect(cpuIncidentIn([...episodes, episode("T3", "cpu", "20T16:58:00", "20T17:05:00")], "T3", FROM, TO)?.start).toEqual(at("20T16:58:00"));
-        expect(cpuIncidentIn(episodes, "T2", FROM, TO)).toBeUndefined();
+    // R1's final check of 51701f98: an episode's end, its first sample back under its level, counted as in the minutes, and any
+    // CPU incident outranked the rest, so cycle 3's CPU incident, back under at 15:25, was the log rate's from 15:25.
+    it("takes the incidents on the target at their level in the minutes, from start to last sample, the one there longest first", () => {
+        const cpu = ended("T3", "cpu", "24T15:19:00", "24T15:24:00", "24T15:25:00");
+        const logRate = ended("T3", "log_rate", "24T15:25:00", "24T15:29:00", "24T15:30:00");
+        const blocking = ended("T3", "blocking", "24T15:13:00", "24T15:22:00", "24T15:23:00");
+        const families = (from: string, to: string, episodes = [cpu, logRate, blocking]) => incidentsIn(episodes, "T3", at(from), at(to)).map((e) => e.family);
+        // The log rate's minutes, as explain_incident gives them: the CPU incident was back under its level at 15:25.
+        expect(families("24T15:25:00", "24T15:30:00")).toEqual(["log_rate"]);
+        // The CPU incident's last sample, at 15:24, never outranks the log rate's 4 minutes.
+        expect(families("24T15:24:00", "24T15:30:00")).toEqual(["log_rate", "cpu"]);
+        expect(families("24T15:19:00", "24T15:24:00")).toEqual(["cpu", "blocking"]);
+        expect(families("24T15:14:00", "24T15:20:00")).toEqual(["blocking", "cpu"]);
+        // Each at its level 3 minutes there: the earliest.
+        expect(families("24T15:19:00", "24T15:22:00", [cpu, blocking])).toEqual(["blocking", "cpu"]);
+        // Another target's, or one before the minutes, never.
+        expect(incidentsIn([ended("T1", "log_rate", "24T15:25:00", "24T15:29:00", "24T15:30:00"), cpu], "T3", at("24T15:25:00"), at("24T15:30:00"))).toEqual([]);
     });
 });
 
@@ -113,6 +130,221 @@ describe("explain_queries' answer", () => {
         const text = JSON.stringify(result);
         expect(JSON.parse(text)).toMatchObject({ tool: EXPLAIN_QUERIES });
         expect(namesAScenario(text)).toEqual([]);
+    });
+
+    // The re-check of 17b36ed1 and R1's final check of 51701f98, by cycle 3's incidents as the detector gives them: its CPU at
+    // its level from 15:19 to 15:24, back under at 15:25; its log rate from 15:25 to 15:29, back under at 15:30; and its
+    // blocking chain from 15:13 to 15:22. The lookup only reads, and its return caused the CPU alone.
+    describe("over cycle 3's incidents: the one there longest, named, and plan 58's return the cause only of minutes it causes every incident of", () => {
+        const cpu = ended("T3", "cpu", "24T15:19:00", "24T15:24:00", "24T15:25:00");
+        const logRate = ended("T3", "log_rate", "24T15:25:00", "24T15:29:00", "24T15:30:00");
+        const blocking = ended("T3", "blocking", "24T15:13:00", "24T15:22:00", "24T15:23:00");
+        const minutes = async (from: string, to: string, episodes: Episode[], sidecar = showcaseCycle3()) => (await explain({ target: "T3", rankBy: "cpu" }, sidecar, at(from), at(to), episodes)).result;
+        const regressionOf = (r: InvestigationResult) => r.findings.find((f) => f.ruleId === "QS-PLAN-REGRESSION");
+        const recommended = (r: InvestigationResult) => r.recommendations.map((x) => x.id);
+
+        it("15:25 to 15:30, the log rate's minutes as explain_incident gives them: its incident alone, and the return a warning", async () => {
+            for (const from of ["24T15:25:00", "24T15:26:00"]) {
+                const r = await minutes(from, "24T15:30:00", [cpu, logRate]);
+                expect(r.rootCause, from).toBeNull();
+                expect(regressionOf(r), from).toMatchObject({ severity: "warning", title: "Plan 58 of query 412 came back: 176 ms of CPU an execution, 84 times plan 31's before it" });
+                expect(r.findings.map((f) => f.ruleId), from).toContain("QS-PLAN-FORCED");
+                expect(recommended(r), from).not.toContain("CPU-FORCE-PLAN");
+                expect(r.details, from).toMatchObject({ incident: { key: logRate.key, family: "log_rate", startUtc: "2026-11-24T15:25:00Z", lastUtc: "2026-11-24T15:29:00Z", endUtc: "2026-11-24T15:30:00Z" }, otherIncidents: [] });
+                // One incident: no next step about several.
+                expect(r.nextSteps.join(" "), from).not.toMatch(/incidents on T3/);
+            }
+            // QS-WAITS reads the log rate's category: the writer that waited on it is their cause.
+            const writer = await minutes("24T15:25:00", "24T15:30:00", [cpu, logRate], showcaseLogWriter(showcaseCycle3()));
+            expect(writer.rootCause?.ruleIds).toEqual(["QS-WAITS"]);
+            expect(recommended(writer)).toContain("LOG-BATCH");
+        });
+
+        it("15:24 to 15:30, with the CPU incident's last sample: still the log rate's, and no rule's cause is the cause of both", async () => {
+            const tail = await minutes("24T15:24:00", "24T15:30:00", [cpu, logRate], showcaseLogWriter(showcaseCycle3()));
+            expect(tail.rootCause).toBeNull();
+            expect(regressionOf(tail)?.severity).toBe("warning");
+            expect(tail.findings.map((f) => f.ruleId)).toContain("QS-WAITS");
+            expect(recommended(tail)).not.toContain("CPU-FORCE-PLAN");
+            expect(tail.details).toMatchObject({ incident: { family: "log_rate" }, otherIncidents: [{ key: cpu.key, family: "cpu", endUtc: "2026-11-24T15:25:00Z" }] });
+            expect(tail.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}); and cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}). This answer names no root cause: QS-PLAN-REGRESSION and QS-WAITS each found the cause of one or more of them, not of each. To see each one's own cause and evidence, call explain_incident with its episodeKey.`,
+            );
+        });
+
+        it("a CPU incident with the blocking chain in its minutes: the return doesn't cause the chain, so it's a warning, and the top queries by CPU aren't their cause either", async () => {
+            const chain = await minutes("24T15:19:00", "24T15:23:00", [cpu, logRate, blocking]);
+            expect(chain.rootCause).toBeNull();
+            expect(regressionOf(chain)?.severity).toBe("warning");
+            expect(recommended(chain)).not.toContain("CPU-FORCE-PLAN");
+            expect(chain.details).toMatchObject({ incident: { family: "cpu" }, otherIncidents: [{ key: blocking.key, family: "blocking" }] });
+            // Its lock waits are the chain's own report's: the first next step names both, each with its episodeKey, and the cause
+            // found of the CPU incident alone: the regression's, never the top query's beside it (the review of f1b76895).
+            expect(chain.nextSteps[0]).toMatch(/^These minutes hold 2 incidents on T3, .* This answer names no root cause: QS-PLAN-REGRESSION found the cause of one or more of them, not of each\. To see each one's own cause and evidence, call explain_incident with its episodeKey\.$/);
+            for (const e of [cpu, blocking]) expect(chain.nextSteps[0]).toContain(`(episodeKey ${e.key})`);
+        });
+
+        // The review of 8197da54: explain_incident gives the CPU incident's minutes to its end, 15:25, which holds the log rate's
+        // first sample too. A null cause there said why only in its details.
+        it("15:19 to 15:25, the CPU incident's minutes as explain_incident gives them: no wrong cause, and a first next step that names both incidents with their episodeKeys", async () => {
+            const span = await minutes("24T15:19:00", "24T15:25:00", [cpu, logRate]);
+            expect(span.details).toMatchObject({ incident: { key: cpu.key, family: "cpu" }, otherIncidents: [{ key: logRate.key, family: "log_rate" }] });
+            expect(span.rootCause).toBeNull();
+            expect(regressionOf(span)?.severity).toBe("warning");
+            expect(recommended(span)).not.toContain("CPU-FORCE-PLAN");
+            expect(span.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}). This answer names no root cause: QS-PLAN-REGRESSION found the cause of one or more of them, not of each. To see each one's own cause and evidence, call explain_incident with its episodeKey.`,
+            );
+            // The chat says no single cause was found, with the step's reason, and never picks one (the review of 4b35ee1c).
+            expect(INVESTIGATION_PLAYBOOK).toContain("When explain_queries gives no rootCause and its first next step names several incidents, say that no single cause was found, with the reason that step gives, never pick one");
+            expect(INVESTIGATION_PLAYBOOK).not.toContain("no single cause explains those minutes");
+            // With a parallelism incident the lookup waited most in, in its place: the return is the cause of each, as the step says.
+            const parallel = ended("T3", "parallelism", "24T15:19:00", "24T15:24:00", "24T15:25:00");
+            const waited = showcaseCycle3();
+            waited.waits.push(showcaseWait(SHOWCASE.lookup, SHOWCASE.b, "15:15:00", "Parallelism", 9_400));
+            const both = await minutes("24T15:19:00", "24T15:25:00", [cpu, parallel], waited);
+            expect(both.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            expect(both.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and parallelism from 15:19:00 to 15:24:00 UTC (episodeKey ${parallel.key}). This answer's root cause is the cause of each of them. To see each one's own cause and evidence, call explain_incident with its episodeKey.`,
+            );
+        });
+
+        // The review of 4b35ee1c: the step's "no rule's cause is the cause of each" covered minutes without a root cause for
+        // other reasons, and the playbook had the chat say that no single cause explains them, which nothing had shown.
+        it("says why there's no root cause as found: Query Store's evidence not in this history, no rule for those signals, or a queryId that narrowed the rules", async () => {
+            const step = (r: InvestigationResult) => r.nextSteps[0].replace(/^These minutes hold \d incidents on T\d, and this answer ran the rules for the first one's signal: .*?\. (?=This answer)/, "");
+            const tail = " To see each one's own cause and evidence, call explain_incident with its episodeKey.";
+            // Query Store's evidence of the minutes isn't in this history, or its model lacks the tables, or T5 has no Query Store.
+            expect(step(await minutes("24T15:24:00", "24T15:30:00", [cpu, logRate], emptySidecar()))).toBe(`This answer names no root cause: this history holds no query from Query Store's evidence of these minutes, as its notCaptured says.${tail}`);
+            expect(step(await minutes("24T15:24:00", "24T15:30:00", [cpu, logRate], { ...emptySidecar(), missing: ["RCA Query Stats"] }))).toBe(`This answer names no root cause: this history's model doesn't have Query Store's tables yet, as its notCaptured says.${tail}`);
+            const t5 = (await explain({ target: "T5", rankBy: "cpu" }, emptySidecar(), at("24T15:24:00"), at("24T15:30:00"), [ended("T5", "ru", "24T15:24:00", "24T15:28:00", "24T15:29:00"), ended("T5", "throttling", "24T15:25:00", "24T15:27:00", "24T15:28:00")])).result;
+            expect(step(t5)).toBe(`This answer names no root cause: Azure Cosmos DB has no Query Store.${tail}`);
+            // A blocking chain and a deadlock, whose causes no rule here names, though plan 58's return is in the minutes' reads.
+            const locks = await minutes("24T15:26:00", "24T15:30:00", [ended("T3", "blocking", "24T15:26:00", "24T15:29:00", "24T15:30:00"), ended("T3", "deadlock", "24T15:27:00", "24T15:27:00", "24T15:28:00")]);
+            expect(regressionOf(locks)?.severity).toBe("warning");
+            expect(step(locks)).toBe(`This answer names no root cause: explain_queries' rules name no cause of blocking or deadlock.${tail}`);
+            // The CPU and parallelism minutes asked about query 377: without queryId, plan 58's return is the cause of each.
+            const parallel = ended("T3", "parallelism", "24T15:19:00", "24T15:24:00", "24T15:25:00");
+            const waited = showcaseCycle3();
+            waited.waits.push(showcaseWait(SHOWCASE.lookup, SHOWCASE.b, "15:15:00", "Parallelism", 9_400));
+            const narrowed = (await explain({ target: "T3", queryId: "377", rankBy: "cpu" }, waited, at("24T15:19:00"), at("24T15:25:00"), [cpu, parallel])).result;
+            expect(narrowed.rootCause).toBeNull();
+            expect(step(narrowed)).toBe(`This answer names no root cause: with queryId 377, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries.${tail}`);
+            expect((await minutes("24T15:19:00", "24T15:25:00", [cpu, parallel], waited)).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            // Nothing in them that the rules it ran found: the log rate's first, with no writer, and a blocking chain.
+            const quiet = await minutes("24T15:25:00", "24T15:30:00", [logRate, ended("T3", "blocking", "24T15:27:00", "24T15:28:00", "24T15:29:00")]);
+            expect(step(quiet)).toBe(`This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.${tail}`);
+        });
+
+        // The review of f1b76895: the queryId's reason came with any queryId, though QS-WAITS and QS-LOCK-WAITS read every query
+        // and QS-TOP-CPU runs only for a first incident of CPU or connections; the top query read as a cause of the CPU incident
+        // beside a regression; and one CPU incident asked about another query had no root cause and no reason.
+        it("gives the queryId's reason only when it hid a cause, the top query's cause of some only without a regression, and whose the most CPU was", async () => {
+            const step = (r: InvestigationResult) => r.nextSteps[0].replace(/^These minutes hold \d incidents on T\d, and this answer ran the rules for the first one's signal: .*?\. (?=This answer)/, "");
+            const tail = " To see each one's own cause and evidence, call explain_incident with its episodeKey.";
+            // Cycle 2 with plan B at about plan A's cost: no regression, and the lookup used the most CPU.
+            const steady = () => {
+                const s = showcaseCycle2();
+                s.stats = s.stats.map((r) => (r.planId === SHOWCASE.b ? { ...r, cpuMs: r.executions * 2.5, durationMs: r.executions * 3.1 } : r));
+                return s;
+            };
+            const io = ended("T3", "io", "24T14:34:00", "24T14:54:00", "24T14:55:00");
+            const busy = ended("T3", "cpu", "24T14:40:00", "24T14:45:00", "24T14:46:00");
+            const blocked = ended("T3", "blocking", "24T14:41:00", "24T14:43:00", "24T14:44:00");
+            const ask = async (episodes: Episode[], queryId?: string) => (await explain({ target: "T3", rankBy: "cpu", ...(queryId ? { queryId } : {}) }, steady(), at("24T14:33:30"), at("24T14:56:00"), episodes)).result;
+            // Buffer IO's minutes first, with no Buffer IO waiter: the same answer with query 377 or without it.
+            const found = `This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.${tail}`;
+            expect(step(await ask([io, busy], "377"))).toBe(found);
+            expect(step(await ask([io, busy]))).toBe(found);
+            // The CPU incident first, with a blocking chain: the top query found the cause of the CPU incident alone, with no
+            // regression; asked about query 377, that's what the queryId hid, and a next step says whose the most CPU was.
+            expect(step(await ask([busy, blocked]))).toBe(`This answer names no root cause: QS-TOP-CPU found the cause of one or more of them, not of each.${tail}`);
+            const hid = await ask([busy, blocked], "377");
+            expect(step(hid)).toBe(`This answer names no root cause: with queryId 377, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries.${tail}`);
+            expect(hid.nextSteps[1]).toMatch(/^Query 377 didn't use the most CPU of the captured top queries in .*, so this answer names no cause from them: query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) did, \d+ % of the captured top queries' CPU\. explain_queries without queryId reads all of these minutes' queries\.$/);
+            // The CPU incident alone, asked about query 377: no root cause, and that next step first.
+            const alone = await ask([busy], "377");
+            expect(alone.rootCause).toBeNull();
+            expect(alone.nextSteps[0]).toMatch(/^Query 377 didn't use the most CPU of the captured top queries in .*: query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) did, /);
+            expect((await ask([busy], "412")).rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+        });
+
+        it("keeps the return the cause of the CPU incident's minutes alone, and of minutes with no incident on the target; a blocking chain's alone, a warning", async () => {
+            const own = await minutes("24T15:19:00", "24T15:24:00", [cpu, logRate]);
+            expect(own.details).toMatchObject({ incident: { family: "cpu" }, otherIncidents: [] });
+            expect(own.rootCause).toMatchObject({ ruleIds: ["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"], confidence: "high" });
+            expect(own.rootCause?.statement).toContain("The CPU rose at 15:19:00 UTC, as plan 58 came back");
+            expect(regressionOf(own)?.severity).toBe("critical");
+            const none = await minutes("24T15:26:00", "24T15:30:00", [ended("T1", "log_rate", "24T15:25:00", "24T15:29:00", "24T15:30:00")]);
+            expect(none.details).toMatchObject({ incident: null, otherIncidents: [] });
+            expect(none.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            const blocked = await minutes("24T15:26:00", "24T15:30:00", [ended("T3", "blocking", "24T15:26:00", "24T15:29:00", "24T15:30:00")]);
+            expect(blocked.rootCause).toBeNull();
+            expect(regressionOf(blocked)?.severity).toBe("warning");
+        });
+
+        // R1's live check of 63f4f9bb, on the deployment's real history: plan 203's return at 22:27:14, after T3's CPU incident's
+        // last sample at 22:23:45, was named as a cause of that incident in its blocking chain's minutes. A regression raised an
+        // incident only when its change came no later than the incident's onset: its first sample at its level, or the end of
+        // the bin that sample averages from its start. Here, plan 58's return at 15:18:30.600.
+        /** A CPU incident as Database Hub's bins give it: each a minute, stamped at its start (Episode.sampleMs). */
+        const hub = (start: string, last: string, end: string): Episode => ({ ...ended("T3", "cpu", start, last, end), sampleMs: 60_000 });
+        /** One as the RCA capture's samples give it, stamped at their end (T3's resource rows). */
+        const capture = (start: string, last: string, end: string): Episode => ({ ...ended("T3", "cpu", start, last, end), source: "the RCA capture" });
+        const after = ["24T15:24:00", "24T15:25:00"] as const;
+
+        it("a CPU incident that ended before plan 58's return, beside a blocking chain: no cause credit, and the step doesn't name QS-PLAN-REGRESSION", async () => {
+            const earlier = hub("24T15:12:00", "24T15:17:00", "24T15:18:00");
+            const chain = ended("T3", "blocking", "24T15:14:00", "24T15:25:00", "24T15:26:00");
+            const r = await minutes("24T15:14:00", "24T15:26:00", [earlier, chain]);
+            expect(r.details).toMatchObject({ incident: { key: chain.key, family: "blocking" }, otherIncidents: [{ key: earlier.key, family: "cpu" }] });
+            expect(r.rootCause).toBeNull();
+            expect(regressionOf(r)).toMatchObject({ severity: "warning", title: "Plan 58 of query 412 came back: 176 ms of CPU an execution, 84 times plan 31's before it" });
+            expect(recommended(r)).not.toContain("CPU-FORCE-PLAN");
+            expect(r.nextSteps[0]).not.toContain("QS-PLAN-REGRESSION");
+            expect(r.nextSteps[0]).toContain("This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.");
+        });
+
+        it("minutes that hold only an earlier CPU incident's tail: plan 58's return, after its onset, isn't their root cause", async () => {
+            const earlier = hub("24T15:12:00", "24T15:17:00", "24T15:18:00");
+            const tail = await minutes("24T15:17:00", "24T15:25:00", [earlier]);
+            expect(tail.details).toMatchObject({ incident: { key: earlier.key }, otherIncidents: [] });
+            expect(tail.rootCause?.ruleIds ?? []).not.toContain("QS-PLAN-REGRESSION");
+            expect(regressionOf(tail)?.severity).toBe("warning");
+            expect(recommended(tail)).not.toContain("CPU-FORCE-PLAN");
+            // The minutes' top query by CPU is their cause, as for a CPU incident without a regression.
+            expect(tail.rootCause).toMatchObject({ ruleIds: ["QS-TOP-CPU"], statement: expect.stringContaining("query 412 ([frontdesk].[usp_visit_summary]) used the most CPU") });
+        });
+
+        it("a return after the CPU incident's onset, inside it: a finding, never its cause", async () => {
+            for (const inside of [hub("24T15:16:00", ...after), capture("24T15:17:30", ...after)]) {
+                const r = await minutes("24T15:16:00", "24T15:25:00", [inside]);
+                expect(r.rootCause?.ruleIds, inside.source).toEqual(["QS-TOP-CPU"]);
+                expect(regressionOf(r)?.severity, inside.source).toBe("warning");
+                expect(recommended(r), inside.source).not.toContain("CPU-FORCE-PLAN");
+            }
+        });
+
+        it("the boundary: a change no later than the first sample's own time, or than the end of the minute a bin averages from its start", async () => {
+            const causeOf = async (e: Episode) => (await minutes("24T15:19:00", "24T15:24:00", [e])).rootCause?.ruleIds[0];
+            // Database Hub's bins: the bin from 15:18 averages 15:18 to 15:19, which holds the return; the bin from 15:17 doesn't.
+            expect(await causeOf(hub("24T15:18:00", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(hub("24T15:17:00", ...after))).toBe("QS-TOP-CPU");
+            // The capture's samples, stamped at their end: the one at 15:18:45 averages time after the return; 15:18:15's doesn't.
+            expect(await causeOf(capture("24T15:18:45", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(capture("24T15:18:15", ...after))).toBe("QS-TOP-CPU");
+            // To the millisecond: at the onset, the cause; a millisecond after it, never.
+            expect(await causeOf(capture("24T15:18:30.600", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(capture("24T15:18:30.599", ...after))).toBe("QS-TOP-CPU");
+            expect(await causeOf(hub("24T15:17:30.600", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(hub("24T15:17:30.599", ...after))).toBe("QS-TOP-CPU");
+            // Kept: cycle 2's switch at 14:33:00.600, in the bin its CPU incident opened with; and the fixture's plan 58, first run
+            // at 17:03:12 and compiled 49 s before its CPU incident's first busy minute, 17:04.
+            const cycle2 = (await explain({ target: "T3", rankBy: "cpu" }, showcaseCycle2(), at("24T14:33:00"), at("24T14:56:00"), [{ ...ended("T3", "cpu", "24T14:33:00", "24T14:55:00", "24T14:56:00"), sampleMs: 60_000 }])).result;
+            expect(cycle2.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            const fixture = (await explain({ target: "T3", rankBy: "cpu" }, fixtureSidecar("t3"), FROM, TO, [{ ...ended("T3", "cpu", "20T17:04:00", "20T17:09:00", "20T17:10:00"), sampleMs: 60_000 }])).result;
+            expect(fixture.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        });
     });
 
     it("answers about one query when asked, and says when the capture's top lists don't hold it", async () => {

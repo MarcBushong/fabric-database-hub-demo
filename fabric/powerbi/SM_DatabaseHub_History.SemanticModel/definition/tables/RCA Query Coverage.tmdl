@@ -71,7 +71,7 @@ table 'RCA Query Coverage'
         formatString: yyyy-mm-dd hh:nn
         sourceColumn: pending_to_utc
 
-    /// True when the sidecar holds intervals read after the session, which Query Store published later (rca/README.md, Pending publication).
+    /// True when the sidecar holds intervals that a backfill read: T4's pending ranges, at the observer's next start, or at its next read during the session for a range that T4's restart closed (rca/README.md, Pending publication).
     column Backfill
         dataType: boolean
         sourceColumn: backfill
