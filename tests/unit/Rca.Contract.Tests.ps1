@@ -877,8 +877,11 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         # rest, so cycle 3's CPU incident, back under at 15:25, was the cause of its log-rate incident's minutes.
         $claims | Should -Match ([regex]::Escape('An incident is in the minutes from its start to its last sample at its level; its end, the first sample back under its level, isn''t.'))
         $claims | Should -Match ([regex]::Escape('With several incidents in them, a cause, a regression''s or another rule''s, is the minutes'' only when it''s the cause of each, and `explain_queries` answers to the one at its level for most of the minutes, which its answer names'))
-        # The review of 8197da54: a null cause there says why, and where each incident's own cause is.
-        $claims | Should -Match ([regex]::Escape('its first next step gives each one''s key for `explain_incident`, which gives that incident''s own cause.'))
+        # The review of 8197da54: a null cause there says why, and where each incident's own cause is; the review of 4b35ee1c:
+        # the reason the answer found, never "no rule's cause covers them" for evidence not held or a queryId's narrowing.
+        $claims | Should -Match ([regex]::Escape('its first next step gives each one''s key for `explain_incident`, which gives that incident''s own cause, and, without a root cause, the reason the answer found: a rule''s cause of one or more of them but not of each, Query Store''s evidence not in this history, signals no rule here names a cause of, or a `queryId` that narrowed the rules'))
+        # The review of 4b35ee1c: with a queryId, the asked query read as the one that used the most CPU, whatever its share.
+        $claims | Should -Match ([regex]::Escape('a query is named as the one that used the most CPU (time on T4) of the captured top queries, QS-TOP-CPU''s cause of a CPU or connections incident, only when it did, never because a `queryId` or a ranking by something else put it first in the answer''s list;'))
         $claims | Should -Not -Match ([regex]::Escape('among the 3 that waited most'))
         $claims | Should -Not -Match ([regex]::Escape('**a plan regression is named** (QS-PLAN-REGRESSION) only when')) -Because 'R1''s claims replace R3''s limit'
         $claims | Should -Match ([regex]::Escape('it''s a finding, a warning, with its forcing''s QS-PLAN-FORCED, and CPU-FORCE-PLAN is recommended only when it''s the cause'))

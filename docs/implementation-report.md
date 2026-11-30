@@ -10136,3 +10136,32 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 - `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 900 tests in 46 files, the license check (136 production packages), and the build pass. `Rca.Contract` under strict mode with the Azure CLI guard: 87 passed, none failed, and no unit test reached the Azure CLI. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the findings main's copy has; markdownlint, the leak check, and gitleaks find nothing.
 
 **Risks.** The step names every incident in the minutes, so a long window can make it long; `explain_incident` with each key is the way to each one's cause.
+
+### The review of 4b35ee1c: a no-cause answer's own reason, and QS-TOP-CPU's cause with a queryId (2026-11-30)
+
+**Why.** The review of 8197da54..4b35ee1c was SHIP, with the cause rules unchanged, and two honesty findings for this release:
+
+- `explain_queries`' step about several incidents said "no rule's cause here is the cause of each of them" whenever its answer had no root cause, and the playbook had the chat say that no single cause explains those minutes. A root cause is also null when Query Store's evidence of the minutes isn't in this history (pending, no rows, the model without its tables, a read replica, T5), when no rule here names a cause of the incidents' signals (blocking chains and deadlocks), and when a `queryId` narrowed the rules: the CPU and parallelism minutes asked about query 377 had none, though without it plan 58's return is the cause of each.
+- With a `queryId`, QS-TOP-CPU's list holds that query alone, so a CPU or connections incident's cause said it "used the most CPU of the queries in Query Store's top lists", whatever its own share (f243c086, already in main). Ranked by something other than CPU, the list's first query read the same way.
+
+**Work summary.**
+
+1. `analyzeQueries` returns `causeOfSome`: without a root cause, the rules that found the cause of one or more of the incidents in the minutes but not of each, QS-PLAN-REGRESSION's, QS-TOP-CPU's, or QS-WAITS'.
+2. The step's reason (`noCauseWords`, in `fabric/app/src/rca/explain-queries.ts`): the rules in `causeOfSome`, each of which found the cause of one or more of them, not of each; otherwise Query Store's evidence as this history holds it; otherwise signals no rule here names a cause of (`namesCausesOf`, in `queries.ts`); otherwise, with a `queryId`, that its rules read that query alone, and that `explain_queries` without it reads all of the minutes' queries; otherwise that the rules it ran found no cause of any of them. The step then points to `explain_incident` with each episodeKey.
+3. The playbook's **Root cause** item: say that no single cause was found, with the reason that step gives, never pick one.
+4. QS-TOP-CPU's cause names the query that used the most CPU (time on T4) of the minutes' captured top queries, ranked by it before a `queryId` narrows the list; with a `queryId`, the query asked about only when it's that one. Its share stays in the top queries' finding.
+5. `rca/README.md`: the "which incident" bullet gives the step's reasons, and the CPU share's bullet the query named as the one that used the most; both pinned in `Rca.Contract`. The CHANGELOG's [Unreleased] section: the step's reasons, and a **Fixed** entry for QS-TOP-CPU's cause.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `queries.test.ts`, `explain-queries.ts`, `explain-queries.test.ts`, and `playbook.ts`; `rca/README.md`; `tests/unit/Rca.Contract.Tests.ps1`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts`: the step's reason for no rows, the model without its tables, T5, a blocking chain and a deadlock, the CPU and parallelism minutes asked about query 377, and nothing the rules it ran found; the found-cause wording, now naming the rules, for 15:24 to 15:30 (QS-PLAN-REGRESSION and QS-WAITS), 15:19 to 15:25, and the CPU incident with the blocking chain (QS-PLAN-REGRESSION and QS-TOP-CPU); and the playbook's sentence.
+- `queries.test.ts`: query 377, at under 1 % of the captured top queries' CPU, gets no cause when asked about, and its share stays in the finding; the lookup gets QS-TOP-CPU's cause asked about or not; ranked by executions, with a heartbeat first in the list, the cause is still the lookup's; and `causeOfSome` for the CPU and parallelism incidents together.
+- On 4b35ee1c's sources, the 6 changed and new cases fail. Mutations, each alone, each failing its cases: the narrowed list's first (2 cases), the most used whatever was asked (2), the first by the rank asked (1), each rule's cause of some unsaid (4, 3, and 1), each reason taken out (1 each), and the playbook's old words (1).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 902 tests in 46 files, the license check (136 production packages), and the build pass. `Rca.Contract` under strict mode with the Azure CLI guard: 87 passed, none failed, and no unit test reached the Azure CLI. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the findings main's copy has; markdownlint, the leak check, and gitleaks find nothing.
+
+**Risks.**
+
+- A query asked about that isn't the one that used the most CPU gets no QS-TOP-CPU cause, so a CPU incident's answer about it has no root cause; its share is in the finding, and `explain_queries` without `queryId` names the query that did.
+- Ranked by something other than CPU, the cause can name a query that isn't first in the answer's list, which is ranked as asked.

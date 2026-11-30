@@ -14,7 +14,9 @@
 //   QS-PLAN-FORCED          a plan forced (manually, or by automatic plan correction), with its figures after: a finding
 //                           of its own, and in a regression's cause too when the same query regressed
 //   QS-TOP-CPU              the top queries by CPU (on PostgreSQL, by time, all its Query Store records), each with its
-//                           share of the captured top queries and its change against the 60 minutes before:
+//                           share of the captured top queries and its change against the 60 minutes before; the cause,
+//                           of CPU and connections incidents only, is the query that used the most of it, never another
+//                           that a queryId or a ranking put first:
 //   QS-MORE-CALLS             twice the executions an interval or more,
 //   QS-NEW-QUERY              a query whose plans were all compiled in the minutes asked about,
 //   QS-SAME-PLAN-COSTLIER     the same plan at twice its per-execution CPU (or time) or more,
@@ -265,6 +267,11 @@ export interface QueryStoreAnalysis {
     recommendations: Recommendation[];
     nextSteps: string[];
     notCaptured: string[];
+    /**
+     * Without a root cause, the rules that found the cause of one or more of the incidents in the minutes, but not of each
+     * (the review of 4b35ee1c): the one case in which explain_queries says that a cause it found doesn't cover them.
+     */
+    causeOfSome: string[];
 }
 
 /** The incident a rule reads Query Store for: its signal's family, its minutes, and when the signal rose. */
@@ -878,6 +885,9 @@ const WAIT_CATEGORIES: Readonly<Record<string, { category: string; figure?: keyo
     network: { category: "Network IO", rec: "NET-CLIENT" },
 };
 
+/** Whether a rule here can name the cause of an incident of the family: CPU and connections (QS-TOP-CPU, QS-PLAN-REGRESSION), or a wait class (QS-WAITS, QS-PLAN-REGRESSION). */
+export const namesCausesOf = (family: string): boolean => family === "cpu" || family === "connections" || Object.prototype.hasOwnProperty.call(WAIT_CATEGORIES, family);
+
 const queryName = (v: { queryId: string; module?: string; statement?: string; login?: string }) => {
     const what = v.module ? ` (${v.module})` : v.statement ? ` ("${v.statement.length > 72 ? `${v.statement.slice(0, 72).trimEnd()}…` : v.statement}")` : "";
     return `query ${v.queryId}${what}${v.login ? `, run by ${v.login}` : ""}`;
@@ -912,8 +922,9 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         kind === "replica" ? "replica" : kind === "none" ? "none" : input.sidecar.missing.includes("RCA Query Stats") ? "model-missing" : w.inWindow.length ? "yes" : pending.length ? "pending" : "no-rows";
     const retention = retentionStep(target, from, to, input.now, input.queryId);
     const lastState = [...coverage].sort((a, b) => b.to.getTime() - a.to.getTime()).find((c) => c.state || c.captureMode || c.gaps.length);
-    let top = recorded === "yes" ? queryViews(w, plans, from, to, rankBy) : [];
-    if (input.queryId) top = top.filter((q) => q.queryId === input.queryId);
+    // The top queries, ranked, before a queryId narrows them to that query's: QS-TOP-CPU's cause comes from these.
+    const ranked = recorded === "yes" ? queryViews(w, plans, from, to, rankBy) : [];
+    const top = input.queryId ? ranked.filter((q) => q.queryId === input.queryId) : ranked;
     const changes = recorded === "yes" ? planChanges(w, plans, from, to).filter((c) => !input.queryId || c.queryId === input.queryId) : [];
     const forcings = forcingsOf(w, input.sidecar.events, from, new Date(to.getTime() + w.minutes * MIN)).filter((f) => !input.queryId || f.queryId === input.queryId);
     const tuning = tuningOf(w, input.sidecar.events, from, new Date(to.getTime() + w.minutes * MIN)).filter((t) => !input.queryId || t.queryId === input.queryId);
@@ -950,6 +961,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     const recommendations: Recommendation[] = [];
     const nextSteps: string[] = [];
     let rootCause: QueryStoreAnalysis["rootCause"] = null;
+    const causeOfSome: string[] = [];
     const measure = cpuMeasure(target);
     const granularity = intervalsFrom && intervalsTo ? intervalWords(intervalsFrom, intervalsTo, w.minutes, sameIntervals(w.inWindow).length) : "";
     const ref = (at: Date, text: string, table = "RCA Query Stats"): EvidenceRef => ({ table, at: iso(at), target, text });
@@ -1052,6 +1064,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         if (n.compiledUtc) evidence.push(ref(new Date(n.compiledUtc), `plan ${n.planId} compiled${n.summary ? `: ${n.summary}` : ""}`, "RCA Query Plans"));
         const isCause = regressionCauses(regression.queryId);
         if (isCause) rootCause = { statement, confidence, ruleIds: ["QS-PLAN-REGRESSION"], evidence };
+        else if (incidents.some((i) => causedBy(i, regression.queryId))) causeOfSome.push("QS-PLAN-REGRESSION");
         const title = cameBack
             ? `Plan ${n.planId} of query ${regression.queryId} came back: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} ${beforeNames}'s before it`
             : `Plan ${n.planId} of query ${regression.queryId}: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} its earlier plan's`;
@@ -1085,8 +1098,14 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             const ruleId = q.change.kind === "more-calls" ? "QS-MORE-CALLS" : q.change.kind === "new-query" ? "QS-NEW-QUERY" : q.change.kind === "costlier" ? "QS-SAME-PLAN-COSTLIER" : null;
             if (ruleId) findings.push({ ruleId, target, title: `${queryName(q)}: ${q.change.text}`, detail: `${queryName(q)} in ${granularity}: ${q.change.text}.`, severity: "warning", evidence: [ref(new Date(q.intervals[0]?.start ?? from), `${queryName(q)}: ${q.change.text}`)] });
         }
-        if (!rootCause && incidents.length > 0 && incidents.every((i) => i.family === "cpu" || i.family === "connections")) {
-            const q = shown[0];
+        // QS-TOP-CPU's cause: the query that used the most CPU (time on T4) of the minutes' captured top queries, from the lists
+        // before a queryId narrows them, ranked by it. With a queryId, the query asked about only when it's that one (the
+        // review of 4b35ee1c: query 377, at 2 % of the captured top queries' CPU, read as the one that used the most); its share
+        // stays in the finding above. Ranked by something else, the one that used the most all the same.
+        const mostUsed = rankBy === "cpu" ? ranked[0] : queryViews(w, plans, from, to, "cpu")[0];
+        const q = mostUsed && (!input.queryId || mostUsed.queryId === input.queryId) ? mostUsed : undefined;
+        const cpuOrConnections = (i: QueryIncident) => i.family === "cpu" || i.family === "connections";
+        if (!rootCause && q && incidents.length > 0 && incidents.every(cpuOrConnections)) {
             const value = measureOf(q.figures, measure);
             rootCause = {
                 statement: `In ${granularity}, ${queryName(q)} used the most ${measure === "cpu" ? "CPU" : "time"} of the queries in Query Store's top lists: ${value === undefined ? "" : `${totalWords(value, measure)}, `}${q.share ? `${percentWords(q.share.percent)} of ${q.share.of}, ` : ""}over ${count(q.figures.executions)} executions; ${q.change.text}.${earlierWords(q)}`,
@@ -1094,7 +1113,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
                 ruleIds: ["QS-TOP-CPU"],
                 evidence: [ref(new Date(q.intervals[0]?.start ?? from), `${queryName(q)}: ${count(q.figures.executions)} executions`)],
             };
-        }
+        } else if (!rootCause && q && incidents.some(cpuOrConnections)) causeOfSome.push("QS-TOP-CPU");
         if (!regression) recommendations.push(...recommend(...(kind === "postgresql" ? ["PG-CPU"] : ["CPU-SARGABLE", "CPU-MISSING-INDEX"])));
     }
 
@@ -1111,7 +1130,10 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             ].filter(Boolean);
             const text = `In ${granularity}, the queries ${parts.join("; and ")}.`;
             findings.push({ ruleId: "QS-WAITS", target, title: `${target}'s queries behind its ${waitFamily.category} waits`, detail: text, severity: "warning", evidence: (byCategory.length ? byCategory.map((x) => x.q) : byFigure).map((q) => ref(new Date(q.intervals[0]?.start ?? from), queryName(q), "RCA Query Waits")) });
-            if (!rootCause && byCategory.length && incidents.every((i) => i.family === family)) rootCause = { statement: text, confidence: "medium", ruleIds: ["QS-WAITS"], evidence: [ref(new Date(byCategory[0].q.intervals[0]?.start ?? from), `${queryName(byCategory[0].q)}: ${waitFamily.category} ${ms(byCategory[0].waitMs)}`, "RCA Query Waits")] };
+            if (!rootCause && byCategory.length) {
+                if (incidents.every((i) => i.family === family)) rootCause = { statement: text, confidence: "medium", ruleIds: ["QS-WAITS"], evidence: [ref(new Date(byCategory[0].q.intervals[0]?.start ?? from), `${queryName(byCategory[0].q)}: ${waitFamily.category} ${ms(byCategory[0].waitMs)}`, "RCA Query Waits")] };
+                else causeOfSome.push("QS-WAITS");
+            }
             recommendations.push(...recommend(waitFamily.rec));
         }
     }
@@ -1135,5 +1157,5 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
 
     if (retention?.step) nextSteps.push(retention.step);
     for (const c of changes.filter((c) => c.regression)) nextSteps.push(`Compare plan ${c.newPlan.planId} with ${c.before.map((p) => `plan ${p.planId}`).join(" and ")} of query ${c.queryId}: explain_queries with queryId ${c.queryId} gives both plans' shapes and figures.`);
-    return { details, findings, rootCause, recommendations: [...new Map(recommendations.map((r) => [r.id, r])).values()], nextSteps, notCaptured };
+    return { details, findings, rootCause, recommendations: [...new Map(recommendations.map((r) => [r.id, r])).values()], nextSteps, notCaptured, causeOfSome: rootCause ? [] : causeOfSome };
 }

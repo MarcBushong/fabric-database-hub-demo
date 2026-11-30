@@ -308,8 +308,11 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         // queries by CPU are the minutes' cause.
         const both = (sidecar: SidecarEvidence) => analyzeQueries({ target: "T3", from: day("15:18:00"), to: day("15:25:00"), sidecar, now: day("23:00:00"), incident: cpu("15:19:00", "15:25:00"), incidents: [cpu("15:19:00", "15:25:00"), parallelism] });
         expect(both(s).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        expect(both(s).causeOfSome).toEqual([]);
         expect(both(cycle3()).rootCause).toBeNull();
         expect(severityOf(both(cycle3()))).toBe("warning");
+        // Each found the cause of the CPU incident alone (the review of 4b35ee1c): what explain_queries' step says.
+        expect(both(cycle3()).causeOfSome).toEqual(["QS-PLAN-REGRESSION", "QS-TOP-CPU"]);
     });
 
     // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the
@@ -420,6 +423,30 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(a.details.planChanges[0].times).toBeCloseTo(2.5 / 2.1, 2);
         expect(a.findings.map((f) => f.ruleId)).not.toContain("QS-PLAN-REGRESSION");
         expect(a.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+    });
+
+    // The review of 4b35ee1c: with a queryId, the top list holds that query alone, so its first entry read as the query that
+    // used the most CPU of the captured top queries, whatever its share; ranked by executions, the most executed one did.
+    it("names a CPU incident's cause as the query that used the most CPU only when it did: never a queryId's other query, or the first by another rank", () => {
+        const s = cycle2();
+        s.stats = s.stats.map((r) => (r.planId === B ? { ...r, cpuMs: r.executions * 2.5, durationMs: r.executions * 3.1 } : r));
+        // A heartbeat that runs more often than the lookup, at a fraction of its CPU.
+        s.stats.push(qs("90", "14:30:00", 60_000, 0.001, "14:30:01", "14:44:59", "900", "SELECT h.beat_at FROM care.heartbeat AS h WHERE h.node_id = ?"), qs("90", "14:45:00", 60_000, 0.001, "14:45:01", "14:59:59", "900", "SELECT h.beat_at FROM care.heartbeat AS h WHERE h.node_id = ?"));
+        const ask = (extra: { queryId?: string; rankBy?: "executions" }) => analyzeQueries({ target: "T3", from: day("14:33:30"), to: day("14:56:00"), sidecar: s, now: day("23:00:00"), incident: cpu("14:33:30", "14:56:00"), ...extra });
+        const lookupFirst = "query 412 ([frontdesk].[usp_visit_summary]) used the most CPU of the queries in Query Store's top lists";
+        // The steady query, at under 1 % of the captured top queries' CPU: its share stays in the finding, and no cause names it.
+        const steadyOnly = ask({ queryId: "377" });
+        expect(steadyOnly.details.top.map((q) => q.queryId)).toEqual(["377"]);
+        expect(steadyOnly.findings.find((f) => f.ruleId === "QS-TOP-CPU")?.detail).toMatch(/query 377 \("SELECT TOP .*"\): 800 executions, .* of the captured top queries' CPU/);
+        expect(steadyOnly.rootCause).toBeNull();
+        // The lookup, which did use the most: its cause, asked about it or not.
+        expect(ask({ queryId: "412" }).rootCause).toMatchObject({ ruleIds: ["QS-TOP-CPU"], statement: expect.stringContaining(lookupFirst) });
+        expect(ask({}).rootCause?.statement).toContain(lookupFirst);
+        // Ranked by executions, the heartbeat is first in the list, and the cause is still the lookup's.
+        const byExecutions = ask({ rankBy: "executions" });
+        expect(byExecutions.details.top[0].queryId).toBe("900");
+        expect(byExecutions.rootCause?.statement).toContain(lookupFirst);
+        expect(byExecutions.rootCause?.statement).not.toContain("query 900");
     });
 });
 

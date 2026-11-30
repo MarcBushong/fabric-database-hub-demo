@@ -3,7 +3,7 @@
 // investigations and gives it their window, episodes, and envelope; this file holds what's its own: its parameters, its
 // arguments' checks, the minutes it reads (the hour before, for a baseline), and its answer.
 
-import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails } from "./queries";
+import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, namesCausesOf, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails, type QueryStoreRecorded } from "./queries";
 import { unexplainedByQuery } from "./query-store";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import type { SidecarTableKey } from "./spec";
@@ -80,11 +80,34 @@ const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.
  * incident with its episodeKey, for explain_incident's own cause and evidence of it: a blocking chain's statements, a wait
  * class's queries.
  */
-function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], caused: boolean): string {
+function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined): string {
     const each = inMinutes.map((e) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key})`);
     const list = `${each.slice(0, -1).join("; ")}; and ${each[each.length - 1]}`;
-    const cause = caused ? "This answer's root cause is the cause of each of them" : "No rule's cause here is the cause of each of them, so this answer names no root cause";
-    return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}: explain_incident with each one's episodeKey gives that incident's own cause and evidence.`;
+    const cause = a.rootCause ? "This answer's root cause is the cause of each of them" : `This answer names no root cause: ${noCauseWords(inMinutes, a, queryId)}`;
+    return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}. To see each one's own cause and evidence, call explain_incident with its episodeKey.`;
+}
+
+/** Why Query Store's evidence names no cause of minutes whose history doesn't hold it, as notRecordedWords says it in full. */
+const NOT_RECORDED: Record<Exclude<QueryStoreRecorded, "yes">, string> = {
+    pending: "Query Store's minutes here were pending publication when the capture read them",
+    "no-rows": "this history holds no query from Query Store's evidence of these minutes, as its notCaptured says",
+    "model-missing": "this history's model doesn't have Query Store's tables yet, as its notCaptured says",
+    replica: "Query Store doesn't record a read replica's queries",
+    none: "Azure Cosmos DB has no Query Store",
+};
+
+/**
+ * Why several incidents' minutes have no root cause, as the analysis found it (the review of 4b35ee1c): a cause that a rule
+ * found of one or more of them but not of each; Query Store's evidence not in this history; incidents no rule here names a
+ * cause of; a queryId that narrowed the rules to one query; or nothing the rules it ran found. Only the first says that a
+ * cause doesn't cover them.
+ */
+function noCauseWords(inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined): string {
+    if (a.causeOfSome.length) return `${a.causeOfSome.join(" and ")}${a.causeOfSome.length > 1 ? " each" : ""} found the cause of one or more of them, not of each`;
+    if (a.details.recorded !== "yes") return NOT_RECORDED[a.details.recorded];
+    if (!inMinutes.some((e) => namesCausesOf(e.family))) return `explain_queries' rules name no cause of ${[...new Set(inMinutes.map((e) => e.signal))].join(" or ")}`;
+    if (queryId) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries`;
+    return "the rules it ran found no cause of any of them in Query Store's evidence of these minutes";
 }
 
 /**
@@ -175,7 +198,7 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
         findings: a.findings,
         rootCause: a.rootCause,
         recommendations: a.recommendations,
-        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a.rootCause !== null)] : []), ...a.nextSteps],
+        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a, args.queryId)] : []), ...a.nextSteps],
         notCaptured: [...new Set([...base.notCaptured, ...a.notCaptured, ...missingQuery, ...cut])],
         // A literal's type has the index signature the envelope's details take, which an interface's doesn't. It names the
         // incident it answered to, and the others in its minutes, whose causes a root cause has to be too.
