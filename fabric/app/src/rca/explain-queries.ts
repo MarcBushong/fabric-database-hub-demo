@@ -75,6 +75,19 @@ const asIncident = (e: Episode): QueryIncident => ({ family: e.family, start: e.
 const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.signal, startUtc: iso(e.start), lastUtc: iso(e.last), endUtc: e.end ? iso(e.end) : null });
 
 /**
+ * The first next step when the minutes hold several incidents (the review of 8197da54): the answer ran the rules for the
+ * first one's signal only, and a root cause had to be the cause of each, so a null one needs its why. It names each
+ * incident with its episodeKey, for explain_incident's own cause and evidence of it: a blocking chain's statements, a wait
+ * class's queries.
+ */
+function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], caused: boolean): string {
+    const each = inMinutes.map((e) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key})`);
+    const list = `${each.slice(0, -1).join("; ")}; and ${each[each.length - 1]}`;
+    const cause = caused ? "This answer's root cause is the cause of each of them" : "No rule's cause here is the cause of each of them, so this answer names no root cause";
+    return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}: explain_incident with each one's episodeKey gives that incident's own cause and evidence.`;
+}
+
+/**
  * An incident's minutes for Query Store: from the sample before its first one at its level, since what raised it happened
  * after that sample (T3's new plan was compiled 49 s before its CPU incident's first busy minute), to its end.
  */
@@ -162,7 +175,7 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
         findings: a.findings,
         rootCause: a.rootCause,
         recommendations: a.recommendations,
-        nextSteps: a.nextSteps,
+        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a.rootCause !== null)] : []), ...a.nextSteps],
         notCaptured: [...new Set([...base.notCaptured, ...a.notCaptured, ...missingQuery, ...cut])],
         // A literal's type has the index signature the envelope's details take, which an interface's doesn't. It names the
         // incident it answered to, and the others in its minutes, whose causes a root cause has to be too.

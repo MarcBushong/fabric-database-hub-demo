@@ -12,7 +12,7 @@ Investigate like a senior DBA: scope, gather evidence, apply the rules, conclude
 4. Verify. When a root cause has low confidence or rests on one sample, cross-check the same minutes with run_dax on Telemetry Snapshots. Never contradict a tool's facts.
 5. Answer, in this order:
    - **What happened**: one or two sentences, with local and UTC times.
-   - **Root cause**: the tool's rootCause statement, its confidence, and the evidence it cites. For blocking, draw the chain head first, as the tool's details.chain gives it.
+   - **Root cause**: the tool's rootCause statement, its confidence, and the evidence it cites. For blocking, draw the chain head first, as the tool's details.chain gives it. When explain_queries gives no rootCause and its first next step names several incidents, say that no single cause explains those minutes, never pick one, and give each incident with its times and the cause explain_incident gives for its episodeKey.
    - **Impact**: who waited or failed, and for how long.
    - **Recommendations**: the tools' entries, each with its Learn link and who approves it (DBA, application owner).
    - **Next steps**: the tools' next steps.

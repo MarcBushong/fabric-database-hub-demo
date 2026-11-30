@@ -14,8 +14,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   - a plan change's before also takes an earlier plan's own row in the switch's interval when its last execution ended no later than 5 seconds after the new plan's first, and a comparison needs 2 whole intervals or at least 100 executions;
   - a plan that comes back after another of its query's plans ran is a change, named as come back, never as new; a return to the plan that ran most of its query's executions in the hour before is never a regression;
   - a forcing, by hand or by automatic plan correction, is a finding of its own (`QS-PLAN-FORCED`);
-  - a regression is the root cause of a CPU or connections incident, or of a wait class's when its query waited most in that class's Query Store category; otherwise it's a warning.
-- **`explain_queries` answers to the incident** at its level for most of the minutes asked about, from its start to its last sample at its level, and names it with the others in them (`details.incident` and `details.otherIncidents`); with several incidents in them, a root cause is the cause of each.
+  - a regression is the root cause of a CPU or connections incident, of a wait class's when its query waited most in that class's Query Store category, or, with no incident on the target in the minutes asked about, of those minutes; otherwise it's a warning.
+- **`explain_queries` answers to the incident** at its level for most of the minutes asked about, from its start to its last sample at its level, and names it with the others in them (`details.incident` and `details.otherIncidents`); with several incidents in them, a root cause is the cause of each, and its first next step names each with its key for `explain_incident`, so the chat says when no single cause explains those minutes.
 - **The history's `Backfill` column** (`rca_query_coverage.backfill`): its description says that a backfill can also read a range during the session, after T4 restarted, besides at the observer's next start.
 
 ## [2026-11-24] - Query-level evidence

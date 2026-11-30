@@ -877,6 +877,8 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         # rest, so cycle 3's CPU incident, back under at 15:25, was the cause of its log-rate incident's minutes.
         $claims | Should -Match ([regex]::Escape('An incident is in the minutes from its start to its last sample at its level; its end, the first sample back under its level, isn''t.'))
         $claims | Should -Match ([regex]::Escape('With several incidents in them, a cause, a regression''s or another rule''s, is the minutes'' only when it''s the cause of each, and `explain_queries` answers to the one at its level for most of the minutes, which its answer names'))
+        # The review of 8197da54: a null cause there says why, and where each incident's own cause is.
+        $claims | Should -Match ([regex]::Escape('its first next step gives each one''s key for `explain_incident`, which gives that incident''s own cause.'))
         $claims | Should -Not -Match ([regex]::Escape('among the 3 that waited most'))
         $claims | Should -Not -Match ([regex]::Escape('**a plan regression is named** (QS-PLAN-REGRESSION) only when')) -Because 'R1''s claims replace R3''s limit'
         $claims | Should -Match ([regex]::Escape('it''s a finding, a warning, with its forcing''s QS-PLAN-FORCED, and CPU-FORCE-PLAN is recommended only when it''s the cause'))

@@ -10112,3 +10112,27 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 
 - Minutes that hold several incidents can have no root cause where an earlier version named one: the answer then names each incident, and explain_incident gives each one's cause.
 - The incident answered to is the one at its level longest in the minutes, by its samples' times; an incident whose samples are sparse can be held shorter than it was.
+
+### The review of 8197da54: the several-incidents answer, said (2026-11-30)
+
+**Why.** The review of 2530cab5..8197da54 was SHIP, with no High or Medium, and three Lows, fixed here before the live check on the deployment it names:
+
+- The CHANGELOG's rules line left out that a regression is the root cause of minutes with no incident on the target, which 8197da54 makes more common: minutes that hold only an incident's end sample are such minutes now.
+- `explain_queries` with several incidents in its minutes and no root cause said why only in `details.incident` and `details.otherIncidents`, and the chat's playbook said only how to report a root cause. It runs the rules for the first incident's signal alone, so with a CPU incident and T3's blocking chain, the chain's lock waits aren't in it.
+- The kept CPU-minutes case used 15:19 to 15:24, not 15:19 to 15:25, the CPU incident's minutes as explain_incident gives them, which hold the log rate's first sample.
+
+**Work summary.**
+
+1. `explain_queries`' first next step, when its minutes hold several incidents (`incidentsStep`, in `fabric/app/src/rca/explain-queries.ts`): it says the answer ran the rules for the first one's signal, names each incident with its signal, its times at its level, and its episodeKey, says whether the answer's root cause is the cause of each or why there's none, and points to `explain_incident` with each one's episodeKey for that incident's own cause and evidence. Minutes with one incident or none have no such step. The cause rules don't change.
+2. The playbook's **Root cause** item: when `explain_queries` gives no rootCause and its first next step names several incidents, the chat says that no single cause explains those minutes, never picks one, and gives each incident with the cause `explain_incident` gives for its episodeKey.
+3. The CHANGELOG's [Unreleased] section: the regression's root cause with no incident on the target, and the next step; `rca/README.md`'s "which incident" bullet: the next step, pinned in `Rca.Contract`.
+
+**Changed files.** `fabric/app/src/rca/explain-queries.ts`, `explain-queries.test.ts`, and `playbook.ts`; `rca/README.md`; `tests/unit/Rca.Contract.Tests.ps1`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts`: 15:19 to 15:25, with the CPU and the log-rate incidents, gives no root cause, the return a warning, and no CPU-FORCE-PLAN, and its first next step names both with their episodeKeys; with a parallelism incident the lookup waited most in, in the log rate's place, the return is the cause of each, as the step says. The step is pinned for 15:24 to 15:30 and for the CPU incident with the blocking chain, and absent from the log rate's minutes alone. On 8197da54's source, those three cases fail.
+- Mutations, each alone, each failing its cases: no step (3 cases), the no-cause wording for a cause of each (1), a step for one incident (1), the step last (3), and no playbook sentence (1).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 900 tests in 46 files, the license check (136 production packages), and the build pass. `Rca.Contract` under strict mode with the Azure CLI guard: 87 passed, none failed, and no unit test reached the Azure CLI. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the findings main's copy has; markdownlint, the leak check, and gitleaks find nothing.
+
+**Risks.** The step names every incident in the minutes, so a long window can make it long; `explain_incident` with each key is the way to each one's cause.

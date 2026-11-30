@@ -1,8 +1,9 @@
 import { describe, expect, it } from "vitest";
 import { EXPLAIN_QUERIES, EXPLAIN_QUERIES_PROPS, explainQueries, incidentsIn, queryArgs, queryReadWindow, type QueryArgs } from "./explain-queries";
+import { INVESTIGATION_PLAYBOOK } from "./playbook";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import { fixtureSidecar, namesAScenario } from "./testdata/contract";
-import { showcaseCycle3, showcaseLogWriter } from "./testdata/showcase-t3";
+import { SHOWCASE, showcaseCycle3, showcaseLogWriter, showcaseWait } from "./testdata/showcase-t3";
 import type { Episode, InvestigationResult, RcaTarget } from "./types";
 
 const at = (text: string) => new Date(`2026-11-${text}Z`);
@@ -150,6 +151,8 @@ describe("explain_queries' answer", () => {
                 expect(r.findings.map((f) => f.ruleId), from).toContain("QS-PLAN-FORCED");
                 expect(recommended(r), from).not.toContain("CPU-FORCE-PLAN");
                 expect(r.details, from).toMatchObject({ incident: { key: logRate.key, family: "log_rate", startUtc: "2026-11-24T15:25:00Z", lastUtc: "2026-11-24T15:29:00Z", endUtc: "2026-11-24T15:30:00Z" }, otherIncidents: [] });
+                // One incident: no next step about several.
+                expect(r.nextSteps.join(" "), from).not.toMatch(/incidents on T3/);
             }
             // QS-WAITS reads the log rate's category: the writer that waited on it is their cause.
             const writer = await minutes("24T15:25:00", "24T15:30:00", [cpu, logRate], showcaseLogWriter(showcaseCycle3()));
@@ -164,6 +167,9 @@ describe("explain_queries' answer", () => {
             expect(tail.findings.map((f) => f.ruleId)).toContain("QS-WAITS");
             expect(recommended(tail)).not.toContain("CPU-FORCE-PLAN");
             expect(tail.details).toMatchObject({ incident: { family: "log_rate" }, otherIncidents: [{ key: cpu.key, family: "cpu", endUtc: "2026-11-24T15:25:00Z" }] });
+            expect(tail.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}); and cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}). No rule's cause here is the cause of each of them, so this answer names no root cause: explain_incident with each one's episodeKey gives that incident's own cause and evidence.`,
+            );
         });
 
         it("a CPU incident with the blocking chain in its minutes: the return doesn't cause the chain, so it's a warning, and the top queries by CPU aren't their cause either", async () => {
@@ -172,6 +178,33 @@ describe("explain_queries' answer", () => {
             expect(regressionOf(chain)?.severity).toBe("warning");
             expect(recommended(chain)).not.toContain("CPU-FORCE-PLAN");
             expect(chain.details).toMatchObject({ incident: { family: "cpu" }, otherIncidents: [{ key: blocking.key, family: "blocking" }] });
+            // Its lock waits are the chain's own report's: the first next step names both, each with its episodeKey.
+            expect(chain.nextSteps[0]).toMatch(/^These minutes hold 2 incidents on T3, .* so this answer names no root cause: explain_incident with each one's episodeKey gives that incident's own cause and evidence\.$/);
+            for (const e of [cpu, blocking]) expect(chain.nextSteps[0]).toContain(`(episodeKey ${e.key})`);
+        });
+
+        // The review of 8197da54: explain_incident gives the CPU incident's minutes to its end, 15:25, which holds the log rate's
+        // first sample too. A null cause there said why only in its details.
+        it("15:19 to 15:25, the CPU incident's minutes as explain_incident gives them: no wrong cause, and a first next step that names both incidents with their episodeKeys", async () => {
+            const span = await minutes("24T15:19:00", "24T15:25:00", [cpu, logRate]);
+            expect(span.details).toMatchObject({ incident: { key: cpu.key, family: "cpu" }, otherIncidents: [{ key: logRate.key, family: "log_rate" }] });
+            expect(span.rootCause).toBeNull();
+            expect(regressionOf(span)?.severity).toBe("warning");
+            expect(recommended(span)).not.toContain("CPU-FORCE-PLAN");
+            expect(span.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}). No rule's cause here is the cause of each of them, so this answer names no root cause: explain_incident with each one's episodeKey gives that incident's own cause and evidence.`,
+            );
+            // The chat says so, and never picks one.
+            expect(INVESTIGATION_PLAYBOOK).toContain("When explain_queries gives no rootCause and its first next step names several incidents, say that no single cause explains those minutes, never pick one");
+            // With a parallelism incident the lookup waited most in, in its place: the return is the cause of each, as the step says.
+            const parallel = ended("T3", "parallelism", "24T15:19:00", "24T15:24:00", "24T15:25:00");
+            const waited = showcaseCycle3();
+            waited.waits.push(showcaseWait(SHOWCASE.lookup, SHOWCASE.b, "15:15:00", "Parallelism", 9_400));
+            const both = await minutes("24T15:19:00", "24T15:25:00", [cpu, parallel], waited);
+            expect(both.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            expect(both.nextSteps[0]).toBe(
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and parallelism from 15:19:00 to 15:24:00 UTC (episodeKey ${parallel.key}). This answer's root cause is the cause of each of them: explain_incident with each one's episodeKey gives that incident's own cause and evidence.`,
+            );
         });
 
         it("keeps the return the cause of the CPU incident's minutes alone, and of minutes with no incident on the target; a blocking chain's alone, a warning", async () => {
