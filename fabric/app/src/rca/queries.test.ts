@@ -316,6 +316,36 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(both(cycle3()).causeOfSome).toEqual(["QS-PLAN-REGRESSION"]);
     });
 
+    // R1's live check of 63f4f9bb: a regression was counted as the cause of every CPU or connections incident in the minutes,
+    // whenever its plan changed. Plan B's return at 15:18:30.600 raised only an incident it came before.
+    it("makes a regression the cause only of an incident whose onset its change came no later than: on the wait-class path, beside QS-TOP-CPU, and with its time unrecorded", () => {
+        const s = cycle3();
+        s.waits.push(wait(LOOKUP, B, "15:15:00", "Parallelism", 9_400));
+        // The lookup waited most in a parallelism incident that opened at 15:17, before its return: QS-WAITS is its cause.
+        const early = analyze(s, "15:17:00", "15:25:00", incident("parallelism", "15:17:00", "15:25:00"));
+        expect(early.rootCause?.ruleIds).toEqual(["QS-WAITS"]);
+        expect(severityOf(early)).toBe("warning");
+        expect(early.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        // A CPU incident that opened at 15:12, with a blocking chain in the minutes too: the top query found the cause of the CPU
+        // incident, never the return.
+        const bothOf = (sidecar: SidecarEvidence, cpuIncident: QueryIncident) =>
+            analyzeQueries({ target: "T3", from: day("15:14:00"), to: day("15:25:00"), sidecar, now: day("23:00:00"), incident: cpuIncident, incidents: [cpuIncident, incident("blocking", "15:20:00", "15:22:00")] });
+        const opened = bothOf(cycle3(), cpu("15:12:00", "15:24:00"));
+        expect(opened.rootCause).toBeNull();
+        expect(opened.causeOfSome).toEqual(["QS-TOP-CPU"]);
+        // Given its bin to 15:19 (onsetBy), the return raised it: the regression's.
+        expect(bothOf(cycle3(), { ...cpu("15:18:00", "15:24:00"), onsetBy: day("15:19:00") }).causeOfSome).toEqual(["QS-PLAN-REGRESSION"]);
+        // Its return's time unrecorded, it isn't known to have come before the CPU incident of cycle 3: a finding.
+        const unrecorded = cycle3();
+        unrecorded.stats = unrecorded.stats.map((r) => (r.planId === B && r.intervalStart.getTime() === day("15:15:00").getTime() ? { ...r, firstExecution: undefined } : r));
+        const unknown = analyze(unrecorded, "15:19:00", "15:22:30", cpu("15:19:00", "15:22:30"));
+        expect(unknown.details.planChanges[0]).toMatchObject({ newPlan: { planId: B }, kind: "came-back", regression: true });
+        expect(unknown.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+        expect(severityOf(unknown)).toBe("warning");
+        // With no incident in the minutes, the return is still their cause.
+        expect(analyze(unrecorded, "15:19:00", "15:22:30").rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+    });
+
     // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the
     // 14:45 boundary, then plan 7 again. Two partial rows read as 2 intervals, and the return as a 3.3-times regression.
     it("compares a return over partial rows only through their executions, and never calls a return to the query's usual plan a regression", () => {

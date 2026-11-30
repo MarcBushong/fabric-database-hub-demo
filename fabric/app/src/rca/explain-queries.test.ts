@@ -282,6 +282,69 @@ describe("explain_queries' answer", () => {
             expect(blocked.rootCause).toBeNull();
             expect(regressionOf(blocked)?.severity).toBe("warning");
         });
+
+        // R1's live check of 63f4f9bb, on the deployment's real history: plan 203's return at 22:27:14, after T3's CPU incident's
+        // last sample at 22:23:45, was named as a cause of that incident in its blocking chain's minutes. A regression raised an
+        // incident only when its change came no later than the incident's onset: its first sample at its level, or the end of
+        // the bin that sample averages from its start. Here, plan 58's return at 15:18:30.600.
+        /** A CPU incident as Database Hub's bins give it: each a minute, stamped at its start (Episode.sampleMs). */
+        const hub = (start: string, last: string, end: string): Episode => ({ ...ended("T3", "cpu", start, last, end), sampleMs: 60_000 });
+        /** One as the RCA capture's samples give it, stamped at their end (T3's resource rows). */
+        const capture = (start: string, last: string, end: string): Episode => ({ ...ended("T3", "cpu", start, last, end), source: "the RCA capture" });
+        const after = ["24T15:24:00", "24T15:25:00"] as const;
+
+        it("a CPU incident that ended before plan 58's return, beside a blocking chain: no cause credit, and the step doesn't name QS-PLAN-REGRESSION", async () => {
+            const earlier = hub("24T15:12:00", "24T15:17:00", "24T15:18:00");
+            const chain = ended("T3", "blocking", "24T15:14:00", "24T15:25:00", "24T15:26:00");
+            const r = await minutes("24T15:14:00", "24T15:26:00", [earlier, chain]);
+            expect(r.details).toMatchObject({ incident: { key: chain.key, family: "blocking" }, otherIncidents: [{ key: earlier.key, family: "cpu" }] });
+            expect(r.rootCause).toBeNull();
+            expect(regressionOf(r)).toMatchObject({ severity: "warning", title: "Plan 58 of query 412 came back: 176 ms of CPU an execution, 84 times plan 31's before it" });
+            expect(recommended(r)).not.toContain("CPU-FORCE-PLAN");
+            expect(r.nextSteps[0]).not.toContain("QS-PLAN-REGRESSION");
+            expect(r.nextSteps[0]).toContain("This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.");
+        });
+
+        it("minutes that hold only an earlier CPU incident's tail: plan 58's return, after its onset, isn't their root cause", async () => {
+            const earlier = hub("24T15:12:00", "24T15:17:00", "24T15:18:00");
+            const tail = await minutes("24T15:17:00", "24T15:25:00", [earlier]);
+            expect(tail.details).toMatchObject({ incident: { key: earlier.key }, otherIncidents: [] });
+            expect(tail.rootCause?.ruleIds ?? []).not.toContain("QS-PLAN-REGRESSION");
+            expect(regressionOf(tail)?.severity).toBe("warning");
+            expect(recommended(tail)).not.toContain("CPU-FORCE-PLAN");
+            // The minutes' top query by CPU is their cause, as for a CPU incident without a regression.
+            expect(tail.rootCause).toMatchObject({ ruleIds: ["QS-TOP-CPU"], statement: expect.stringContaining("query 412 ([frontdesk].[usp_visit_summary]) used the most CPU") });
+        });
+
+        it("a return after the CPU incident's onset, inside it: a finding, never its cause", async () => {
+            for (const inside of [hub("24T15:16:00", ...after), capture("24T15:17:30", ...after)]) {
+                const r = await minutes("24T15:16:00", "24T15:25:00", [inside]);
+                expect(r.rootCause?.ruleIds, inside.source).toEqual(["QS-TOP-CPU"]);
+                expect(regressionOf(r)?.severity, inside.source).toBe("warning");
+                expect(recommended(r), inside.source).not.toContain("CPU-FORCE-PLAN");
+            }
+        });
+
+        it("the boundary: a change no later than the first sample's own time, or than the end of the minute a bin averages from its start", async () => {
+            const causeOf = async (e: Episode) => (await minutes("24T15:19:00", "24T15:24:00", [e])).rootCause?.ruleIds[0];
+            // Database Hub's bins: the bin from 15:18 averages 15:18 to 15:19, which holds the return; the bin from 15:17 doesn't.
+            expect(await causeOf(hub("24T15:18:00", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(hub("24T15:17:00", ...after))).toBe("QS-TOP-CPU");
+            // The capture's samples, stamped at their end: the one at 15:18:45 averages time after the return; 15:18:15's doesn't.
+            expect(await causeOf(capture("24T15:18:45", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(capture("24T15:18:15", ...after))).toBe("QS-TOP-CPU");
+            // To the millisecond: at the onset, the cause; a millisecond after it, never.
+            expect(await causeOf(capture("24T15:18:30.600", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(capture("24T15:18:30.599", ...after))).toBe("QS-TOP-CPU");
+            expect(await causeOf(hub("24T15:17:30.600", ...after))).toBe("QS-PLAN-REGRESSION");
+            expect(await causeOf(hub("24T15:17:30.599", ...after))).toBe("QS-TOP-CPU");
+            // Kept: cycle 2's switch at 14:33:00.600, in the bin its CPU incident opened with; and the fixture's plan 58, first run
+            // at 17:03:12 and compiled 49 s before its CPU incident's first busy minute, 17:04.
+            const cycle2 = (await explain({ target: "T3", rankBy: "cpu" }, showcaseCycle2(), at("24T14:33:00"), at("24T14:56:00"), [{ ...ended("T3", "cpu", "24T14:33:00", "24T14:55:00", "24T14:56:00"), sampleMs: 60_000 }])).result;
+            expect(cycle2.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+            const fixture = (await explain({ target: "T3", rankBy: "cpu" }, fixtureSidecar("t3"), FROM, TO, [{ ...ended("T3", "cpu", "20T17:04:00", "20T17:09:00", "20T17:10:00"), sampleMs: 60_000 }])).result;
+            expect(fixture.rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+        });
     });
 
     it("answers about one query when asked, and says when the capture's top lists don't hold it", async () => {

@@ -161,6 +161,32 @@ describe("explain_incident's CPU and wait classes, from Query Store's evidence",
         expect(r.recommendations.map((x) => x.id)).toContain("CPU-FORCE-PLAN");
         expect(namesAScenario(JSON.stringify(r))).toEqual([]);
     });
+
+    // R1's live check of 63f4f9bb: a regression after a CPU incident's onset was named as its cause. Database Hub's bins are
+    // stamped at their minute's start, so a change in the incident's first busy minute can have raised it, and a later one can't.
+    it("names cycle 3's return the cause of a CPU incident whose first busy minute holds it, and a finding of one that opened a minute earlier", async () => {
+        const minuteOf = (m: number) => new Date(showcaseAt("14:00:00").getTime() + m * 60_000);
+        const cause = async (firstBusy: number) => {
+            const bins = Array.from({ length: 120 }, (_, m) => ({ at: minuteOf(m), target: "T3" as const, cpu: m >= firstBusy && m < 85 ? 95 : 10, blocked: 0, lockWaitS: null, bufferIoS: null, logRateS: 0, waitS: null, ioMb: null, batch: null, sessions: null }));
+            const tools = createInvestigationTools({
+                load: async () => emptyEvidence(),
+                telemetry: async (from, to) => ({ bins: bins.filter((b) => b.at >= from && b.at <= to) }),
+                sidecar: async () => showcaseCycle3(),
+                timeZone: "UTC",
+                latestDay: showcaseAt("00:00:00"),
+                now: () => showcaseAt("23:00:00"),
+            });
+            return ask(tools, "explain_incident", { target: "T3", from: "2026-11-24T15:15:00Z", to: "2026-11-24T15:30:00Z" });
+        };
+        // Its first busy minute from 15:18 holds the return at 15:18:30.600.
+        expect((await cause(78)).rootCause).toMatchObject({ ruleIds: ["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"] });
+        // From 15:17, it opened before the return: its cause is the minutes' top query, and the return a warning.
+        const earlier = await cause(77);
+        expect(earlier.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+        expect(earlier.rootCause?.statement).toMatch(/^T3: CPU .*from 15:17:00 to 15:25:00 UTC.* query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) used the most CPU/);
+        expect(earlier.findings.find((f) => f.ruleId === "QS-PLAN-REGRESSION")?.severity).toBe("warning");
+        expect(earlier.recommendations.map((x) => x.id)).not.toContain("CPU-FORCE-PLAN");
+    });
 });
 
 describe("explain_locking's statements, from Query Store's lock waits", () => {

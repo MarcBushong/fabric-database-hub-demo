@@ -69,7 +69,8 @@ export function incidentsIn(episodes: readonly Episode[], target: RcaTarget, fro
     return episodes.filter((x) => x.target === target && x.start <= to && x.last >= from).sort((a, b) => held(b) - held(a) || a.start.getTime() - b.start.getTime());
 }
 
-const asIncident = (e: Episode): QueryIncident => ({ family: e.family, start: e.start, end: e.end, last: e.last });
+/** An episode as Query Store's rules read it, with the latest a plan change can have come and still raised it (QueryIncident.onsetBy). */
+const asIncident = (e: Episode): QueryIncident => ({ family: e.family, start: e.start, end: e.end, last: e.last, onsetBy: e.sampleMs ? new Date(e.start.getTime() + e.sampleMs) : e.start });
 
 /** An incident as explain_queries' answer names it: the one it answered to, and the others in its minutes. */
 const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.signal, startUtc: iso(e.start), lastUtc: iso(e.last), endUtc: e.end ? iso(e.end) : null });
@@ -141,7 +142,7 @@ export async function incidentQueries(e: Episode, read: SidecarRead, resource: r
             return { failed: readFailure(e.target, from, to, err) };
         }
     }
-    return { analysis: analyzeQueries({ target: e.target, from, to, sidecar, resource, incident: { family: e.family, start: e.start, end: e.end, last: e.last }, now }) };
+    return { analysis: analyzeQueries({ target: e.target, from, to, sidecar, resource, incident: asIncident(e), now }) };
 }
 
 /** The last sentence of an incident's cause when Query Store's evidence names no query: why, about this history, never the target. */

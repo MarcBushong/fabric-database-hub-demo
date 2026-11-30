@@ -10195,3 +10195,35 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 
 - The `queryId` reason could name what `explain_queries` finds without it: its root cause, or the rules that found a cause of some of the incidents.
 - The step says the answer ran the rules for the first incident's signal, but QS-PLAN-REGRESSION checks each incident by that incident's own rule; it could say which rules ran for which incident.
+
+### R1's live check of 63f4f9bb: a regression the cause only of incidents its change came before (2026-11-30)
+
+**Why.** The live check at 63f4f9bb on the deployment's real history passed, cycle 2's regression as its CPU incident's cause and the `queryId` fixes included, but for one Medium: `causedBy` counted every CPU or connections incident in the minutes as caused by the regression, whenever its plan changed. Over T3's blocking chain from 22:21:55 to 22:32:07 UTC, the several-incidents step said "QS-PLAN-REGRESSION found the cause of one or more of them, not of each", though the only regression there, plan 203's return at 22:27:14 (3 executions), came after the CPU incident's last sample at 22:23:45, and explain_incident gives that incident QS-TOP-CPU (query 332). It also fed `regressionCauses`, so minutes that held only a CPU incident's tail and a later regression took that regression for their root cause.
+
+**The rule** (the coordinator's decision): a regression can be an incident's cause only when its change, the new plan's first execution or its return, came no later than the incident's onset, its first sample at its level; for a sample stamped at the start of the interval it averages, no later than that interval's end. A change mid-incident didn't raise it.
+
+**Work summary.**
+
+1. **The incident's onset** (`QueryIncident.onsetBy`, in `fabric/app/src/rca/queries.ts`): its first sample at its level, or, for a sample stamped at the start of the interval it averages, that interval's end. Database Hub's bins are so stamped (Telemetry Snapshots' Bucket UTC is the bin's start, and its CPU the bin's average), so their episodes carry the bin's width, the series' step (`Episode.sampleMs`, set in `episodesFromBins`); the capture's samples are stamped at their own instant or at the end of the interval they average (T3's resource rows, `sys.dm_db_resource_stats`' `end_time`), so their onset is their first sample's time. `explain_queries` and explain_incident's analyses build each incident with it (`asIncident`).
+2. **The change's time:** the new plan's first execution or its return as Query Store recorded it (`first_execution_time`, an execution's end), to the millisecond (`changedAt`); a change whose rows don't record it, which `planChangeOf` places at its interval's start, isn't known to have come before any onset.
+3. **The rule** (`regressionCausedBy`): the change no later than the incident's onset, then by its family as before, a CPU or connections incident, or a wait class's its query waited most in. It decides both `regressionCauses`, the root cause, and `causeOfSome`. QS-TOP-CPU found the cause of a CPU or connections incident that the regression didn't raise, so it joins `causeOfSome` for such an incident, not only without a regression. With no incident in the minutes, the regression is still their cause.
+4. **The docs:** `rca/README.md`'s "which incident a regression is the cause of", pinned in `Rca.Contract`, and the CHANGELOG's [Unreleased] rules line.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `explain-queries.ts`, `detector.ts`, and `types.ts`; `queries.test.ts`, `explain-queries.test.ts`, and `tools-query-store.test.ts`; `rca/README.md`; `tests/unit/Rca.Contract.Tests.ps1`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts`, over cycle 3, whose plan 58 came back at 15:18:30.600:
+  - a CPU incident from 15:12 to 15:17, beside a blocking chain, as on the deployment: no root cause, the return a warning, and the step names no QS-PLAN-REGRESSION;
+  - minutes that hold only that CPU incident's tail: no regression root cause, and the minutes' top query by CPU their cause;
+  - a CPU incident that opened at 15:16, before the return, from the bins or the capture: a finding, never its cause;
+  - the boundary: the bin from 15:18 holds the return, and the bin from 15:17 doesn't; the capture's sample at 15:18:45 came after it, and 15:18:15's before it; at the onset to the millisecond, the cause, and a millisecond after it, never. Kept: cycle 2's switch at 14:33:00.600 in the bin its CPU incident opened with, and the fixture's plan 58, first run at 17:03:12 and compiled 49 s before its CPU incident's first busy minute.
+- `queries.test.ts`: a parallelism incident that opened at 15:17, which the lookup waited most in, has QS-WAITS for its cause; a CPU incident from 15:12 with a blocking chain gives QS-TOP-CPU's cause of some, and given its bin to 15:19, the regression's; a return whose time Query Store didn't record isn't a CPU incident's cause, and is still the cause of minutes with no incident.
+- `tools-query-store.test.ts`, through explain_incident and the detector's own bins: a CPU incident whose first busy minute, 15:18, holds the return has it for its cause; one from 15:17 has the minutes' top query, and the return is a warning.
+- On 63f4f9bb's sources, the 6 new cases fail. Mutations, each alone, each failing its cases: no timing gate (6 cases), the gate on the last sample (4), no bin allowance (2), a minute for every sample (1), the bins' episodes without their width (1), an unrecorded time credited (1), strictly before the onset (1), the change to the second (1), and QS-TOP-CPU's cause of some only without a regression (1).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 909 tests in 46 files, the license check (136 production packages), and the build pass. `Rca.Contract` under strict mode with the Azure CLI guard: 87 passed, none failed, and no unit test reached the Azure CLI; its pin of the rule fails on 63f4f9bb's README. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the findings main's copy has; markdownlint, the leak check, and gitleaks find nothing.
+
+**Risks and follow-ups.**
+
+- A bin's width is the series' step: in a series that mixes grains, a coarser bin's onset is held to the finer step, which credits less, never more.
+- In minutes that hold a regression the rule no longer credits, QS-TOP-CPU's cause comes with no recommendation: `analyzeQueries` adds CPU-SARGABLE and CPU-MISSING-INDEX only without a regression (a follow-up).
