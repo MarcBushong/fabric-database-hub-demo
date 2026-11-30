@@ -2,7 +2,7 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
-## [Unreleased]
+## [2026-11-30] - Plan regressions, compared
 
 **The showcase's own plan regression, compared** (the coordinator's decision R1; [what a reader may claim](rca/README.md#the-sidecar)): the release of 2026-11-24 named a plan regression only when the earlier plan ran in 2 or more whole Query Store intervals before the switch, which T3's showcase regression doesn't give in the demo's own Run all session. Now the RCA compares it from the earlier plan's own rows, and names a plan that came back and each forcing.
 

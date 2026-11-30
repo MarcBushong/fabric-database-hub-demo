@@ -10227,3 +10227,7 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 
 - A bin's width is the series' step: in a series that mixes grains, a coarser bin's onset is held to the finer step, which credits less, never more.
 - In minutes that hold a regression the rule no longer credits, QS-TOP-CPU's cause comes with no recommendation: `analyzeQueries` adds CPU-SARGABLE and CPU-MISSING-INDEX only without a regression (a follow-up).
+
+### The release: Plan regressions, compared (2026-11-30)
+
+The coordinator approved 6b486a1d after reviewing its code diff, and named the release: the CHANGELOG's `[Unreleased]` section is dated by its merge to main and named, `## [2026-11-30] - Plan regressions, compared`. Only `CHANGELOG.md` and this report change; no test or document pins the heading. The live recheck at 6b486a1d gates the merge, and CI runs once, at this release's head, since the owner's Actions minutes are limited. markdownlint found nothing.
