@@ -10165,3 +10165,33 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 
 - A query asked about that isn't the one that used the most CPU gets no QS-TOP-CPU cause, so a CPU incident's answer about it has no root cause; its share is in the finding, and `explain_queries` without `queryId` names the query that did.
 - Ranked by something other than CPU, the cause can name a query that isn't first in the answer's list, which is ranked as asked.
+
+### The review of f1b76895: four Lows (2026-11-30)
+
+**Why.** The review of 4b35ee1c..f1b76895 was SHIP, with no High or Medium, and four Lows, fixed here alone:
+
+1. The step's `queryId` reason came with any `queryId`, though QS-WAITS and QS-LOCK-WAITS read every query, and QS-TOP-CPU runs only for a first incident of CPU or connections: Buffer IO's minutes first, with a CPU incident and no Buffer IO waiter, said the rules read that query alone, and asking without it gives the same answer.
+2. QS-TOP-CPU joined `causeOfSome` beside a regression, though for a CPU or connections incident alone the regression is the cause, whichever query it's of: the step named two rules as finding the cause of one incident.
+3. One CPU incident asked about a query that didn't use the most CPU had no root cause and no reason, and the CHANGELOG's **Fixed** entry read as if a cause remained.
+4. The README, the CHANGELOG, and the `Rca.Contract` pin listed four of the step's five reasons.
+
+**Work summary.**
+
+1. `explainQueries` reads the minutes again without the `queryId` when they hold several incidents and the answer has no root cause, and the step gives the `queryId` reason only when that run finds a root cause or a cause of some of them; otherwise the reason it found.
+2. QS-TOP-CPU joins `causeOfSome` only without a regression.
+3. When a `queryId` keeps QS-TOP-CPU from naming a cause of a CPU or connections incident, a next step names the query that used the most, with its share, and says that `explain_queries` without `queryId` reads all of the minutes' queries.
+4. `rca/README.md`, the CHANGELOG's [Unreleased] section, and the `Rca.Contract` pin give the five reasons; the **Fixed** entry says that with a `queryId` of another query the top queries name no cause, and what the next step says.
+
+**Changed files.** `fabric/app/src/rca/explain-queries.ts`, `explain-queries.test.ts`, `queries.ts`, and `queries.test.ts`; `rca/README.md`; `tests/unit/Rca.Contract.Tests.ps1`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts`: Buffer IO's minutes first, with a CPU incident, give "the rules it ran found no cause" with query 377 and without it; the CPU incident first, with a blocking chain and no regression, gives QS-TOP-CPU's cause of some, and with query 377 the `queryId` reason and the next step; the CPU incident alone, asked about query 377, has no root cause and that next step first. The found-cause wording for 15:19 to 15:25 and for the CPU incident with the blocking chain now names QS-PLAN-REGRESSION alone.
+- `queries.test.ts`: `causeOfSome` for the CPU and parallelism incidents is QS-PLAN-REGRESSION's alone; query 377's answer has the next step, and query 412's doesn't.
+- On f1b76895's sources, the 5 changed and new cases fail. Mutations, each alone, each failing its cases: the `queryId` reason for any `queryId` (1 case), the top query's cause of some beside a regression (3), no next step (2), and no run without the `queryId` (2).
+- `npm run verify` in `fabric/app`, at below-normal priority: the typecheck, the lint, 903 tests in 46 files, the license check (136 production packages), and the build pass. `Rca.Contract` under strict mode with the Azure CLI guard: 87 passed, none failed, and no unit test reached the Azure CLI; its pin of the five reasons fails on f1b76895's README. PSScriptAnalyzer finds in `Rca.Contract.Tests.ps1` only the findings main's copy has; markdownlint, the leak check, and gitleaks find nothing.
+
+**Follow-ups, not in this commit.**
+
+- The `queryId` reason could name what `explain_queries` finds without it: its root cause, or the rules that found a cause of some of the incidents.
+- The step says the answer ran the rules for the first incident's signal, but QS-PLAN-REGRESSION checks each incident by that incident's own rule; it could say which rules ran for which incident.

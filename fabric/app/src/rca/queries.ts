@@ -1113,7 +1113,17 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
                 ruleIds: ["QS-TOP-CPU"],
                 evidence: [ref(new Date(q.intervals[0]?.start ?? from), `${queryName(q)}: ${count(q.figures.executions)} executions`)],
             };
-        } else if (!rootCause && q && incidents.some(cpuOrConnections)) causeOfSome.push("QS-TOP-CPU");
+        } else if (!rootCause && q && !regression && incidents.some(cpuOrConnections)) {
+            // For a CPU or connections incident alone, a regression is the cause whichever query it's of (causedBy), so the top
+            // query found the cause of one only without a regression (the review of f1b76895).
+            causeOfSome.push("QS-TOP-CPU");
+        } else if (!rootCause && !q && mostUsed && incidents.some(cpuOrConnections)) {
+            // The query asked about didn't use the most, so its answer names no cause from the top queries: whose it was, and
+            // how to read all of the minutes' queries (the review of f1b76895).
+            nextSteps.push(
+                `Query ${input.queryId} didn't use the most ${measure === "cpu" ? "CPU" : "time"} of the captured top queries in ${granularity}, so this answer names no cause from them: ${queryName(mostUsed)} did${mostUsed.share ? `, ${percentWords(mostUsed.share.percent)} of ${mostUsed.share.of}` : ""}. explain_queries without queryId reads all of these minutes' queries.`,
+            );
+        }
         if (!regression) recommendations.push(...recommend(...(kind === "postgresql" ? ["PG-CPU"] : ["CPU-SARGABLE", "CPU-MISSING-INDEX"])));
     }
 

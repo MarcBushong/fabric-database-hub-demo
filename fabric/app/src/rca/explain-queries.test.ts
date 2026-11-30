@@ -3,7 +3,7 @@ import { EXPLAIN_QUERIES, EXPLAIN_QUERIES_PROPS, explainQueries, incidentsIn, qu
 import { INVESTIGATION_PLAYBOOK } from "./playbook";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import { fixtureSidecar, namesAScenario } from "./testdata/contract";
-import { SHOWCASE, showcaseCycle3, showcaseLogWriter, showcaseWait } from "./testdata/showcase-t3";
+import { SHOWCASE, showcaseCycle2, showcaseCycle3, showcaseLogWriter, showcaseWait } from "./testdata/showcase-t3";
 import type { Episode, InvestigationResult, RcaTarget } from "./types";
 
 const at = (text: string) => new Date(`2026-11-${text}Z`);
@@ -178,9 +178,9 @@ describe("explain_queries' answer", () => {
             expect(regressionOf(chain)?.severity).toBe("warning");
             expect(recommended(chain)).not.toContain("CPU-FORCE-PLAN");
             expect(chain.details).toMatchObject({ incident: { family: "cpu" }, otherIncidents: [{ key: blocking.key, family: "blocking" }] });
-            // Its lock waits are the chain's own report's: the first next step names both, each with its episodeKey, and the causes
-            // found of the CPU incident alone.
-            expect(chain.nextSteps[0]).toMatch(/^These minutes hold 2 incidents on T3, .* This answer names no root cause: QS-PLAN-REGRESSION and QS-TOP-CPU each found the cause of one or more of them, not of each\. To see each one's own cause and evidence, call explain_incident with its episodeKey\.$/);
+            // Its lock waits are the chain's own report's: the first next step names both, each with its episodeKey, and the cause
+            // found of the CPU incident alone: the regression's, never the top query's beside it (the review of f1b76895).
+            expect(chain.nextSteps[0]).toMatch(/^These minutes hold 2 incidents on T3, .* This answer names no root cause: QS-PLAN-REGRESSION found the cause of one or more of them, not of each\. To see each one's own cause and evidence, call explain_incident with its episodeKey\.$/);
             for (const e of [cpu, blocking]) expect(chain.nextSteps[0]).toContain(`(episodeKey ${e.key})`);
         });
 
@@ -193,7 +193,7 @@ describe("explain_queries' answer", () => {
             expect(regressionOf(span)?.severity).toBe("warning");
             expect(recommended(span)).not.toContain("CPU-FORCE-PLAN");
             expect(span.nextSteps[0]).toBe(
-                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}). This answer names no root cause: QS-PLAN-REGRESSION and QS-TOP-CPU each found the cause of one or more of them, not of each. To see each one's own cause and evidence, call explain_incident with its episodeKey.`,
+                `These minutes hold 2 incidents on T3, and this answer ran the rules for the first one's signal: cpu from 15:19:00 to 15:24:00 UTC (episodeKey ${cpu.key}); and log_rate from 15:25:00 to 15:29:00 UTC (episodeKey ${logRate.key}). This answer names no root cause: QS-PLAN-REGRESSION found the cause of one or more of them, not of each. To see each one's own cause and evidence, call explain_incident with its episodeKey.`,
             );
             // The chat says no single cause was found, with the step's reason, and never picks one (the review of 4b35ee1c).
             expect(INVESTIGATION_PLAYBOOK).toContain("When explain_queries gives no rootCause and its first next step names several incidents, say that no single cause was found, with the reason that step gives, never pick one");
@@ -234,6 +234,39 @@ describe("explain_queries' answer", () => {
             // Nothing in them that the rules it ran found: the log rate's first, with no writer, and a blocking chain.
             const quiet = await minutes("24T15:25:00", "24T15:30:00", [logRate, ended("T3", "blocking", "24T15:27:00", "24T15:28:00", "24T15:29:00")]);
             expect(step(quiet)).toBe(`This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.${tail}`);
+        });
+
+        // The review of f1b76895: the queryId's reason came with any queryId, though QS-WAITS and QS-LOCK-WAITS read every query
+        // and QS-TOP-CPU runs only for a first incident of CPU or connections; the top query read as a cause of the CPU incident
+        // beside a regression; and one CPU incident asked about another query had no root cause and no reason.
+        it("gives the queryId's reason only when it hid a cause, the top query's cause of some only without a regression, and whose the most CPU was", async () => {
+            const step = (r: InvestigationResult) => r.nextSteps[0].replace(/^These minutes hold \d incidents on T\d, and this answer ran the rules for the first one's signal: .*?\. (?=This answer)/, "");
+            const tail = " To see each one's own cause and evidence, call explain_incident with its episodeKey.";
+            // Cycle 2 with plan B at about plan A's cost: no regression, and the lookup used the most CPU.
+            const steady = () => {
+                const s = showcaseCycle2();
+                s.stats = s.stats.map((r) => (r.planId === SHOWCASE.b ? { ...r, cpuMs: r.executions * 2.5, durationMs: r.executions * 3.1 } : r));
+                return s;
+            };
+            const io = ended("T3", "io", "24T14:34:00", "24T14:54:00", "24T14:55:00");
+            const busy = ended("T3", "cpu", "24T14:40:00", "24T14:45:00", "24T14:46:00");
+            const blocked = ended("T3", "blocking", "24T14:41:00", "24T14:43:00", "24T14:44:00");
+            const ask = async (episodes: Episode[], queryId?: string) => (await explain({ target: "T3", rankBy: "cpu", ...(queryId ? { queryId } : {}) }, steady(), at("24T14:33:30"), at("24T14:56:00"), episodes)).result;
+            // Buffer IO's minutes first, with no Buffer IO waiter: the same answer with query 377 or without it.
+            const found = `This answer names no root cause: the rules it ran found no cause of any of them in Query Store's evidence of these minutes.${tail}`;
+            expect(step(await ask([io, busy], "377"))).toBe(found);
+            expect(step(await ask([io, busy]))).toBe(found);
+            // The CPU incident first, with a blocking chain: the top query found the cause of the CPU incident alone, with no
+            // regression; asked about query 377, that's what the queryId hid, and a next step says whose the most CPU was.
+            expect(step(await ask([busy, blocked]))).toBe(`This answer names no root cause: QS-TOP-CPU found the cause of one or more of them, not of each.${tail}`);
+            const hid = await ask([busy, blocked], "377");
+            expect(step(hid)).toBe(`This answer names no root cause: with queryId 377, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries.${tail}`);
+            expect(hid.nextSteps[1]).toMatch(/^Query 377 didn't use the most CPU of the captured top queries in .*, so this answer names no cause from them: query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) did, \d+ % of the captured top queries' CPU\. explain_queries without queryId reads all of these minutes' queries\.$/);
+            // The CPU incident alone, asked about query 377: no root cause, and that next step first.
+            const alone = await ask([busy], "377");
+            expect(alone.rootCause).toBeNull();
+            expect(alone.nextSteps[0]).toMatch(/^Query 377 didn't use the most CPU of the captured top queries in .*: query 412 \(\[frontdesk\]\.\[usp_visit_summary\]\) did, /);
+            expect((await ask([busy], "412")).rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
         });
 
         it("keeps the return the cause of the CPU incident's minutes alone, and of minutes with no incident on the target; a blocking chain's alone, a warning", async () => {

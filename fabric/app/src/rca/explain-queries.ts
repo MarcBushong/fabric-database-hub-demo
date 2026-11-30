@@ -80,10 +80,10 @@ const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.
  * incident with its episodeKey, for explain_incident's own cause and evidence of it: a blocking chain's statements, a wait
  * class's queries.
  */
-function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined): string {
+function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined, withoutQueryId: QueryStoreAnalysis | null): string {
     const each = inMinutes.map((e) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key})`);
     const list = `${each.slice(0, -1).join("; ")}; and ${each[each.length - 1]}`;
-    const cause = a.rootCause ? "This answer's root cause is the cause of each of them" : `This answer names no root cause: ${noCauseWords(inMinutes, a, queryId)}`;
+    const cause = a.rootCause ? "This answer's root cause is the cause of each of them" : `This answer names no root cause: ${noCauseWords(inMinutes, a, queryId, withoutQueryId)}`;
     return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}. To see each one's own cause and evidence, call explain_incident with its episodeKey.`;
 }
 
@@ -99,14 +99,16 @@ const NOT_RECORDED: Record<Exclude<QueryStoreRecorded, "yes">, string> = {
 /**
  * Why several incidents' minutes have no root cause, as the analysis found it (the review of 4b35ee1c): a cause that a rule
  * found of one or more of them but not of each; Query Store's evidence not in this history; incidents no rule here names a
- * cause of; a queryId that narrowed the rules to one query; or nothing the rules it ran found. Only the first says that a
- * cause doesn't cover them.
+ * cause of; a queryId that hid a cause the rules find without it; or nothing the rules it ran found. Only the first says
+ * that a cause doesn't cover them.
  */
-function noCauseWords(inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined): string {
+function noCauseWords(inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined, withoutQueryId: QueryStoreAnalysis | null): string {
     if (a.causeOfSome.length) return `${a.causeOfSome.join(" and ")}${a.causeOfSome.length > 1 ? " each" : ""} found the cause of one or more of them, not of each`;
     if (a.details.recorded !== "yes") return NOT_RECORDED[a.details.recorded];
     if (!inMinutes.some((e) => namesCausesOf(e.family))) return `explain_queries' rules name no cause of ${[...new Set(inMinutes.map((e) => e.signal))].join(" or ")}`;
-    if (queryId) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries`;
+    // Only when the queryId hid what the rules find without it (the review of f1b76895): QS-WAITS and QS-LOCK-WAITS read every
+    // query, and QS-TOP-CPU runs only for a first incident of CPU or connections.
+    if (queryId && withoutQueryId && (withoutQueryId.rootCause || withoutQueryId.causeOfSome.length)) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries`;
     return "the rules it ran found no cause of any of them in Query Store's evidence of these minutes";
 }
 
@@ -181,7 +183,10 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
     const sidecar = await input.sidecar(read.from, read.to, [args.target], QUERY_STORE_TABLES);
     const inMinutes = incidentsIn(input.episodes, args.target, from, to);
     const incidents = inMinutes.map(asIncident);
-    const a = analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: incidents[0], incidents, rankBy: args.rankBy, queryId: args.queryId, now: input.now });
+    const analyze = (queryId: string | undefined) => analyzeQueries({ target: args.target, from, to, sidecar, resource: input.resource, incident: incidents[0], incidents, rankBy: args.rankBy, queryId, now: input.now });
+    const a = analyze(args.queryId);
+    // The same minutes without the queryId, for the several incidents' step: whether the queryId hid a cause (the review of f1b76895).
+    const withoutQueryId = args.queryId && inMinutes.length > 1 && !a.rootCause ? analyze(undefined) : null;
     // A read at its limit holds only up to there, as the RCA tables' (tools.ts's envelope). The plans, read newest first in
     // reads of PLAN_QUERY_IDS queries, back to there: one line for them, from the latest such read's stop.
     const plansCut = (sidecar.cut ?? []).filter((c) => c.newestFirst);
@@ -198,7 +203,7 @@ export async function explainQueries(input: ExplainQueriesInput): Promise<Invest
         findings: a.findings,
         rootCause: a.rootCause,
         recommendations: a.recommendations,
-        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a, args.queryId)] : []), ...a.nextSteps],
+        nextSteps: [...(inMinutes.length > 1 ? [incidentsStep(args.target, inMinutes, a, args.queryId, withoutQueryId)] : []), ...a.nextSteps],
         notCaptured: [...new Set([...base.notCaptured, ...a.notCaptured, ...missingQuery, ...cut])],
         // A literal's type has the index signature the envelope's details take, which an interface's doesn't. It names the
         // incident it answered to, and the others in its minutes, whose causes a root cause has to be too.
