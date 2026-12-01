@@ -2,11 +2,11 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
-## [Unreleased]
+## [2026-11-30] - The what-if on a stopped demo
 
 **`deploy.ps1 -WhatIf` on a stopped demo** (live, 2026-11-30): the preview ended with 3 **Fails** on the owner's stopped environment, whose plain `deploy.ps1` was **DONE**. It now ends without one, and stays read-only.
 
-**How to update:** nothing to run for the fix itself; the next `./scripts/deploy.ps1 -WhatIf` has it.
+**How to update:** run `./scripts/deploy.ps1`, as for any update: nothing to set, and no new permission, resource, or meter. `deploy.ps1 -WhatIf` doesn't update a checkout, so until then it runs the code it has, and `DEPLOY.SELFUPDATE` says so (`git pull --ff-only` is the other way).
 
 ### Fixed
 

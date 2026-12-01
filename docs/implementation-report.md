@@ -10273,3 +10273,7 @@ The coordinator approved 6b486a1d after reviewing its code diff, and named the r
 
 - The Warning reads the Azure CLI's error codes as 2.92.0 writes them ("Code - message"), and as "(Code) message" or "Code: Code"; a wording with no code it reads stays a **Fail**, as before.
 - Under `-WhatIf`, the guard's context lets the run take tokens and run the what-ifs, which are its point; everything after the guard still runs under the run's `-WhatIf`, and the live runs' "What if:" lines show what it skips.
+
+### The release: The what-if on a stopped demo (2026-11-30)
+
+The coordinator approved eb2aa89d after reviewing its code diff, and named the release: the CHANGELOG's `[Unreleased]` section is dated by its merge to main and named, `## [2026-11-30] - The what-if on a stopped demo`. No test or document pins the heading. The entry's **How to update** is corrected with it: it said the next `deploy.ps1 -WhatIf` has the fix, but `-WhatIf` changes nothing, its checkout included (`DEPLOY.SELFUPDATE`'s Warning: "./scripts/deploy.ps1 without -WhatIf updates it first; or git pull --ff-only"), so it now says to run `./scripts/deploy.ps1`, as for any update. Only `CHANGELOG.md` and this report change. markdownlint found nothing.
