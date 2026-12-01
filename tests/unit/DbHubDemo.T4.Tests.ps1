@@ -776,6 +776,45 @@ Describe 'Get-DemoT4StoppedUtc' {
     }
 }
 
+Describe 'Get-DemoT4StoppedWhatIfResult: a what-if on a stopped demo (deploy.ps1 -WhatIf, 2026-11-30)' {
+    BeforeAll {
+        # What the Azure CLI 2.92.0 wrote live for each of T4's child resources the what-if reads (2 of its 10 here).
+        $scope = '/subscriptions/11111111-2222-3333-4444-555555555555'
+        $pair = "DeploymentWhatIfResourceError - The request to predict template deployment changes to scope '$scope' has failed due to a resource error. See details for more information.`nServerStoppedError - Server 'pgflex01-abc123' is in 'Stopped' state. Start the server and try the operation again."
+        $script:stoppedWhatIf = "ERROR: MultipleErrorsOccurred - Multiple error occurred: DeploymentWhatIfResourceError,DeploymentWhatIfResourceError. Please see details.`n$pair`n$pair"
+    }
+
+    BeforeEach {
+        $script:t4ReadState = 'Stopped'
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoT4State -MockWith { [pscustomobject]@{ Exists = $true; State = $script:t4ReadState; Names = [pscustomobject]@{ ServerName = 'pgflex01-abc123' } } }
+    }
+
+    It 'is a Warning that names T4 and says a real run starts it, when every error is ServerStoppedError and T4 reads Stopped' {
+        $result = InModuleScope DbHubDemo -Parameters @{ Config = (New-TestConfig); Text = $script:stoppedWhatIf } { Get-DemoT4StoppedWhatIfResult -Config $Config -CheckId 'PREFLIGHT.POLICY.WHATIF' -ErrorText $Text }
+        $result.status | Should -Be 'Warning'
+        $result.checkId | Should -Be 'PREFLIGHT.POLICY.WHATIF'
+        $result.message | Should -Match 'while T4 \(pgflex01-abc123\) is stopped'
+        $result.message | Should -Match 'starts T4 before its template'
+        $result.evidence.serverStoppedErrors | Should -Be 2
+    }
+
+    It 'returns nothing, so the caller''s Fail stands, for <Case>' -ForEach @(
+        @{ Case = 'T4 that a real run asked to start (Starting)'; State = 'Starting'; Extra = ''; Server = 'pgflex01-abc123' }
+        @{ Case = 'another error beside it'; State = 'Stopped'; Extra = "`nRequestDisallowedByPolicy - Resource 'kv-dbhub' was disallowed by policy."; Server = 'pgflex01-abc123' }
+        @{ Case = 'another server''s ServerStoppedError'; State = 'Stopped'; Extra = ''; Server = 'pgflex01-zzz999' }
+    ) {
+        $script:t4ReadState = $State
+        $text = ($script:stoppedWhatIf -replace 'pgflex01-abc123', $Server) + $Extra
+        InModuleScope DbHubDemo -Parameters @{ Config = (New-TestConfig); Text = $text } { Get-DemoT4StoppedWhatIfResult -Config $Config -CheckId 'DEPLOY.TEMPLATE.WHATIF' -ErrorText $Text } | Should -BeNullOrEmpty
+    }
+
+    It 'reads T4 only for an error that names ServerStoppedError alone' {
+        InModuleScope DbHubDemo -Parameters @{ Config = (New-TestConfig) } { Get-DemoT4StoppedWhatIfResult -Config $Config -CheckId 'PREFLIGHT.POLICY.WHATIF' -ErrorText 'ERROR: InvalidTemplate - Deployment template validation failed.' } | Should -BeNullOrEmpty
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoT4State -Times 0 -Exactly
+    }
+}
+
 Describe 'Get-DemoT4RestartCoverage (2026-11-04; the nightly safety stop since 2026-11-05)' {
     BeforeEach {
         Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }

@@ -346,6 +346,38 @@ Describe 'Invoke-DemoTemplateDeployment' {
         $result.message | Should -Match '2 Modify, 1 NoChange'
     }
 
+    It 'deletes the what-if''s private parameters under an inherited -WhatIf too, as deploy.ps1 -WhatIf runs it (2026-11-30)' {
+        # Live: the deletion honored deploy.ps1's -WhatIf, so the file stayed in the user's temporary folder; for a VM that
+        # doesn't exist yet, it holds the generated administrator password.
+        $script:existing = @()
+        $deployment = InModuleScope DbHubDemo -Parameters @{ Config = $config } { $WhatIfPreference = $true; Invoke-DemoTemplateDeployment -Config $Config -Action WhatIf -NetworkMode private -T3UseFreeLimit $false }
+        ($deployment.Results | Where-Object { $_.checkId -eq 'DEPLOY.TEMPLATE.WHATIF' }).status | Should -Be 'Pass'
+        $script:deployCalls[0].Parameters.parameters.adminPassword.value | Should -Not -BeNullOrEmpty
+        $file = [string]$script:deployCalls[0].Arguments[[array]::IndexOf([string[]]$script:deployCalls[0].Arguments, '--parameters') + 1]
+        [System.IO.Directory]::Exists((Split-Path -Path $file.Substring(1) -Parent)) | Should -BeFalse
+    }
+
+    It 'reports a what-if that failed only because T4 is stopped as DEPLOY.TEMPLATE.WHATIF''s Warning, and a deployment that fails so as DEPLOY.TEMPLATE''s Fail (deploy.ps1 -WhatIf on a stopped demo, 2026-11-30)' {
+        $t4Config = New-TestConfig -WithT4
+        $script:t4State = 'Stopped'
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoT4State -MockWith { [pscustomobject]@{ Exists = $true; Present = $true; Removing = $false; State = $script:t4State; Server = $null; Error = ''; Names = [pscustomobject]@{ ServerName = 'pgflex01-abc123' } } }
+        # What the Azure CLI 2.92.0 wrote live, once per T4 child resource the what-if reads (one here).
+        $script:stoppedText = "ERROR: MultipleErrorsOccurred - Multiple error occurred: DeploymentWhatIfResourceError. Please see details.`nDeploymentWhatIfResourceError - The request to predict template deployment changes to scope '/subscriptions/11111111-2222-3333-4444-555555555555' has failed due to a resource error. See details for more information.`nServerStoppedError - Server 'pgflex01-abc123' is in 'Stopped' state. Start the server and try the operation again."
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAzCli -ParameterFilter { $ArgumentList[0] -eq 'deployment' -and $ArgumentList[1] -eq 'sub' } -MockWith {
+            $script:deployCalls.Add([pscustomobject]@{ Arguments = @($ArgumentList) })
+            New-AzResult -ExitCode 1 -StdErr $script:stoppedText
+        }
+        $whatIf = Invoke-DemoTemplateDeployment -Config $t4Config -Action WhatIf -NetworkMode private -T3UseFreeLimit $false
+        $warning = $whatIf.Results | Where-Object { $_.checkId -eq 'DEPLOY.TEMPLATE.WHATIF' }
+        $warning.status | Should -Be 'Warning'
+        $warning.message | Should -Match 'starts T4 before its template'
+        @($whatIf.Results | Where-Object { $_.status -eq 'Fail' }) | Should -BeNullOrEmpty
+        # The real path keeps its Fail: a deployment starts T4 first, so one that still fails so has a real problem.
+        $create = Invoke-DemoTemplateDeployment -Config $t4Config -NetworkMode private -T3UseFreeLimit $false
+        ($create.Results | Where-Object { $_.checkId -eq 'DEPLOY.TEMPLATE' }).status | Should -Be 'Fail'
+        @($create.Results | Where-Object { $_.checkId -eq 'DEPLOY.TEMPLATE.WHATIF' }) | Should -BeNullOrEmpty
+    }
+
     It 'attaches the existing OS disk of a host restored from a golden snapshot, which has no osProfile' {
         $script:hostComputerName = ''
         Invoke-DemoTemplateDeployment -Config $config -NetworkMode private -T3UseFreeLimit $false -T2OsDiskSourceId '/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-golden/providers/Microsoft.Compute/snapshots/snap-dbhub-t2golden-202610221306' | Out-Null

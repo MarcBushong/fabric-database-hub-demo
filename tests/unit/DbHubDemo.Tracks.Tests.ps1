@@ -3557,6 +3557,69 @@ Describe 'Invoke-DemoParallelDeployment' {
     }
 }
 
+Describe 'deploy.ps1 -WhatIf: the subscription guard keeps its context for preflight (2026-11-30)' {
+    # Live, on a stopped demo: under deploy.ps1 -WhatIf, the guard's Set-DemoValidatedAzContext honored the run's inherited
+    # -WhatIf and kept no context, so P6's Microsoft Graph read got no token and preflight's what-if, which is no read, was
+    # refused. The real guard runs here, as a service principal (no Graph read), with the Azure CLI's answers mocked.
+    BeforeEach {
+        $config = New-TestConfig
+        $script:guardAppId = 'cccccccc-1111-2222-3333-444444444444'
+        $config['azureAccount'] = $script:guardAppId
+        $script:contextAtPreflight = [System.Collections.Generic.List[bool]]::new()
+        $script:recordedState = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAzCli -MockWith {
+            $joined = $ArgumentList -join ' '
+            $answer = { param([string] $Text) [pscustomobject]@{ ExitCode = 0; StdOut = $Text; StdErr = '' } }
+            if ($joined -like 'account show*') {
+                return (& $answer (@{ id = '11111111-2222-3333-4444-555555555555'; tenantId = '66666666-7777-8888-9999-000000000000'; user = @{ name = $script:guardAppId; type = 'servicePrincipal' } } | ConvertTo-Json))
+            }
+            if ($joined -like 'group list*') {
+                return (& $answer '[]')
+            }
+            if ($joined -like 'rest --method get --url https://management.azure.com/subscriptions/*') {
+                return (& $answer (@{ subscriptionId = '11111111-2222-3333-4444-555555555555'; tenantId = '66666666-7777-8888-9999-000000000000' } | ConvertTo-Json))
+            }
+            if ($joined -like 'account get-access-token*') {
+                $claims = [ordered]@{ tid = '66666666-7777-8888-9999-000000000000'; oid = '88888888-8888-8888-8888-888888888888'; appid = $script:guardAppId; idtyp = 'app'; exp = 4102444800 }
+                return (ConvertTo-GuardTestTokenResult -Token ('tok{0}.{1}.sig' -f [guid]::NewGuid().ToString('N'), (ConvertTo-GuardTestBase64Url ($claims | ConvertTo-Json -Compress))))
+            }
+            throw "Unexpected az call: $joined"
+        }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoDeploymentState -MockWith { New-TestState }
+        Mock -ModuleName DbHubDemo -CommandName Set-DemoDeploymentState -MockWith { $script:recordedState.Add((@($Value.Keys) -join ',')) }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoPreflight -MockWith {
+            $script:contextAtPreflight.Add($null -ne (& (Get-Module -Name DbHubDemo) { Get-DemoValidatedAzContext -SubscriptionId '11111111-2222-3333-4444-555555555555' }))
+            New-TestResult 'PREFLIGHT.P1.SUBSCRIPTION'
+        }
+        Mock -ModuleName DbHubDemo -CommandName Resolve-DemoT2Source -MockWith { [pscustomobject]@{ Source = 'image'; SnapshotId = ''; SnapshotName = ''; AttachExisting = $false; Result = (New-TestResult 'PREFLIGHT.T2.SOURCE') } }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoTemplateDeployment -MockWith { [pscustomobject]@{ Succeeded = $true; Results = @(New-TestResult 'DEPLOY.TEMPLATE.WHATIF'); Outputs = @{}; Changes = @(); T3UseFreeLimit = $true } }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoHistorySnapshotStep -MockWith { New-TestResult 'DEPLOY.FABRIC.HISTORY' 'Not selected' }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoKeptValueEndStep -MockWith { New-TestResult 'DEPLOY.FABRIC.KEPTVALUE.END' 'Not selected' }
+        # From a clean slate: a context kept before would hide a guard that keeps none (under -WhatIf, its own clearing
+        # is skipped too).
+        InModuleScope DbHubDemo { Clear-DemoValidatedAzContext }
+    }
+
+    AfterEach {
+        # The file's own context again, for the tests after these.
+        Initialize-GuardTestContext
+    }
+
+    It 'gives preflight the context, and records nothing, in the <Path> path' -ForEach @(@{ Path = 'parallel' }, @{ Path = 'sequential' }) {
+        $results = if ($Path -eq 'parallel') {
+            @(InModuleScope DbHubDemo -Parameters @{ Config = $config } { Invoke-DemoParallelDeployment -Config $Config -InProcess -WhatIf })
+        }
+        else {
+            @(Invoke-DemoDeployment -Config $config -WhatIf)
+        }
+        ($results | Where-Object { $_.checkId -eq 'PREFLIGHT.GUARD.CONTEXT' }).status | Should -Be 'Pass'
+        @($script:contextAtPreflight) | Should -Be @($true) -Because 'P6 reads Microsoft Graph with a token, and the what-if is no read, so both need the context'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoTemplateDeployment -Times 1 -Exactly -ParameterFilter { $Action -eq 'WhatIf' }
+        $script:recordedState | Should -BeNullOrEmpty -Because 'a what-if records nothing'
+    }
+}
+
 Describe 'Track handoff helpers' {
     BeforeEach {
         $config = New-TestConfig

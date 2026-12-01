@@ -15,7 +15,9 @@ function Invoke-DemoTemplateDeployment {
        deleted afterward. When a VM doesn't exist yet, a generated administrator password goes into that file,
        never onto a command line; it's registered for redaction and not stored (ADR 0009).
     3. Runs 'az deployment sub create' (or 'what-if --no-pretty-print') through Invoke-DemoAz, deployment name
-       <prefix>-<environment>-main (dbhub-demo-main with the defaults).
+       <prefix>-<environment>-main (dbhub-demo-main with the defaults). A what-if that failed only because T4 is stopped
+       is DEPLOY.TEMPLATE.WHATIF's Warning, not DEPLOY.TEMPLATE's Fail: a real run starts T4 first
+       (Get-DemoT4StoppedWhatIfResult; 2026-11-30).
     4. If the deployment fails because Azure rejected the free offer (Resolve-DemoT3FreeOfferError), it
        deploys again with t3UseFreeLimit false and returns the T3.FREEOFFER Warning (ADR 0016, C7). T5's free tier
        (2026-11-18, ADR 0027) is decided first (Resolve-DemoT5FreeTier, DEPLOY.T5.FREETIER: an existing account keeps what
@@ -853,7 +855,8 @@ function Invoke-DemoTemplateDeployment {
             $started.Stop()
         }
         finally {
-            Remove-DemoPrivateDirectory -Path $directory -Confirm:$false | Out-Null
+            # Deleted under deploy.ps1 -WhatIf too (2026-11-30): its inherited -WhatIf kept the file, with a new VM's password.
+            Remove-DemoPrivateDirectory -Path $directory -Confirm:$false -WhatIf:$false | Out-Null
         }
 
         if ($run.ExitCode -eq 0) {
@@ -1194,6 +1197,15 @@ function Invoke-DemoTemplateDeployment {
                 & $recordT5 ([DateTime]::UtcNow.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture))
                 Write-DemoLog -Level Warning -Message ('{0} Deploying the rest again without T5.' -f $t5Off.message)
                 continue
+            }
+        }
+        # A what-if that failed only because T4 is stopped (2026-11-30, deploy.ps1 -WhatIf on a stopped demo) is a Warning: a
+        # real run starts T4 before its template (Get-DemoT4StoppedWhatIfResult). Anything else stays DEPLOY.TEMPLATE's Fail.
+        if ($Action -eq 'WhatIf') {
+            $t4Stopped = Get-DemoT4StoppedWhatIfResult -Config $effective -CheckId 'DEPLOY.TEMPLATE.WHATIF' -Area 'infra' -ErrorText ([string]$run.StdErr) -DeploymentId $(if ([string]$tags['deploymentId'] -match '^[a-z0-9]{6}$') { [string]$tags['deploymentId'] } else { '' })
+            if ($null -ne $t4Stopped) {
+                $results.Add($t4Stopped)
+                return [pscustomobject]@{ Succeeded = $false; Results = $results.ToArray(); Outputs = @{}; Changes = @(); T3UseFreeLimit = $useFreeLimit }
             }
         }
         $failure = New-DemoTemplateFailureResult -Config $Config -Verb $verb -DeploymentName $deploymentName -ErrorText ([string]$run.StdErr) -Cause $cause -DocUrl $docUrl

@@ -466,7 +466,13 @@ function Invoke-DemoParallelDeployment {
     }
 
     try {
-        $results.Add((Assert-DemoAzContext -SubscriptionId ([string]$Config['subscriptionId']) -TenantId ([string]$Config['tenantId']) -Account ([string]$Config['azureAccount'])))
+        # The guard keeps its validated context in memory under -WhatIf too (2026-11-30, as Initialize-DemoConfig does since
+        # 2026-10-27): preflight's P6 read and the what-ifs need it, and keeping it changes nothing. Under the inherited
+        # -WhatIf it wasn't kept, so deploy.ps1 -WhatIf failed P6 and preflight's what-if.
+        $results.Add((& {
+                    $WhatIfPreference = $false
+                    Assert-DemoAzContext -SubscriptionId ([string]$Config['subscriptionId']) -TenantId ([string]$Config['tenantId']) -Account ([string]$Config['azureAccount'])
+                }))
     }
     catch {
         Stop-DemoRayfinSignInStatus -Status $signInCheck

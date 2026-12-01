@@ -1100,6 +1100,31 @@ Describe 'Invoke-DemoPreflight' {
         ($results | Where-Object checkId -eq 'PREFLIGHT.POLICY.WHATIF').status | Should -Be 'Fail'
     }
 
+    It 'gives the what-if its parameters under an inherited -WhatIf too, as deploy.ps1 -WhatIf runs preflight (2026-11-30)' {
+        # Live: Set-Content honored deploy.ps1's -WhatIf, so the what-if had no parameters file and failed.
+        Set-HappyAzMock
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config } { $WhatIfPreference = $true; Invoke-DemoPreflight -Config $Config -SkipProviderRegistration -SkipPolicyInventory })
+        ($results | Where-Object checkId -eq 'PREFLIGHT.POLICY.WHATIF').status | Should -Be 'Pass'
+        $script:whatIfParameters | Should -Not -BeNullOrEmpty -Because 'the what-if read its parameters file'
+    }
+
+    It 'reports a what-if that failed only because T4 is stopped as a Warning, and as a Fail once something started T4 (deploy.ps1 -WhatIf on a stopped demo, 2026-11-30)' {
+        Set-HappyAzMock
+        # What the Azure CLI 2.92.0 wrote live, once per T4 child resource the what-if reads (one here).
+        $script:stoppedWhatIfText = "ERROR: MultipleErrorsOccurred - Multiple error occurred: DeploymentWhatIfResourceError. Please see details.`nDeploymentWhatIfResourceError - The request to predict template deployment changes to scope '/subscriptions/11111111-2222-3333-4444-555555555555' has failed due to a resource error. See details for more information.`nServerStoppedError - Server 'pgflex01-abc123' is in 'Stopped' state. Start the server and try the operation again."
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAzCli -ParameterFilter { $ArgumentList[0] -eq 'deployment' -and $ArgumentList[1] -eq 'sub' } -MockWith {
+            [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = $script:stoppedWhatIfText }
+        }
+        $script:t4ReadState = 'Stopped'
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoT4State -MockWith { [pscustomobject]@{ Exists = $true; Present = $true; Removing = $false; State = $script:t4ReadState; Server = $null; Error = ''; Names = [pscustomobject]@{ ServerName = 'pgflex01-abc123' } } }
+        $stopped = (Invoke-DemoPreflight -Config $config -SkipPolicyInventory) | Where-Object checkId -eq 'PREFLIGHT.POLICY.WHATIF'
+        $stopped.status | Should -Be 'Warning'
+        $stopped.message | Should -Match 'pgflex01-abc123'
+        # deploy.ps1 asks a stopped T4 to start before preflight, so in a real run it reads Starting, and the Fail stands.
+        $script:t4ReadState = 'Starting'
+        ((Invoke-DemoPreflight -Config $config -SkipPolicyInventory) | Where-Object checkId -eq 'PREFLIGHT.POLICY.WHATIF').status | Should -Be 'Fail'
+    }
+
     It 'skips what-if with -SkipWhatIf' {
         Set-HappyAzMock
         $results = Invoke-DemoPreflight -Config $config -SkipWhatIf
