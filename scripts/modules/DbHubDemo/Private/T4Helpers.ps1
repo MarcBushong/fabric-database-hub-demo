@@ -2696,6 +2696,78 @@ function Get-DemoT4State {
     return [pscustomobject]@{ Names = $names; Exists = $false; Present = $false; Removing = $false; State = $(if ($read.NotFound) { 'NotFound' } else { 'Unknown' }); Server = $null; Error = $read.Error }
 }
 
+function Get-DemoT4StoppedWhatIfResult {
+    <#
+    .SYNOPSIS
+    A template what-if that failed only because T4 is stopped (2026-11-30, deploy.ps1 -WhatIf on a stopped demo): its
+    Warning, or $null when it failed otherwise. Never throws. Internal.
+
+    .DESCRIPTION
+    A stopped flexible server answers ServerStoppedError for its child resources ("Server '<name>' is in 'Stopped' state.
+    Start the server and try the operation again.", live 2026-11-18), and the what-if reads each one T4's module declares
+    (its administrator, its database, and its parameters), so it fails as a whole on a stopped demo: MultipleErrorsOccurred,
+    with a DeploymentWhatIfResourceError and a ServerStoppedError for each (live 2026-11-30, Azure CLI 2.92.0). A real run
+    gets past it, because deploy.ps1 starts T4 before its template; a what-if starts nothing (deploy.ps1 -WhatIf,
+    preflight.ps1). So when every error code the Azure CLI names, but those two wrappers, is ServerStoppedError, the text
+    names T4's server, and T4 reads Stopped now (Servers - Get answers while it's stopped), the check is a Warning that says
+    what the what-if couldn't check, and why. Any other error, or any other state (T4 that a real run asked to start reads
+    Starting), returns $null, so the caller's Fail stands.
+    Sources: https://learn.microsoft.com/azure/postgresql/configure-maintain/how-to-stop-server,
+    https://learn.microsoft.com/azure/azure-resource-manager/templates/deploy-what-if
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [System.Collections.IDictionary] $Config,
+
+        [Parameter(Mandatory)]
+        [string] $CheckId,
+
+        [AllowEmptyString()]
+        [AllowNull()]
+        [string] $ErrorText,
+
+        [ValidatePattern('^$|^[a-z0-9]{6}$')]
+        [string] $DeploymentId = '',
+
+        [string] $Area = 'preflight'
+    )
+
+    try {
+        if ([string]::IsNullOrWhiteSpace($ErrorText) -or -not (Test-DemoT4Enabled -Config $Config)) {
+            return $null
+        }
+        # Each error's code, as the Azure CLI writes it: "Code - message" (az deployment), "(Code) message", or "Code: Code".
+        $codes = @(foreach ($line in ($ErrorText -split '\r?\n')) {
+                if ($line -match '^\s*(?:ERROR:\s*)?(?:\((?<code>[A-Za-z][A-Za-z0-9]*)\)|(?<code>[A-Za-z][A-Za-z0-9]*) - |Code:\s*(?<code>[A-Za-z][A-Za-z0-9]*)\s*$)') {
+                    $Matches['code']
+                }
+            })
+        $leaf = @($codes | Where-Object { $_ -notin 'MultipleErrorsOccurred', 'DeploymentWhatIfResourceError' })
+        if ($leaf.Count -eq 0 -or @($leaf | Where-Object { $_ -cne 'ServerStoppedError' }).Count -gt 0) {
+            return $null
+        }
+        $current = Get-DemoT4State -Config $Config -DeploymentId $DeploymentId
+        $server = [string](Get-DemoMemberValue -InputObject (Get-DemoMemberValue -InputObject $current -Name 'Names') -Name 'ServerName')
+        if ([string](Get-DemoMemberValue -InputObject $current -Name 'State') -cne 'Stopped' -or -not $server -or $ErrorText -notmatch ("'{0}'" -f [regex]::Escape($server))) {
+            return $null
+        }
+        $shown = (Protect-DemoText -Text $ErrorText).Trim()
+        if ($shown.Length -gt 600) {
+            $shown = $shown.Substring(0, 600) + '...'
+        }
+        $evidence = [ordered]@{ server = $server; state = 'Stopped'; serverStoppedErrors = $leaf.Count; error = $shown }
+        $message = 'The what-if couldn''t check the template while T4 ({0}) is stopped: a stopped server answers ServerStoppedError for its administrator, database, and parameters, which the what-if reads ({1} of them), so it found neither the changes nor any Azure Policy denial. A real ./scripts/deploy.ps1 starts T4 before its template, so this doesn''t stop it.' -f $server, $leaf.Count
+        $remediation = 'Nothing to do: ./scripts/deploy.ps1 starts T4 first. To see the what-if, start the demo first (./scripts/start-demo.ps1; it bills while it runs), then run ./scripts/deploy.ps1 -WhatIf again.'
+        return (New-DemoResult -CheckId $CheckId -Area $Area -Target 'subscription' -Status 'Warning' -Message $message -Evidence $evidence -Remediation $remediation -DocUrl ([string](Get-DemoPostgresSetting)['docUrls']['stopServer']))
+    }
+    catch {
+        Write-DemoLog -Level Debug -Message ('Whether the what-if failed only because T4 is stopped couldn''t be read: {0}' -f (Protect-DemoText -Text $_.Exception.Message))
+        return $null
+    }
+}
+
 function Wait-DemoT4State {
     # Polls T4's state until it's one of -State or -TimeoutMinutes pass; returns the last state read. Internal.
     [CmdletBinding()]

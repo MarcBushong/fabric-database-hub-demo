@@ -73,7 +73,8 @@ function Invoke-DemoDeployment {
     stops it and is never hidden: it's in the results and in DEPLOY.SUMMARY. Deployment success alone is never Pass
     (ADR 0012).
     With -WhatIf, it runs the read-only preflight (without registering providers) and the template's
-    what-if, then stops.
+    what-if, then stops. The subscription guard keeps its context in memory for them (2026-11-30), and on a stopped demo
+    a what-if that failed only because T4 is stopped is a Warning (Get-DemoT4StoppedWhatIfResult): nothing starts T4 here.
 
     .PARAMETER Config
     Configuration from Get-DemoConfig.
@@ -259,7 +260,12 @@ function Invoke-DemoDeployment {
     }
 
     try {
-        $results.Add((Assert-DemoAzContext -SubscriptionId ([string]$Config['subscriptionId']) -TenantId ([string]$Config['tenantId']) -Account ([string]$Config['azureAccount'])))
+        # The guard keeps its validated context under -WhatIf too (2026-11-30), as in the parallel path: preflight's P6 read
+        # and the what-ifs need it.
+        $results.Add((& {
+                    $WhatIfPreference = $false
+                    Assert-DemoAzContext -SubscriptionId ([string]$Config['subscriptionId']) -TenantId ([string]$Config['tenantId']) -Account ([string]$Config['azureAccount'])
+                }))
     }
     catch {
         Stop-DemoRayfinSignInStatus -Status $signInCheck

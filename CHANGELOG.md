@@ -2,6 +2,19 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [Unreleased]
+
+**`deploy.ps1 -WhatIf` on a stopped demo** (live, 2026-11-30): the preview ended with 3 **Fails** on the owner's stopped environment, whose plain `deploy.ps1` was **DONE**. It now ends without one, and stays read-only.
+
+**How to update:** nothing to run for the fix itself; the next `./scripts/deploy.ps1 -WhatIf` has it.
+
+### Fixed
+
+- **`deploy.ps1 -WhatIf` on a stopped demo ends without a Fail,** and still registers no provider, writes no tag, and starts nothing, T4 included:
+  - **The subscription guard keeps its context under `-WhatIf`,** as `init.ps1`'s and `destroy.ps1`'s do: the run's `-WhatIf` kept it from recording it, so `PREFLIGHT.P6.GROUP`'s Microsoft Graph read got no token, and preflight's what-if, which isn't a read, was refused.
+  - **Each what-if keeps its own temporary file under `-WhatIf`:** preflight's what-if gets its parameters file, which `-WhatIf` didn't write, and the template's what-if deletes its own, which `-WhatIf` kept in the temporary folder, with a new VM's generated password.
+  - **A what-if that fails only because T4 is stopped is a Warning** (`PREFLIGHT.POLICY.WHATIF`, `DEPLOY.TEMPLATE.WHATIF`): a stopped flexible server answers `ServerStoppedError` for its administrator, database, and parameters, which the what-if reads, and a real `deploy.ps1` starts T4 before its template. Its fix says so, and how to see the what-if (start the demo first). Any other what-if error, or one while T4 starts, stays a **Fail**. `preflight.ps1` on a stopped demo gets the same Warning.
+
 ## [2026-11-30] - Plan regressions, compared
 
 **The showcase's own plan regression, compared** (the coordinator's decision R1; [what a reader may claim](rca/README.md#the-sidecar)): the release of 2026-11-24 named a plan regression only when the earlier plan ran in 2 or more whole Query Store intervals before the switch, which T3's showcase regression doesn't give in the demo's own Run all session. Now the RCA compares it from the earlier plan's own rows, and names a plan that came back and each forcing.

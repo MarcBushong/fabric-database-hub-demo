@@ -45,7 +45,9 @@ function Invoke-DemoPreflight {
     - Policy what-if: a subscription what-if of infra/main.bicep with the effective network mode, the
       free-offer result, and the existing budget's start date, as the deployment sends them (no resources change).
       VMs that already exist keep osProfile out; a VM that would be created gets a throwaway in-memory password
-      for the what-if only.
+      for the what-if only. A what-if that failed only because T4 is stopped (ServerStoppedError for its child
+      resources, while nothing started it) is a Warning, since deploy.ps1 starts T4 before its template
+      (Get-DemoT4StoppedWhatIfResult; 2026-11-30).
     - Cost: live-price estimate against the ceilings, with the subscription's Defender for Cloud plans
       (az security pricing list, read-only), the effective network mode, and the free-offer result. The
       monthly ceiling is hard: a light-use month above it is Fail.
@@ -743,7 +745,9 @@ function Invoke-DemoPreflight {
                 if ($budgetStart) {
                     $whatIfParameters['BudgetStartDate'] = $budgetStart
                 }
-                Get-DemoDeploymentParameter @whatIfParameters | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $parametersPath -Encoding utf8NoBOM
+                # Written and deleted under deploy.ps1 -WhatIf too (2026-11-30): the what-if's own temporary file, which an
+                # inherited -WhatIf skipped, so the what-if had no parameters and failed.
+                Get-DemoDeploymentParameter @whatIfParameters | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $parametersPath -Encoding utf8NoBOM -WhatIf:$false -Confirm:$false
                 $template = Join-Path -Path $script:RepoRoot -ChildPath 'infra/main.bicep'
                 $arguments = [System.Collections.Generic.List[string]]::new([string[]]@('deployment', 'sub', 'what-if', '--location', $location, '--name', ('preflight-{0}-{1}' -f $Config['prefix'], $Config['environment']), '--template-file', $template, '--parameters', "@$parametersPath"))
                 if ($existingVms.Count -lt 2) {
@@ -754,7 +758,7 @@ function Invoke-DemoPreflight {
                 Invoke-Az -Arguments $arguments.ToArray() -AllowFailure
             }
             finally {
-                Remove-Item -LiteralPath $parametersPath -Force -ErrorAction SilentlyContinue
+                Remove-Item -LiteralPath $parametersPath -Force -WhatIf:$false -Confirm:$false -ErrorAction SilentlyContinue
             }
         }
         $whatIf = $null
@@ -801,7 +805,15 @@ function Invoke-DemoPreflight {
             Add-Check 'PREFLIGHT.POLICY.WHATIF' 'subscription' 'Fail' 'Azure Policy would deny part of the deployment.' -Evidence @{ error = (Protect-DemoText -Text $whatIf.StdErr.Trim()) } -Remediation 'Review the policy assignment named in the error; request an exemption or adjust the configuration (plan risk R9).'
         }
         elseif ($null -ne $whatIf) {
-            Add-Check 'PREFLIGHT.POLICY.WHATIF' 'subscription' 'Fail' 'What-if failed.' -Evidence @{ error = (Protect-DemoText -Text $whatIf.StdErr.Trim()) }
+            # A what-if that failed only because T4 is stopped (2026-11-30, deploy.ps1 -WhatIf on a stopped demo) is a
+            # Warning: deploy.ps1 starts T4 before its template (Get-DemoT4StoppedWhatIfResult). Anything else stays a Fail.
+            $t4Stopped = Get-DemoT4StoppedWhatIfResult -Config $Config -CheckId 'PREFLIGHT.POLICY.WHATIF' -ErrorText ([string]$whatIf.StdErr)
+            if ($null -ne $t4Stopped) {
+                $results.Add($t4Stopped)
+            }
+            else {
+                Add-Check 'PREFLIGHT.POLICY.WHATIF' 'subscription' 'Fail' 'What-if failed.' -Evidence @{ error = (Protect-DemoText -Text $whatIf.StdErr.Trim()) }
+            }
         }
     }
 

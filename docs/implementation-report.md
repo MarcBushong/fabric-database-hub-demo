@@ -10231,3 +10231,45 @@ The showcase's fixtures move to `fabric/app/src/rca/testdata/showcase-t3.ts`, fo
 ### The release: Plan regressions, compared (2026-11-30)
 
 The coordinator approved 6b486a1d after reviewing its code diff, and named the release: the CHANGELOG's `[Unreleased]` section is dated by its merge to main and named, `## [2026-11-30] - Plan regressions, compared`. Only `CHANGELOG.md` and this report change; no test or document pins the heading. The live recheck at 6b486a1d gates the merge, and CI runs once, at this release's head, since the owner's Actions minutes are limited. markdownlint found nothing.
+
+### `deploy.ps1 -WhatIf` on a stopped demo (2026-11-30)
+
+**Why.** The owner's request, relayed by the coordinator ("and yes fix it"): a test session updated the owner's stopped environment (`dbhub`, westus3), and main's `./scripts/deploy.ps1 -WhatIf` ended with 3 **Fails**, where a plain `deploy.ps1` on the same environment was **DONE** with none. Read live from a clone of this branch, read-only, there were four causes, each hidden behind the one before:
+
+1. **The guard kept no context.** `Invoke-DemoDeployment` and `Invoke-DemoParallelDeployment` run under the `-WhatIf` that `deploy.ps1` passes them, and the guard's `Set-DemoValidatedAzContext` honored it, as it once did in `Initialize-DemoConfig` (2026-10-27) and `Remove-DemoEnvironment` (2026-11-22). So `PREFLIGHT.P6.GROUP`'s Microsoft Graph read got no token, and preflight's what-if, which `Invoke-DemoAz` doesn't count as a read, was refused; `DEPLOY.STAGE.PREFLIGHT` failed with them.
+2. **Preflight's what-if had no parameters.** Its parameters file is written with `Set-Content`, which the same `-WhatIf` skipped ("What if: Performing the operation "Set Content"").
+3. **A stopped T4 fails both what-ifs.** The Azure CLI 2.92.0 answered `MultipleErrorsOccurred`, with a `DeploymentWhatIfResourceError` and a `ServerStoppedError` ("Server 'pgflex01-doymbj' is in 'Stopped' state. Start the server and try the operation again.") for each of the 10 T4 child resources the what-if reads: its administrator, its database, and 8 parameters. A real run starts T4 before its template; a what-if starts nothing.
+4. **The template's what-if left its parameters behind.** Its private directory's deletion honored `-WhatIf` too ("What if: Performing the operation "Delete the private temporary directory""), so the file stayed in the temporary folder; for a VM that doesn't exist yet, it holds the generated administrator password. The first live run with the other three fixed showed it.
+
+**Work summary.**
+
+- **The guard** (`Invoke-DemoParallelDeployment`, and `Invoke-DemoDeployment` for `-Sequential`) runs with `$WhatIfPreference` off in a scope of its own, `Initialize-DemoConfig`'s pattern, so it keeps its context in memory. Keeping it changes nothing, and everything after it keeps the run's `-WhatIf`.
+- **The what-ifs' own temporary files:** preflight writes and deletes its parameters file with `-WhatIf:$false -Confirm:$false`, as `Invoke-DemoAzCli` does its own, and `Invoke-DemoTemplateDeployment` deletes its private directory with `-WhatIf:$false`.
+- **`Get-DemoT4StoppedWhatIfResult`** (`T4Helpers.ps1`) makes a what-if's failure a **Warning** when every error code the Azure CLI names, but the two wrappers, is `ServerStoppedError`, the text names T4's server, and T4 reads Stopped now (Servers - Get). The Warning says what the what-if couldn't check and why, that a real run starts T4 first, and how to see the what-if: start the demo first. Any other error, or another state, leaves the caller's **Fail**; a T4 that a real run asked to start reads Starting, so the real path keeps its behavior. Preflight uses it for `PREFLIGHT.POLICY.WHATIF`, so `preflight.ps1` on a stopped demo gets the Warning too. The template step uses it for `DEPLOY.TEMPLATE.WHATIF`, under `-Action WhatIf` only; a deployment's failure stays `DEPLOY.TEMPLATE`'s **Fail**.
+- **Docs:** the CHANGELOG's `[Unreleased]`, `deployment.md`'s `-WhatIf` option, a `troubleshooting.md` row, the changed functions' help, and this report.
+
+**Changed files.** `scripts/modules/DbHubDemo/Private/ParallelDeployment.ps1` and `T4Helpers.ps1`; `scripts/modules/DbHubDemo/Public/Invoke-DemoDeployment.ps1`, `Invoke-DemoPreflight.ps1`, and `Invoke-DemoTemplateDeployment.ps1`; `tests/unit/DbHubDemo.Tracks.Tests.ps1`, `DbHubDemo.Lifecycle.Tests.ps1`, `DbHubDemo.Preflight.Tests.ps1`, and `DbHubDemo.T4.Tests.ps1`; `docs/deployment.md`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- **The new tests, 11 cases:**
+  - the real guard, its Azure CLI calls mocked, keeps its context for preflight under `-WhatIf` in both paths, and nothing is recorded;
+  - preflight's what-if gets its parameters under an inherited `-WhatIf`;
+  - the stopped-T4 what-if is a **Warning** in preflight and in the template step, and stays a **Fail** while T4 is Starting, and for a deployment;
+  - the template's what-if deletes its parameters under an inherited `-WhatIf`;
+  - `Get-DemoT4StoppedWhatIfResult`: the Warning, and nothing for T4 Starting, another error beside it, another server's error, or an error with no `ServerStoppedError`, which doesn't read T4.
+
+  On b62c0fa8's code, all 11 fail (the test files copied into a clone of it); the old guard prints "What if: Performing the operation "Record the validated Azure CLI context for this process"".
+- **Pester** under strict mode with the Azure CLI guard, in the 10 suites that run the changed functions (FirstRun, Lifecycle, OneClick, OneCommand, Preflight, T4, T4Fallback, T4Replica, Tracks, Guard): 1,428 passed, 0 failed, and no unit test reached the Azure CLI. PSScriptAnalyzer: no findings in 414 files. markdownlint: 0 issues in 153 files. The changed PowerShell files are ASCII.
+- **Live, read-only,** with the live-test Azure CLI 2.92.0 and the owner's configuration, copied into a clone of this branch, with `-NoSelfUpdate`:
+  - the guard's fix alone: P6 passed, and preflight's what-if failed for want of its parameters file, the second cause;
+  - `preflight.ps1 -SkipProviderRegistration -SkipPolicyInventory` gave the third cause's text;
+  - **the stopped `dbhub` environment** (T4 Stopped, both VMs deallocated): `deploy.ps1 -WhatIf` ran 695 seconds and ended with exit 0 and no **Fail**. `PREFLIGHT.POLICY.WHATIF` and `DEPLOY.TEMPLATE.WHATIF` are the stopped-T4 **Warning**; the other **Warnings** were there before: `PREFLIGHT.FABRIC.APPSETTINGS`, `PREFLIGHT.POLICY.DEFENDER`, `.EXTENSIONS`, `.PUBLICIP`, and `.OTHER`, `PREFLIGHT.T3.FREEOFFER`, and `DEPLOY.DISKS.DRIFT`. Its only "What if:" lines were the status page, the policy inventory's cache, `out/deploy.jsonl`, and the private directory, fixed since;
+  - **a never-deployed prefix** (`dbhubwi`, with Fabric workspace names of its own, so no environment records them): exit 0 and no **Fail** in 722 seconds; both what-ifs **Pass** ("48 Create, 1 Unsupported"), and no temporary file stayed behind;
+  - **the stopped environment again, with `fabricmbprod` paused** (the owner's usual stopped state; the coordinator paused it at 20:02 ET, after the runs above read it Active): exit 0 and no **Fail** in 847 seconds. The one difference is `PREFLIGHT.P5.WORKSPACE`, **Manual action required** because the capacity is Inactive, as before this change;
+  - afterwards T4 was still Stopped, both VMs deallocated, and `rg-dbhubwi-demo` absent; the subscription's activity log from 00:10 UTC on holds only the what-ifs (`Microsoft.Resources/deployments/whatIf/action`) and the coordinator's capacity suspend.
+
+**Risks.**
+
+- The Warning reads the Azure CLI's error codes as 2.92.0 writes them ("Code - message"), and as "(Code) message" or "Code: Code"; a wording with no code it reads stays a **Fail**, as before.
+- Under `-WhatIf`, the guard's context lets the run take tokens and run the what-ifs, which are its point; everything after the guard still runs under the run's `-WhatIf`, and the live runs' "What if:" lines show what it skips.
