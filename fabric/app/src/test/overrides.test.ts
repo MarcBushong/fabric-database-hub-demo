@@ -7,10 +7,12 @@
 // - @azure/msal-node (GHSA-xcx6-jx8p-x3h5; @microsoft/rayfin-cli 1.36.2 wants ^5.5.0): the CLI's browser sign-in,
 //   `rayfin login`, then `rayfin login status`, run as processes against rayfin-sign-in-harness.mjs, which stands in for
 //   Microsoft Entra ID and the browser, offline (2026-11-09).
-// - glob (GHSA-3g3m-2fjr-6pw4) and minimatch (GHSA-g3hv-75wg-m249), overridden only where a parent declares a vulnerable
+// - glob (GHSA-3g3m-2fjr-6pw4, then GHSA-qxr8-q827-836c) and minimatch (GHSA-g3hv-75wg-m249, then GHSA-cf2h-pxjq-68xw,
+//   GHSA-c859-jr93-m5j4, and GHSA-hqmv-qgp3-jx75), overridden only where a parent declares a vulnerable
 //   range (archiver-utils 5.0.2 wants glob ^10.0.0, the CLI ^13.0.6; ESLint, @eslint/config-array, typescript-eslint,
 //   and glob 13 want minimatch ^10): the CLI's ZIP packaging for `rayfin up`, which loads archiver, archiver-utils, and
-//   glob; the CLI's own glob calls; and ESLint's file and config matching, offline (2026-11-09).
+//   glob; the CLI's own glob calls; and ESLint's file and config matching, offline (2026-11-09; glob 14.0.6 and
+//   minimatch 11.0.9 since 2026-12-02).
 // Remove a test with its override once a Rayfin release depends on a fixed version.
 import { parseManifestFromString, validateManifest } from "@microsoft/rayfin-tools-common/_internal/templates";
 import { ESLint } from "eslint";
@@ -249,8 +251,8 @@ describe("the glob and minimatch overrides with the pinned Rayfin CLI and ESLint
 
     it("are the versions package.json overrides, and leave readdir-glob's minimatch 5, outside the advisory's range", () => {
         const overrides = (JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")) as { overrides: Record<string, string> }).overrides;
-        expect(versionOf("glob")).toBe(overrides["glob@>=9.0.0 <14.0.2"]);
-        expect(versionOf("minimatch")).toBe(overrides["minimatch@>=7.0.0 <11.0.1"]);
+        expect(versionOf("glob")).toBe(overrides["glob@>=9.0.0 <14.0.6"]);
+        expect(versionOf("minimatch")).toBe(overrides["minimatch@>=7.0.0 <11.0.8"]);
         expect(versionOf("readdir-glob/node_modules/minimatch")).toMatch(/^5\./);
     });
 
