@@ -1392,6 +1392,8 @@ Describe 'configure-fabric-app.ps1 -SignIn' {
         Mock -CommandName Test-DemoFabricAppPrerequisite -MockWith { @((& $pass 'FABRIC.APP.NODE'), (New-DemoResult -CheckId 'FABRIC.APP.SIGNIN' -Area 'fabric' -Target 'tenant' -Status 'Manual action required' -Message 'Not signed in.' -Remediation 'rayfin login')) }
         Mock -CommandName Invoke-DemoFabricAppDeployment -MockWith { @(& $pass 'FABRIC.APP.DEPLOY' @{ hostingUrl = 'https://app-example.invalid'; itemUrl = '' }) }
         Mock -CommandName Test-DemoFabricApp -MockWith { @(& $pass 'FABRIC.APP.CONNECTOR') }
+        # No record of the app's operators from these tests (DbHubDemo.FabricApp.Tests.ps1 tests it).
+        Mock -CommandName Update-DemoFabricAppOperatorRecord -MockWith { 'NotRecorded' }
     }
 
     It 'signs the CLI in when it isn''t, then deploys' {

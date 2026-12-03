@@ -42,10 +42,14 @@ context, and never pauses, resumes, or scales the capacity.
    is done interactively first (Connect-DemoRayfinCli).
 5b. Manage (ADR 0029): Resolve-DemoFabricAppOperator reads the operators, the deployer and the users of the demo's admin
    group (FABRIC.APP.OPERATORS), and Set-DemoFabricAppManageSetting writes them, NB_DatabaseHub_Control's IDs, and the
-   app's API into the stage for the app's Manage function (FABRIC.APP.ACTIONS). A first deploy records the app's API
-   only in step 6, so it writes them again and deploys once more, when that completes them. NB_DatabaseHub_Control's
-   IDs come from step 3: when the notebook isn't in Fabric yet (deploy.ps1 puts it there after its tracks), deploy.ps1
-   runs this script once more after it has (Complete-DemoInsightsAppManage, 2026-11-19).
+   app's API into the stage for the app's Manage function (FABRIC.APP.ACTIONS). When Microsoft Graph can't say who they
+   are, such as when it refuses each of the Azure CLI's tokens with a Continuous Access Evaluation claims challenge, the
+   app keeps exactly the operators it has (2026-12-03): the list the stage's record (<stage>-operators.json) and the
+   demo resource group's DbHubAppOperators tag both name, which step 6 writes after each deploy
+   (Update-DemoFabricAppOperatorRecord). A first deploy records the app's API only in step 6, so it writes them again
+   and deploys once more, when that completes them. NB_DatabaseHub_Control's IDs come from step 3: when the notebook
+   isn't in Fabric yet (deploy.ps1 puts it there after its tracks), deploy.ps1 runs this script once more after it has
+   (Complete-DemoInsightsAppManage, 2026-11-19).
 6. Deploy: Invoke-DemoFabricAppDeployment runs 'rayfin up --yes --json' and 'rayfin up status'
    (FABRIC.APP.DEPLOY, FABRIC.APP.STATUS); when Fabric refuses the Azure CLI's token, FABRIC.APP.TOKEN says why and the
    Rayfin CLI's own sign-in deploys instead.
@@ -471,15 +475,19 @@ $blocking = @($prerequisites | Where-Object { ($_.checkId -eq 'FABRIC.APP.NODE' 
 #region Step 5b: Manage's settings
 # The app's Manage function (ADR 0029) checks each caller with the app's own keys, at the app's API, and runs
 # NB_DatabaseHub_Control for the operators: the deployer and the users of the demo's admin group, read again on every
-# deploy (FABRIC.APP.OPERATORS). They go into the stage before rayfin up builds the function; FABRIC.APP.ACTIONS says
-# how Manage sends its actions once the app is deployed.
+# deploy (FABRIC.APP.OPERATORS). When they can't be read, the app keeps exactly the list it has, from this stage's record
+# and the resource group's tag (2026-12-03). They go into the stage before rayfin up builds the function;
+# FABRIC.APP.ACTIONS says how Manage sends its actions once the app is deployed.
 $manage = $null
 $manageResult = $null
+$operatorResult = $null
+$manageWritten = $false
 if ($config -and $guarded -and -not $CheckOnly -and -not $DryRun -and $blocking.Count -eq 0 -and $capacityReady) {
-    $operatorResult = Resolve-DemoFabricAppOperator -Config $config
+    $operatorResult = Resolve-DemoFabricAppOperator -Config $config -StagePath $stage
     $results.Add($operatorResult)
     $manage = @{ StagePath = $stage; ControlWorkspaceId = [string]$itemsResult.evidence['controlWorkspaceId']; ControlNotebookId = [string]$itemsResult.evidence['controlNotebookId']; Operator = @($operatorResult.evidence['operators']); Config = $config }
     $manageResult = Set-DemoFabricAppManageSetting @manage -Confirm:$false
+    $manageWritten = $manageResult.evidence -is [System.Collections.IDictionary] -and [bool]$manageResult.evidence['written']
 }
 #endregion Step 5b: Manage's settings
 
@@ -487,6 +495,7 @@ if ($config -and $guarded -and -not $CheckOnly -and -not $DryRun -and $blocking.
 $hostingUrl = ''
 $itemUrl = ''
 $deployed = $false
+$deployResult = $null
 if ($CheckOnly) {
     Write-DemoLog -Message 'Checking the deployed app only (-CheckOnly).'
 }
@@ -584,6 +593,25 @@ else {
 }
 if ($deployed -and $null -ne $manageResult) {
     $results.Add($manageResult)
+}
+# Which operators the app has now (2026-12-03): recorded after a deploy, so a later run that can't read them from
+# Microsoft Graph keeps exactly these; forgotten after a rayfin up that didn't pass with another list, since the app may
+# have either (Update-DemoFabricAppOperatorRecord). A deploy without Manage's settings went out with none.
+if (-not $DryRun -and $null -ne $deployResult) {
+    # New-DemoResult's evidence reads an ISO 8601 time back as a DateTime: the record keeps it as text.
+    $resolved = if ($null -ne $operatorResult -and $operatorResult.evidence -is [System.Collections.IDictionary]) { $operatorResult.evidence['resolvedUtc'] } else { '' }
+    $record = @{
+        Config      = $config
+        StagePath   = $stage
+        Outcome     = $(if ($deployed) { 'Deployed' } else { 'Uncertain' })
+        Operator    = @(if ($manageWritten) { $manage.Operator })
+        ResolvedUtc = $(if ($resolved -is [datetime]) { $resolved.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$resolved })
+        Guarded     = $guarded
+    }
+    $recorded = Update-DemoFabricAppOperatorRecord @record -Confirm:$false
+    if ($null -ne $operatorResult -and $operatorResult.evidence -is [System.Collections.IDictionary]) {
+        $operatorResult.evidence['record'] = $recorded
+    }
 }
 # The live estate (R924, found live 2026-11-19): Database Hub answers HTTP 401 "Authentication failed for all
 # authenticators" to the token Fabric gives the app's functions, so the estate function reads nothing, and the app's

@@ -88,6 +88,11 @@ function Get-DemoDeploymentStateTagName {
         # empty when the app was deployed before the notebook was in Fabric, so a resume deploys the app once more after the
         # control's Fabric part (Get-DemoInsightsAppManageGap). Empty before 2026-11-19.
         AppControlNotebookId = 'DbHubAppControlNotebook'
+        # 2026-12-03: the fingerprint (SHA-256) of the operators the Insights app's Manage was last deployed with, which
+        # configure-fabric-app.ps1 writes after each deploy with Manage's settings and clears after one that failed, so a run
+        # that can't read the operators from Microsoft Graph keeps this machine's record of them only while it's still the
+        # list the app has (Get-DemoFabricAppKeptOperator). Empty before 2026-12-03.
+        AppOperators         = 'DbHubAppOperators'
         T2Source          = 'DbHubT2Source'
         # fabric.manageCapacity (Phase 26b): the capacity start-demo.ps1 resumed, "<resource group>/<name>", and when.
         FabricCapacityResumed    = 'DbHubFabricCapacityResumed'

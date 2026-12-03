@@ -142,6 +142,7 @@
         'Test-DemoT4'
         'Test-DemoT5'
         'Test-DemoTeardownResidue'
+        'Update-DemoFabricAppOperatorRecord'
         'Update-DemoT5ContainerLifecycle'
         'Wait-DemoBootstrapLoader'
         'Write-DemoDeploymentOutcome'

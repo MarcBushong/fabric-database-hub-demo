@@ -206,6 +206,13 @@ function Get-DemoAccessToken {
     which the CLI caches separately, so it returns a token issued under the current policies. Every check above
     still applies. Once that token passes, the rest of the process uses that spelling for -Resource. Resources
     without another spelling return no token and an Error.
+
+    -ApplicationScope is for a claims challenge that the other spelling's token didn't clear either: the CLI had
+    cached that one too, under the same outdated policies (live, 2026-12-03). It asks for the audience's application
+    ID scope instead (--scope <application ID>/.default, $script:TokenResourceScopes), a third key in the CLI's
+    cache, so the CLI issues a token from its sign-in under the current policies. Every check above still applies,
+    and once that token passes, the rest of the process uses that scope for -Resource. Resources without one (only
+    Microsoft Graph has one) return no token and an Error.
     https://learn.microsoft.com/cli/azure/account#az-account-get-access-token
     https://learn.microsoft.com/rest/api/power-bi/datasets/execute-queries-in-group
     https://learn.microsoft.com/entra/identity-platform/app-resilience-continuous-access-evaluation
@@ -230,7 +237,9 @@ function Get-DemoAccessToken {
         [ValidateRange(1, 600)]
         [int] $TimeoutSeconds = 120,
 
-        [switch] $Refresh
+        [switch] $Refresh,
+
+        [switch] $ApplicationScope
     )
 
     $context = Get-DemoValidatedAzContext -SubscriptionId $SubscriptionId
@@ -251,14 +260,22 @@ function Get-DemoAccessToken {
     if ($script:DemoTokenResourceInUse.ContainsKey($Resource)) {
         $requested = [string]$script:DemoTokenResourceInUse[$Resource]
     }
-    if ($Refresh) {
+    if ($ApplicationScope) {
+        if (-not $script:TokenResourceScopes.ContainsKey($Resource)) {
+            return (& $failure ('No token for {0} under another key: the Azure CLI has no application ID scope for this resource here.' -f $Resource))
+        }
+        $requested = [string]$script:TokenResourceScopes[$Resource]
+    }
+    elseif ($Refresh) {
         if (-not $script:TokenResourceAlternates.ContainsKey($requested)) {
             return (& $failure ('No fresh token for {0}: the Azure CLI cannot skip a cached token for this resource, and replaces it when it expires.' -f $Resource))
         }
         $requested = [string]$script:TokenResourceAlternates[$requested]
     }
 
-    $result = Invoke-DemoAz -SubscriptionId $SubscriptionId -ArgumentList @('account', 'get-access-token', '--resource', $requested, '--output', 'json') -AllowFailure -TimeoutSeconds $TimeoutSeconds
+    # A scope (<application ID>/.default) goes to --scope, an audience to --resource.
+    $option = if ($requested -like '*/.default') { '--scope' } else { '--resource' }
+    $result = Invoke-DemoAz -SubscriptionId $SubscriptionId -ArgumentList @('account', 'get-access-token', $option, $requested, '--output', 'json') -AllowFailure -TimeoutSeconds $TimeoutSeconds
     if ($result.ExitCode -ne 0) {
         $reason = (Protect-DemoText -Text ([string]$result.StdErr)).Trim()
         if ($reason.Length -gt 400) {
@@ -333,7 +350,7 @@ function Get-DemoAccessToken {
     }
     $secure.MakeReadOnly()
     $plain = $null
-    if ($Refresh) {
+    if ($Refresh -or $ApplicationScope) {
         $script:DemoTokenResourceInUse[$Resource] = $requested
     }
     return [pscustomobject]@{ Token = $secure; Claims = $summary; Error = '' }
@@ -551,8 +568,13 @@ function Invoke-DemoRestRequest {
     A claims challenge (Get-DemoClaimsChallenge: Continuous Access Evaluation revoked the token) is retried
     once: the refused token is dropped, Get-DemoAccessToken -Refresh gets one fresh token, and the same request
     is sent again with it. When the Azure CLI hands back the same token (equal SHA-256 hashes; the values are
-    never compared or kept), or gives none, nothing is retried. A failure after a challenge names the request,
-    the status, and the WWW-Authenticate header with its claims value redacted.
+    never compared or kept), or gives none, nothing is retried. For Microsoft Graph, when the fresh token is
+    refused with a claims challenge too, or the Azure CLI handed back the same token, the request is sent once
+    more with a token for Microsoft Graph's application ID scope (Get-DemoAccessToken -ApplicationScope), which
+    the Azure CLI keeps under a third key (live, 2026-12-03: it had cached both spellings' tokens under outdated
+    policies, and Microsoft Graph accepted a token for that scope); one it already sent isn't sent again. A
+    failure after a challenge names the request, the status, and the WWW-Authenticate header with its claims
+    value redacted.
 
     A transient failure (a network error, HTTP 408, 429, 502, 503, or 504) is sent again by Invoke-DemoTransientRetry,
     up to 4 attempts: reads, PUTs, and the POSTs that only read; a request that creates or adds something only when it
@@ -675,17 +697,22 @@ function Invoke-DemoRestRequest {
     $claims = Get-DemoClaimsChallenge -StatusCode $sent.Status -Authenticate $sent.Authenticate -Content $sent.Content
     if ($claims.IsChallenge) {
         $authenticateHeader = $claims.Authenticate
-        $refusedHash = Get-DemoSecureStringSha256 -Value $secure
+        $refusedHashes = [System.Collections.Generic.List[string]]::new()
+        $refusedHashes.Add((Get-DemoSecureStringSha256 -Value $secure))
         $secure = $null
         $request['Token'] = $null
+        # After the other spelling: whether Microsoft Graph's application ID scope is worth one more request.
+        $tryScope = $false
         $fresh = Get-DemoAccessToken @tokenRequest -Refresh
         if ($null -eq $fresh.Token) {
             $challenge = 'Claims challenge (Continuous Access Evaluation) on the cached token, and the Azure CLI gave no fresh token without interaction: {0}' -f $fresh.Error
         }
-        elseif ((Get-DemoSecureStringSha256 -Value $fresh.Token) -eq $refusedHash) {
+        elseif ($refusedHashes.Contains((Get-DemoSecureStringSha256 -Value $fresh.Token))) {
             $challenge = 'Claims challenge (Continuous Access Evaluation) on the cached token, and the Azure CLI returned the same token (equal SHA-256 hashes), so the request was not sent again.'
+            $tryScope = $true
         }
         else {
+            $refusedHashes.Add((Get-DemoSecureStringSha256 -Value $fresh.Token))
             $request['Token'] = $fresh.Token
             $sent = & $send
             $retried = $true
@@ -699,8 +726,35 @@ function Invoke-DemoRestRequest {
             if ($again.Authenticate) {
                 $authenticateHeader = $again.Authenticate
             }
+            $tryScope = $again.IsChallenge
         }
         $fresh = $null
+        if ($tryScope -and $script:TokenResourceScopes.ContainsKey($resource)) {
+            $request['Token'] = $null
+            $scoped = Get-DemoAccessToken @tokenRequest -ApplicationScope
+            if ($null -eq $scoped.Token) {
+                $challenge = '{0} The Azure CLI gave no token for Microsoft Graph''s application ID scope without interaction: {1}' -f $challenge, $scoped.Error
+            }
+            elseif ($refusedHashes.Contains((Get-DemoSecureStringSha256 -Value $scoped.Token))) {
+                $challenge = '{0} The Azure CLI returned a token it had already sent for Microsoft Graph''s application ID scope, so the request was not sent again.' -f $challenge
+            }
+            else {
+                $request['Token'] = $scoped.Token
+                $sent = & $send
+                $retried = $true
+                $challenge = if ($sent.Status -ge 200 -and $sent.Status -lt 300) {
+                    '{0} Then the request succeeded with a token for Microsoft Graph''s application ID scope.' -f $challenge
+                }
+                else {
+                    '{0} Then it failed again with a token for Microsoft Graph''s application ID scope.' -f $challenge
+                }
+                $last = Get-DemoClaimsChallenge -StatusCode $sent.Status -Authenticate $sent.Authenticate -Content $sent.Content
+                if ($last.Authenticate) {
+                    $authenticateHeader = $last.Authenticate
+                }
+            }
+            $scoped = $null
+        }
     }
     $request = $null
 
