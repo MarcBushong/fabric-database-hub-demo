@@ -2,7 +2,7 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
-## [Unreleased]
+## [2026-12-02] - Dependency and security updates
 
 **Dependency updates** (Dependabot alerts 15, 17, and 18, and pull requests #54 and #75): the Insights app's glob and minimatch advisories are fixed, CI's .NET and CodeQL actions and the workload generator's minor and patch NuGet updates are taken, and Dependabot stops offering .NET 11 for the runner. Every version in this release installs through the npm and NuGet feeds that corporate PCs use. tar's alerts, 19 and 20, wait for a release of their own: their only fix, tar 8, isn't on those feeds yet, nor is the fix for cross-spawn's critical advisory, a development dependency of ESLint ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)).
 

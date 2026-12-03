@@ -10294,7 +10294,7 @@ The coordinator approved eb2aa89d after reviewing its code diff, and named the r
 - **#54:** `actions/setup-dotnet` 6.1.0 (`0f4a354d`) and `github/codeql-action` 4.39.5 (`915412ff`), the SHAs of Dependabot's branch, each checked against its tag. Dependabot's branch left the composite `.github/actions/demo-setup` action on 6.0.0, which `Repo.Conventions` reads too, and didn't record them in `config/versions.json`, which failed its CI; both are done here.
 - **#75's minor and patch updates:** System.Security.Cryptography.Pkcs 10.0.15, which the runner ships, and, for the tests, Microsoft.SqlServer.TransactSql.ScriptDom 180.154.0, Microsoft.NET.Test.Sdk 18.12.0, and xunit.v3 4.0.3. The lock files come from `dotnet restore --force-evaluate`; the 31 entries at the same version as Dependabot's branch have its content hashes. Microsoft.Data.SqlClient and its Azure extension 8.0.0, Npgsql 11.0.0, and System.CommandLine 3.0.0 wait for a release with a live test.
 - **`.github/dependabot.yml`:** no semver-major update for `dotnet-sdk` and `docker` in `/workload-generator`, which keeps the runner on .NET 10 LTS (ADR 0010), so #52, #53, and #56 don't come back; NuGet's minor and patch updates in one group and its majors in another.
-- **Docs:** the CHANGELOG's `[Unreleased]`, the app's README (`npm audit` reports tar's advisories alone), `security-model.md`'s dependencies, R750, and this report.
+- **Docs:** the CHANGELOG's `[Unreleased]`, the app's README (what `npm audit` still reports), `security-model.md`'s dependencies, R750, and this report.
 
 **How to update, checked:** `deploy.ps1` needs nothing set. The runner's source hash (`Get-DemoWorkloadSourceHash`) covers `Directory.Packages.props` and the runner's lock file, so it builds the runner again, with the SDK it installs when the PC has none, and sends it to the VMs. Its app step runs `npm ci` in the stage for each project whose lock file changed (`Sync-DemoFabricAppStage`), then `rayfin up` publishes the app again in place.
 
@@ -10313,3 +10313,16 @@ The coordinator approved eb2aa89d after reviewing its code diff, and named the r
 - **cross-spawn's critical advisory** (GHSA-ghv9-86vm-4v8m, no Dependabot alert yet) stays too: ESLint's `^7.0.6` accepts its fix, 7.1.0, which reaches the feed about 2026-12-05 18:50 UTC, so tar's release can take it with a lock update. It's a development dependency; the advisory is for batch files spawned on Windows.
 - **A version younger than the feed's hold** fails `npm ci` or `dotnet restore` on a PC behind that feed, `deploy.ps1`'s included; every version in this release resolved through it from a clean cache.
 - **.NET 11** now needs a deliberate change: Dependabot offers no major SDK or image update for the runner (ADR 0010).
+
+### The release: Dependency and security updates (2026-12-02)
+
+The coordinator gave GO for 181c1944 once Final tests' live steps 1 to 4 had passed on a temporary environment (prefix dbhubmt, West US 3), and named the release: the CHANGELOG's `[Unreleased]` section is dated by its merge to main and named, `## [2026-12-02] - Dependency and security updates`. No test or document pins the heading. Only `CHANGELOG.md` and this report change. markdownlint found nothing.
+
+The live steps at 181c1944, as Final tests recorded them:
+
+1. **A net-new deploy** (`init.ps1`, then `deploy.ps1`): **DONE**, exit 0, in 131.5 minutes; 380 results with 0 **Fail**. `FABRIC.APP.DEPENDENCIES` passed with `npm ci` through the feed proxy (glob 14.0.6, minimatch 11.0.9), and `FABRIC.APP.DEPLOY`, `.STATUS`, and `.QUERIES` (21 of 21) passed. The runner was built at its new hash and sent to both VMs. Of the 82 **Warnings**, 70 are the history model's measures, blank before any scenario, and 12 are environmental, as on the net-new deploy of 2026-11-24.
+2. **The app's update path** (`configure-fabric-app.ps1`): exit 0 and 0 **Fail**; `rayfin up` updated the app in place.
+3. **Run all,** 60 minutes: the job completed, the history was saved, and `RCA.EVIDENCE` and `RCA.SIDECAR` passed; readiness had no **Fail**.
+4. **Destroy:** exit 0 and 0 **Fail**, with one **Warning**, `DESTROY.FABRIC.CONTROL`: Fabric refused to delete the control workspace (HTTP 400 `WorkspaceContainsManagedEndpoints`), because it was still deleting the workspace's managed private endpoints, which `destroy.ps1` had just deleted. Its fix, `destroy.ps1` again, deleted it. The race predates this release, which changes no teardown code; its fix comes in the next one. Nothing of dbhubmt was left.
+
+The update of the owner's environment, step 5, was still running when this was written.
