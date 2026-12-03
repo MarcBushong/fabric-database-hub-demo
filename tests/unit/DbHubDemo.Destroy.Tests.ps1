@@ -445,9 +445,34 @@ Describe 'Invoke-DemoDestroyExtra: each part deletes what''s this environment''s
         $name = InModuleScope DbHubDemo -Parameters @{ Config = $config } { Get-DemoActivityControlName -Config $Config }
         $script:requests = [System.Collections.Generic.List[string]]::new()
         $script:deleteStatus = 200
-        Mock -ModuleName DbHubDemo -CommandName Get-DemoActivityControlFabricList -MockWith { [pscustomobject]@{ StatusCode = 200; Items = @($(if ($Uri -match 'control-ws/managedPrivateEndpoints') { [pscustomobject]@{ id = 'mpe-1' } })); Error = '' } }
+        # Fabric lists the control workspace's endpoint until its delete, then for $script:endpointReads more reads (-1: on
+        # every read), since it deletes it in the background; and refuses $script:workspaceRefusals deletes of the workspace
+        # with WorkspaceContainsManagedEndpoints (-1: every one) (live, 2026-12-02).
+        $script:endpointDeleted = $false
+        $script:endpointReads = 0
+        $script:endpointDeleteStatus = 200
+        $script:workspaceRefusals = 0
+        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoActivityControlFabricList -MockWith {
+            $shown = $false
+            if ($Uri -match 'control-ws/managedPrivateEndpoints') {
+                if (-not $script:endpointDeleted) { $shown = $true }
+                elseif ($script:endpointReads -ne 0) { $script:endpointReads--; $shown = $true }
+            }
+            [pscustomobject]@{ StatusCode = 200; Items = @($(if ($shown) { [pscustomobject]@{ id = 'mpe-1'; name = 'mpe-control' } })); Error = '' }
+        }
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoFabricRequest -MockWith {
-            $script:requests.Add(('{0} {1}' -f $Method, ($Uri -replace '^https://api\.fabric\.microsoft\.com/v1', '')))
+            $path = $Uri -replace '^https://api\.fabric\.microsoft\.com/v1', ''
+            $script:requests.Add(('{0} {1}' -f $Method, $path))
+            if ($path -like '*/managedPrivateEndpoints/*') {
+                $script:endpointDeleted = $script:endpointDeleteStatus -eq 200
+                return [pscustomobject]@{ StatusCode = $script:endpointDeleteStatus; Body = [pscustomobject]@{ errorCode = 'InsufficientPrivileges'; message = 'The caller can''t delete it.' }; Headers = @{} }
+            }
+            if ($path -eq '/workspaces/control-ws' -and $script:workspaceRefusals -ne 0) {
+                $script:workspaceRefusals--
+                return [pscustomobject]@{ StatusCode = 400; Body = [pscustomobject]@{ errorCode = 'WorkspaceContainsManagedEndpoints'; message = 'The workspace contains managed private endpoints.' }; Headers = @{} }
+            }
             [pscustomobject]@{ StatusCode = $(if ($Uri -match '/workspaces/[^/]+$') { $script:deleteStatus } else { 200 }); Body = [pscustomobject]@{ errorCode = 'CapacityNotActive'; message = 'The capacity is not active.' }; Headers = @{} }
         }
         Mock -ModuleName DbHubDemo -CommandName Remove-DemoActivityControlRole -MockWith { $script:requests.Add('roles'); New-DemoResult -CheckId 'CONTROL.REMOVE.ROLES' -Area 'workload' -Target 'subscription' -Status 'Pass' -Message 'roles' }
@@ -469,6 +494,51 @@ Describe 'Invoke-DemoDestroyExtra: each part deletes what''s this environment''s
         @($results | ForEach-Object { $_.checkId }) | Should -Be @('DESTROY.FABRIC.CONTROL', 'DESTROY.FABRIC.WORKSPACE', 'DESTROY.CONTROL', 'DESTROY.CONTROL.ROLES', 'DESTROY.CONTROL.RESOURCES', 'DESTROY.ENTRA.GROUP')
         @($results | Where-Object { $_.status -ne 'Pass' }) | Should -BeNullOrEmpty
         ($results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.CONTROL' }).message | Should -Match '^Deleted the Fabric workspace "Database Hub Demo Control" and its 1 managed private endpoint\(s\)'
+    }
+
+    It 'deletes the control''s workspace once Fabric has deleted its managed private endpoint, which it does in the background (live, 2026-12-02)' {
+        $script:endpointReads = 2
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Plan = $script:plan } { Invoke-DemoDestroyExtra -Config $Config -Plan $Plan })
+        @($script:requests | Where-Object { $_ -like 'Delete /workspaces/control-ws*' }) | Should -Be @('Delete /workspaces/control-ws/managedPrivateEndpoints/mpe-1', 'Delete /workspaces/control-ws') -Because 'the workspace''s delete waits until Fabric no longer lists the endpoint'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -ParameterFilter { $Seconds -eq 10 } -Times 2 -Exactly
+        $control = $results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.CONTROL' }
+        $control.status | Should -Be 'Pass'
+        $control.message | Should -Match '^Deleted the Fabric workspace "Database Hub Demo Control" and its 1 managed private endpoint\(s\)'
+        $control.evidence.waitedSeconds | Should -Be 20
+    }
+
+    It 'sends the control workspace''s delete again while Fabric answers WorkspaceContainsManagedEndpoints' {
+        $script:workspaceRefusals = 2
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Plan = $script:plan } { Invoke-DemoDestroyExtra -Config $Config -Plan $Plan })
+        @($script:requests | Where-Object { $_ -eq 'Delete /workspaces/control-ws' }).Count | Should -Be 3
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -ParameterFilter { $Seconds -eq 10 } -Times 2 -Exactly
+        ($results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.CONTROL' }).status | Should -Be 'Pass'
+    }
+
+    It 'stops waiting after 5 minutes with a Warning that says Fabric is still deleting the endpoints, and goes on with the rest' {
+        $script:endpointReads = -1
+        $script:workspaceRefusals = -1
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Plan = $script:plan } { Invoke-DemoDestroyExtra -Config $Config -Plan $Plan })
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -ParameterFilter { $Seconds -eq 10 } -Times 30 -Exactly -Because '30 waits of 10 seconds are the 5 minutes'
+        @($script:requests | Where-Object { $_ -eq 'Delete /workspaces/control-ws' }).Count | Should -Be 1
+        $control = $results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.CONTROL' }
+        $control.status | Should -Be 'Warning'
+        $control.message | Should -Be 'The Fabric workspace "Database Hub Demo Control" couldn''t be deleted: HTTP 400 WorkspaceContainsManagedEndpoints The workspace contains managed private endpoints. Fabric was still deleting its managed private endpoints after 300 seconds.'
+        $control.remediation | Should -Be 'Fabric deletes a workspace''s managed private endpoints in the background: run ./scripts/destroy.ps1 again in a few minutes; it finishes the Fabric part.'
+        $control.evidence.stillDeleting | Should -BeTrue
+        ($results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.WORKSPACE' }).status | Should -Be 'Pass'
+        ($results | Where-Object { $_.checkId -eq 'DESTROY.ENTRA.GROUP' }).status | Should -Be 'Pass'
+    }
+
+    It 'doesn''t wait for an endpoint whose delete failed, and names its error' {
+        $script:endpointDeleteStatus = 403
+        $script:workspaceRefusals = -1
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Plan = $script:plan } { Invoke-DemoDestroyExtra -Config $Config -Plan $Plan })
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -Times 0 -Exactly
+        $control = $results | Where-Object { $_.checkId -eq 'DESTROY.FABRIC.CONTROL' }
+        $control.status | Should -Be 'Warning'
+        $control.message | Should -Be 'The Fabric workspace "Database Hub Demo Control" couldn''t be deleted: HTTP 400 WorkspaceContainsManagedEndpoints The workspace contains managed private endpoints. (its managed private endpoints: mpe-control: HTTP 403 InsufficientPrivileges The caller can''t delete it.)'
+        $control.evidence.stillDeleting | Should -BeFalse
     }
 
     It 'keeps both workspaces with -KeepFabric, and what isn''t this environment''s, and says why' {
@@ -500,6 +570,7 @@ Describe 'Invoke-DemoDestroyExtra: each part deletes what''s this environment''s
         $script:deleteStatus = 404
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoFabricRequest -MockWith {
             $script:requests.Add(('{0} {1}' -f $Method, ($Uri -replace '^https://api\.fabric\.microsoft\.com/v1', '')))
+            if ($Uri -like '*/managedPrivateEndpoints/*') { $script:endpointDeleted = $true }
             [pscustomobject]@{ StatusCode = $(if ($Uri -match '/workspaces/[^/]+$') { 400 } else { 200 }); Body = [pscustomobject]@{ errorCode = 'CapacityNotActive'; message = 'The capacity is not active.' }; Headers = @{} }
         }
         Mock -ModuleName DbHubDemo -CommandName Remove-DemoActivityControlRole -MockWith { throw 'Azure Resource Manager timed out' }

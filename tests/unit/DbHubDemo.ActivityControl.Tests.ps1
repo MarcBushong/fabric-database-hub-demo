@@ -1947,16 +1947,25 @@ Describe 'Removing the control (setup-activity-control.ps1 -Remove)' {
         Mock -ModuleName DbHubDemo -CommandName Assert-DemoAzContext -MockWith { [pscustomobject]@{ checkId = 'PREFLIGHT.GUARD.CONTEXT'; status = 'Pass'; message = 'ok'; remediation = '' } }
         Mock -ModuleName DbHubDemo -CommandName Get-DemoFabricToken -MockWith { New-TestSecureString }
         Mock -ModuleName DbHubDemo -CommandName Find-DemoFabricItem -MockWith { [pscustomobject]@{ Items = @(@{ id = 'notebook-1'; displayName = 'NB_DatabaseHub_Control' }) } }
+        # Fabric lists the endpoint until its delete, then for $script:endpointReads more reads: it deletes it in the
+        # background (live, 2026-12-02).
+        $script:endpointDeleted = $false
+        $script:endpointReads = 0
+        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { }
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoFabricRequest -MockWith {
             if ($Method -eq 'Delete') {
                 $script:ops.Add(('fabric delete {0}' -f ([uri]$Uri).AbsolutePath))
+                if ($Uri -like '*/managedPrivateEndpoints/*') { $script:endpointDeleted = $true }
                 return [pscustomobject]@{ StatusCode = 200; Body = $null }
             }
             $path = ([uri]$Uri).AbsolutePath
             $value = switch -Regex ($path) {
                 '/folders$' { @(@{ id = 'folder-1'; displayName = 'DBHub Control' }) }
                 '/workspaces$' { @(@{ id = 'workspace-2'; displayName = 'DBHub Control' }, @{ id = 'workspace-3'; displayName = 'Someone else' }) }
-                '/managedPrivateEndpoints$' { @(@{ id = 'endpoint-1'; name = 'mpe-kv' }) }
+                '/managedPrivateEndpoints$' {
+                    if (-not $script:endpointDeleted) { @(@{ id = 'endpoint-1'; name = 'mpe-kv' }) }
+                    elseif ($script:endpointReads -ne 0) { $script:endpointReads--; @(@{ id = 'endpoint-1'; name = 'mpe-kv' }) }
+                }
                 default { @() }
             }
             return [pscustomobject]@{ StatusCode = 200; Body = @{ value = $value } }
@@ -1997,6 +2006,18 @@ Describe 'Removing the control (setup-activity-control.ps1 -Remove)' {
         @($script:rest | Where-Object { $_.Method -eq 'post' -and $_.Url -match '/deletedVaults/.+/purge' }).Count | Should -Be 1
         @($script:azCalls | Where-Object { $_ -like 'group delete*' }) | Should -BeNullOrEmpty
         ($results | Where-Object checkId -EQ 'CONTROL.REMOVE.RESOURCES').message | Should -Match 'was kept'
+    }
+
+    It 'deletes the control workspace once Fabric has deleted its managed private endpoint, which it does in the background (live, 2026-12-02)' {
+        $script:leftInGroup = 1
+        $script:endpointReads = 1
+        $results = @(Invoke-DemoActivityControlSetup -Config (New-ControlConfig -WorkspaceName 'DBHub Control') -Remove -Force)
+        $ops = [string[]]$script:ops.ToArray()
+        @($ops | Where-Object { $_ -like 'fabric delete /v1/workspaces/workspace-2*' }) | Should -Be @('fabric delete /v1/workspaces/workspace-2/managedPrivateEndpoints/endpoint-1', 'fabric delete /v1/workspaces/workspace-2')
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -ParameterFilter { $Seconds -eq 10 } -Times 1 -Exactly
+        $fabric = $results | Where-Object checkId -EQ 'CONTROL.REMOVE.FABRIC'
+        $fabric.status | Should -Be 'Pass'
+        $fabric.message | Should -Match 'the workspace "DBHub Control"'
     }
 
     It 'deletes the group when nothing else is left in it' {

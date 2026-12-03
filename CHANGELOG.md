@@ -2,6 +2,16 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [Unreleased]
+
+**One `destroy.ps1` run deletes the control's Fabric workspace** (Final tests, 2026-12-02): the first run could leave it behind with a **Warning**, because Fabric was still deleting its managed private endpoint, and a second run deleted it. Now the run waits for Fabric, at most 5 minutes.
+
+**How to update:** nothing to set, and no new permission, resource, or meter. `destroy.ps1` doesn't update itself: `./scripts/deploy.ps1` updates a clean checkout of `main` first, or run `git pull --ff-only`.
+
+### Fixed
+
+- **`destroy.ps1` deletes the control's Fabric workspace in one run** (`DESTROY.FABRIC.CONTROL`): Fabric deletes a workspace's managed private endpoints in the background, and refuses to delete the workspace until they're gone (HTTP 400 `WorkspaceContainsManagedEndpoints`), so the workspace's delete right after the endpoint's failed. Now destroy reads the endpoints again until Fabric no longer lists them, and sends the workspace's delete again while Fabric refuses it that way: 5 minutes at most in all, after which its **Warning** says that Fabric was still deleting them, and to run it again in a few minutes. An endpoint whose delete fails isn't waited for, and the **Warning** names its error. `setup-activity-control.ps1 -Remove` does the same (`CONTROL.REMOVE.FABRIC`).
+
 ## [2026-12-04] - How it works
 
 **How it works, on one page** ([docs/how-it-works.md](docs/how-it-works.md)): a run sheet for showing the demo, one line per step, with what's Database Hub's own and what the demo adds or built, where each step's data comes from, how it's queried and moved, where it lands, and how it signs in; then how the data travels, in three versions: an elevator pitch, a non-technical story, and a DBA's walkthrough. The README now opens with its data-flow diagram and three lines: what Database Hub does out of the box, what the demo adds on top, and what's net new.

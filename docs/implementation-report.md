@@ -10392,3 +10392,28 @@ The update of the owner's environment, step 5, was still running when this was w
 - **The page restates what other docs own:** the roles, the paths, and the times. When those change, it needs the same change; each step follows a section the page links.
 - **Previews:** Copilot, Database Agents, SQL Server on Azure VM monitoring, the Arc SQL monitoring setting, the telemetry endpoint, and Fabric Apps can change; the page says so at its top.
 - **Quick start moves down** by the diagram and four lines.
+
+### Destroy's control workspace in one run: the managed private endpoints' race (2026-12-02)
+
+**Why.** Step 4 of [the maintenance release's live steps](#the-release-dependency-and-security-updates-2026-12-02): the first `destroy.ps1 -Force -IncludeGolden` of dbhubmt ended with a `DESTROY.FABRIC.CONTROL` **Warning**: "Database Hub Demo dbhubmt Control" couldn't be deleted (HTTP 400 `WorkspaceContainsManagedEndpoints`). `Invoke-DemoDestroyExtra` deleted the control workspace's managed private endpoint, then the workspace at once, but Fabric deletes an endpoint in the background: two minutes later it listed none, and a second run deleted the workspace. The coordinator's assignment: wait, bounded, until the workspace lists no managed private endpoints, or send the delete again on that error, with a clear **Warning** when the time runs out; and check `Remove-DemoActivityControlFabric` (`setup-activity-control.ps1 -Remove`), which had the same code.
+
+**Work summary.**
+
+- **`Remove-DemoFabricWorkspaceWithEndpoint`** (`ActivityControlHelpers.ps1`), which both now call: it deletes the workspace's managed private endpoints, reads their list again at once, then every 10 seconds until it's empty, and deletes the workspace; while Fabric refuses that delete with `WorkspaceContainsManagedEndpoints`, it sends it again after each 10-second wait. The two waits share one bound, 5 minutes, counted in waits. An endpoint whose delete fails, or a list that can't be read, isn't waited for. It logs one line when it waits. The calls are the documented [list](https://learn.microsoft.com/rest/api/fabric/core/managed-private-endpoints/list-workspace-managed-private-endpoints) and [delete](https://learn.microsoft.com/rest/api/fabric/core/managed-private-endpoints/delete-workspace-managed-private-endpoint) of managed private endpoints, and [Delete Workspace](https://learn.microsoft.com/rest/api/fabric/core/workspaces/delete-workspace).
+- **`DESTROY.FABRIC.CONTROL`** and `.WORKSPACE`: a **Pass** as before, with the seconds waited in its evidence. When the time runs out, a **Warning** that says Fabric was still deleting the managed private endpoints after 300 seconds, with the fix to run `destroy.ps1` again in a few minutes; an endpoint's own delete error is in the message.
+- **`CONTROL.REMOVE.FABRIC`:** the same wait. A failure names the workspace, and when Fabric was still deleting, its fix is to run `-Remove` again in a few minutes.
+- **Docs:** the CHANGELOG's `[Unreleased]`, `cleanup.md`'s Fabric steps and its **Warning** bullet, a `troubleshooting.md` row, the functions' help, and this report.
+
+**Changed files.** `scripts/modules/DbHubDemo/Private/ActivityControlHelpers.ps1` and `DestroyHelpers.ps1`; `tests/unit/DbHubDemo.Destroy.Tests.ps1` and `DbHubDemo.ActivityControl.Tests.ps1`; `docs/cleanup.md`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure.
+
+- **The tests' Fabric** now lists an endpoint until its delete, then for as many reads as a case says, and refuses as many of the control workspace's deletes as it says, as Fabric did live.
+- **The new tests, 5 cases:** in destroy, the workspace's delete waits for 2 reads and comes once (20 seconds waited); it's sent again after 2 refusals; after 30 waits, a **Warning** with the fix, and the demo's workspace and the group still go; an endpoint whose delete is refused isn't waited for, and its error is named. In the control's removal, the workspace's delete after one wait. On 4ef17d08's code, all 5 fail and the other 195 pass.
+- **Pester,** strict mode with the Azure CLI guard: `DbHubDemo.Destroy`, `DbHubDemo.ActivityControl`, and `Repo.FunctionNames`, 202 passed, 0 failed, and no unit test reached the Azure CLI. PSScriptAnalyzer: no findings in the changed files, which are ASCII.
+- **Live:** Saturday's net-new deploy and destroy.
+
+**Risks.**
+
+- The bound, 5 minutes, is more than twice the 2 minutes after which Fabric listed no endpoint live. A slower Fabric ends in the **Warning**, as before, now with a fix that says why, and a second run finishes.
+- A destroy with a control workspace now waits until Fabric no longer lists its endpoint, at most about 2 minutes live, before the rest of its parts.
