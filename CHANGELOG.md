@@ -2,6 +2,22 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [2026-12-02] - Dependency and security updates
+
+**Dependency updates** (Dependabot alerts 15, 17, and 18, and pull requests #54 and #75): the Insights app's glob and minimatch advisories are fixed, CI's .NET and CodeQL actions and the workload generator's minor and patch NuGet updates are taken, and Dependabot stops offering .NET 11 for the runner. Every version in this release installs through the npm and NuGet feeds that corporate PCs use. tar's alerts, 19 and 20, wait for a release of their own: their only fix, tar 8, isn't on those feeds yet, nor is the fix for cross-spawn's critical advisory, a development dependency of ESLint ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)).
+
+**How to update:** run `./scripts/deploy.ps1`, as for any update: nothing to set, and no new permission, resource, or meter. It builds the runner again and sends it to the VMs, and its Insights app step installs the new lock files and publishes the app again.
+
+### Security
+
+- **The Insights app's glob and minimatch** ([GHSA-qxr8-q827-836c](https://github.com/advisories/GHSA-qxr8-q827-836c), moderate, in glob 13.0.5 to 14.0.5; [GHSA-cf2h-pxjq-68xw](https://github.com/advisories/GHSA-cf2h-pxjq-68xw), high, in minimatch 11.0.0 to 11.0.6; and [GHSA-c859-jr93-m5j4](https://github.com/advisories/GHSA-c859-jr93-m5j4) and [GHSA-hqmv-qgp3-jx75](https://github.com/advisories/GHSA-hqmv-qgp3-jx75), moderate, in minimatch to 11.0.7): the app's overrides move to glob 14.0.6 and minimatch 11.0.9, each over its advisories' whole range, and the functions' lock resolves the same two within rimraf's `^14.0.3`. All are development dependencies; the Rayfin CLI's packaging for `rayfin up` loads glob. `src/test/overrides.test.ts` runs that packaging, the CLI's own glob call, and ESLint's matching with them, offline.
+
+### Changed
+
+- **CI's actions:** `actions/setup-dotnet` 6.1.0 (from 6.0.0) and `github/codeql-action` 4.39.5 (from 4.39.1), pinned by commit SHA and recorded in `config/versions.json`, the composite `demo-setup` action's setup-dotnet included (#54).
+- **The workload generator's NuGet packages,** minor and patch only (#75): System.Security.Cryptography.Pkcs 10.0.15, which the runner ships, and, for its tests, Microsoft.SqlServer.TransactSql.ScriptDom 180.154.0, Microsoft.NET.Test.Sdk 18.12.0, and xunit.v3 4.0.3. Microsoft.Data.SqlClient 8, Npgsql 11, and System.CommandLine 3 are majors, left for a release with a live test of their own; JsonSchema.Net 9.7.1 comes once the feeds offer it.
+- **Dependabot:** no major update of the runner's .NET SDK or its Docker images, which keeps it on .NET 10 LTS ([ADR 0010](docs/adr/0010-workload-generator-technology.md)), and NuGet's majors in a pull request of their own, apart from its minor and patch updates.
+
 ## [2026-11-30] - The what-if on a stopped demo
 
 **`deploy.ps1 -WhatIf` on a stopped demo** (live, 2026-11-30): the preview ended with 3 **Fails** on the owner's stopped environment, whose plain `deploy.ps1` was **DONE**. It now ends without one, and stays read-only.

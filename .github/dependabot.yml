@@ -15,16 +15,25 @@ updates:
     directory: /workload-generator
     schedule:
       interval: weekly
+    # Majors in their own pull request, so one that needs a live test never holds back the safe updates.
     groups:
-      nuget:
+      nuget-minor-patch:
         patterns: ["*"]
+        update-types: ["minor", "patch"]
+      nuget-major:
+        patterns: ["*"]
+        update-types: ["major"]
     commit-message:
       prefix: "build"
 
+  # The runner stays on .NET 10 LTS (ADR 0010): no major SDK or image updates.
   - package-ecosystem: dotnet-sdk
     directory: /workload-generator
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "build"
 
@@ -32,6 +41,9 @@ updates:
     directory: /workload-generator
     schedule:
       interval: weekly
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     commit-message:
       prefix: "build"
 
