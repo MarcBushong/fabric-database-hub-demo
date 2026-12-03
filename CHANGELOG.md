@@ -2,6 +2,16 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [2026-12-03] - Ask relay security update
+
+**The Ask relay's WebSocket library** (Dependabot alert 21): the Insights app's chat relay ran ws 8.22.2, which answers every Ping frame on its `/chat` WebSocket with an automatic Pong and keeps those answers in memory, without bound, while the client doesn't read them ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), high). The relay is reachable from the internet, through its Container App's ingress, so one client could exhaust its memory and stop it. Its new image runs ws 8.23.0, which bounds them.
+
+**How to update:** run `./scripts/deploy.ps1`, or `./scripts/configure-fabric-app.ps1`, which updates the relay: nothing to set, and no new permission, resource, or meter. Either deploys the relay's new image, which `config/versions.json` pins (`askRelay.image`); until then, the relay keeps running its earlier image.
+
+### Security
+
+- **The Ask relay's ws 8.23.0** ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), high, in ws 8.0.0 to 8.22.x): ws now ends a connection once 60 of its automatic Pongs wait to be sent (`maxPendingAutoPongs`, at its default). Nothing else changes for the relay: it pings the browser itself, and answers the page's `ping` message with its own `pong` message, neither of which the limit counts. The image built from 1e384fb2 is pinned, `ask-relay@sha256:af56b00b8970`.
+
 ## [2026-12-02] - Dependency and security updates
 
 **Dependency updates** (Dependabot alerts 15, 17, and 18, and pull requests #54 and #75): the Insights app's glob and minimatch advisories are fixed, CI's .NET and CodeQL actions and the workload generator's minor and patch NuGet updates are taken, and Dependabot stops offering .NET 11 for the runner. Every version in this release installs through the npm and NuGet feeds that corporate PCs use. tar's alerts, 19 and 20, wait for a release of their own: their only fix, tar 8, isn't on those feeds yet, nor is the fix for cross-spawn's critical advisory, a development dependency of ESLint ([GHSA-ghv9-86vm-4v8m](https://github.com/advisories/GHSA-ghv9-86vm-4v8m)).
