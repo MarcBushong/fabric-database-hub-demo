@@ -8,11 +8,11 @@
   <ItemGroup>
     <!-- Azure.Identity was already in the graph through Microsoft.Data.SqlClient.Extensions.Azure; T4 (Phase 24) uses its managed identity credential directly for PostgreSQL tokens. -->
     <PackageVersion Include="Azure.Identity" Version="1.21.0" />
-    <PackageVersion Include="Microsoft.Data.SqlClient" Version="7.1.1" />
-    <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="7.1.1" />
+    <PackageVersion Include="Microsoft.Data.SqlClient" Version="8.0.0" />
+    <PackageVersion Include="Microsoft.Data.SqlClient.Extensions.Azure" Version="8.0.0" />
     <!-- T4, Azure Database for PostgreSQL flexible server (Phase 24, ADR 0019). -->
-    <PackageVersion Include="Npgsql" Version="10.0.3" />
-    <PackageVersion Include="System.CommandLine" Version="2.0.14" />
+    <PackageVersion Include="Npgsql" Version="11.0.0" />
+    <PackageVersion Include="System.CommandLine" Version="3.0.0" />
   </ItemGroup>
 
   <ItemGroup Label="Transitive pins">
