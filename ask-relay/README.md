@@ -39,7 +39,7 @@ One JSON line per event on the container's console (`az containerapp logs show`)
 
 Every route but `/healthz` serves only the origins in `ALLOWED_ORIGINS`: the app's hosting origin, which `configure-fabric-app.ps1` sets after each deployment of the app. Requests are rate-limited per client, and messages, tools, and results have size limits.
 
-A client is the address Container Apps' ingress appends as the last `X-Forwarded-For` entry, never one the client wrote. It holds at most 4 sockets and runs one new Copilot check (`/auth/copilot`) at a time, 4 in all. A socket must send its `start` within 10 seconds; only started conversations count against `MAX_SESSIONS`, and a start that fails closes its socket. The relay reads request paths as text, and it logs an unexpected error instead of exiting.
+A client is the address Container Apps' ingress appends as the last `X-Forwarded-For` entry, never one the client wrote. It holds at most 4 sockets and runs one new Copilot check (`/auth/copilot`) at a time, 4 in all. A socket must send its `start` within 10 seconds; only started conversations count against `MAX_SESSIONS`, and a start that fails closes its socket. A socket that sends WebSocket Ping frames but stops reading the answers is closed once 60 of the relay's automatic Pongs wait to be sent (ws 8.23.0's `maxPendingAutoPongs`, at its default, since 2026-12-03). The relay reads request paths as text, and it logs an unexpected error instead of exiting.
 
 ### Settings
 
