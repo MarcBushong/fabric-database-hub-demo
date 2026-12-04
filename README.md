@@ -6,6 +6,30 @@ A low-cost, repeatable customer demo of **Microsoft Fabric Database Hub**, gener
 
 > **What's generally available, and what's a preview:** Database Hub is generally available (2026-11-17): its estate, performance, security, and optimization views, its real-time dashboards for SQL, PostgreSQL, and Cosmos DB, its SSMS and VS Code entry points, bulk monitoring enablement, and its CLI skill. Copilot, Database Agents, alerts, and SQL Server on Azure VM monitoring are still previews, as are unified inventory, the Arc SQL monitoring setting, the telemetry endpoint, and Fabric Apps, and they can change. Database Hub's own views need no Fabric capacity; Copilot, custom alerts, shared dashboards, and the demo's notebooks and app do. This repo uses only documented interfaces, with one narrow, read-only exception: the Insights app's live estate. It says plainly what's manual, unsupported, or not yet proven ([limitations](docs/limitations.md#preview-disclosures)).
 
+## How it works
+
+```mermaid
+flowchart LR
+  T2["T2: on-premises SQL Server<br/>(simulated)"] --> ARC["Azure Arc<br/>SQL Server extension"]
+  ARC -->|"telemetry"| TEL["Microsoft's telemetry store<br/>(up to 7 days)"]
+  SQL["T1: SQL Server on a VM<br/>T3: Azure SQL Database"] -->|"telemetry"| TEL
+  PGC["T4: PostgreSQL<br/>T5: Cosmos DB"] -->|"metrics"| MON["Azure Monitor"]
+  TEL --> HUB["Database Hub, live<br/>with Copilot and agents"]
+  MON --> HUB
+  OBS["RCA observer<br/>on the VMs"] -->|"evidence"| RB["Run all's runbook"]
+  MON -->|"T4, T5 metrics"| RB
+  RB --> NB["Fabric notebook<br/>at the session's end"]
+  TEL -->|"KQL"| NB
+  NB --> LAKE["OneLake<br/>Delta tables"]
+  LAKE -->|"DAX, as the viewer"| APP["Insights app<br/>and Ask, its Copilot chat"]
+```
+
+- **Out of the box:** Database Hub finds all five targets through Azure Resource Graph and shows them live, from the telemetry the SQL targets upload (T2's through Azure Arc) and Azure Monitor's metrics, with Copilot and Database Agents (previews).
+- **Added on top:** the demo deploys the targets with their monitoring on, makes T2 a simulated on-premises server connected through Arc, and runs bounded incidents, the Database Agent loop on T3 included.
+- **Net new:** Run all's session control, the Incident RCA's observer, a history in OneLake that outlasts the telemetry's 7 days, and the Insights app (Fabric Apps, a preview) with Ask, its Copilot chat.
+
+**The full run sheet,** one line per step, with where its data comes from and lands and how it signs in: [how it works](docs/how-it-works.md).
+
 ## Quick start
 
 1. **Sign in:** `az login` (in a codespace or a container, `az login --use-device-code`). You sign in; the scripts never do.
@@ -255,6 +279,7 @@ Then it checks that nothing of the environment is left (`DESTROY.RESIDUAL`, [cle
 - **What's automated, what's manual, and why:** [automated vs manual](docs/automation-support-matrix.md#automated-vs-manual) and the [automation support matrix](docs/automation-support-matrix.md).
 - **Every prerequisite and how it's checked:** [prerequisites](docs/prerequisites.md#each-prerequisite-and-how-its-checked), [permissions](docs/permissions.md), and the [settings](docs/configuration.md).
 - **The parts at a glance, with a diagram:** [architecture](docs/architecture.md#at-a-glance) and the [decisions (ADRs)](docs/adr/README.md).
+- **How a demo runs, step by step,** with what's Database Hub's own, each step's data path, and its sign-in: [how it works](docs/how-it-works.md).
 - **What fills each Database Hub visual, when, and the baseline run:** [Database Hub's visuals](docs/database-hub-visuals.md).
 - **Presenting:** [presentation surfaces](docs/presentation.md), the [demo walkthrough](docs/demo-walkthrough.md), and its [DBA moments in a Run all session](docs/demo-walkthrough.md#the-dba-moments-in-a-run-all-session).
 - **Database Agents for T3, the one-time setup the Database Agent beat requires:** [step by step](docs/database-agents.md).

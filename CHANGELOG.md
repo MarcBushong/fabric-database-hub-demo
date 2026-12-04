@@ -2,6 +2,17 @@
 
 All notable changes to this project are recorded here. The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and each release is a dated merge to `main`.
 
+## [2026-12-04] - How it works
+
+**How it works, on one page** ([docs/how-it-works.md](docs/how-it-works.md)): a run sheet for showing the demo, one line per step, with what's Database Hub's own and what the demo adds or built, where each step's data comes from, how it's queried and moved, where it lands, and how it signs in; then how the data travels, in three versions: an elevator pitch, a non-technical story, and a DBA's walkthrough. The README now opens with its data-flow diagram and three lines: what Database Hub does out of the box, what the demo adds on top, and what's net new.
+
+**How to update:** nothing to run: documentation only, with no change to what's deployed.
+
+### Added
+
+- **`docs/how-it-works.md`:** the diagram, the 13-step run sheet, and the three versions, checked against the architecture, permissions, security model, walkthrough, limitations, the Incident RCA's contract, and the Insights app's guide.
+- **The README's "How it works":** between the introduction and Quick start, with a link to the page, which the Documentation section lists too.
+
 ## [2026-12-03] - Ask relay security update
 
 **The Ask relay's WebSocket library** (Dependabot alert 21): the Insights app's chat relay ran ws 8.22.2, which answers every Ping frame on its `/chat` WebSocket with an automatic Pong and keeps those answers in memory, without bound, while the client doesn't read them ([GHSA-37g9-w4hg-h9qr](https://github.com/advisories/GHSA-37g9-w4hg-h9qr), high). The relay is reachable from the internet, through its Container App's ingress, so one client could exhaust its memory and stop it. Its new image runs ws 8.23.0, which bounds them.

@@ -10357,3 +10357,38 @@ The update of the owner's environment, step 5, was still running when this was w
 - **A client that only pings:** one that sends Ping frames and reads nothing is now ended after 60 unsent Pongs; a browser never does that.
 - **ws 8.23.1** (2026-11-27, no advisory: stricter parsing of the `Sec-WebSocket-Version` header and of permessage-deflate's window bits, and two fixes for ws's client, which the relay doesn't use) comes with a later Dependabot update, once the feed has it.
 - **The image's source:** the pin is the image built from 1e384fb2, this branch's first commit. Later commits on the branch change no file the image is built from, `ask-relay/README.md` included, which the Dockerfile doesn't copy. The merge to main builds the image again, with its own digest, which nothing pins.
+
+### How it works: a run sheet and the data's path (2026-12-04)
+
+**Why.** The owner asked for a simple run sheet for showing the demo, one line per step: what to show, what Database Hub has out of the box against what the demo adds on top or built as new, where the step's data comes from, how it's queried and moved, where it lands, and how it signs in, with which permissions. He then approved a short version at the top of the README, with a data-flow diagram, and the full table on a page of its own, so Quick start stays near the top.
+
+**Work summary.**
+
+- **`docs/how-it-works.md`** (new): the data-flow diagram; the run sheet, 13 steps from Run all to Manage, with a legend for out of the box, added on top, and net new; and how the data travels, in three versions: the elevator pitch, a non-technical version, and the DBA's.
+- **`README.md`:** "How it works", between the introduction and Quick start: the same diagram (12 nodes), three lines (out of the box, added on top, net new), and a link to the page, which the Documentation section lists too.
+- **Checked against the repo's docs** (the architecture, permissions, security model, walkthrough, limitations, ADR 0031, the Incident RCA's contract, and the Insights app's guide). What the draft said that they don't, changed:
+  - The SQL telemetry's source isn't named as DMVs, since no doc says which views the extensions read: it's the instance's performance data, with the signals the architecture lists. The observer's DMVs stay, as ADR 0031 has them.
+  - Only T1, T2, and T3 upload to the telemetry store; T4 and T5 are Azure Monitor metrics.
+  - T2's egress is `*.<region>.arcdataservices.com`, and Arc onboarding uses the caller's token once, or the onboarding identity's with `assignRoles`, which the scripts then remove from the VMs.
+  - The telemetry store is outside your subscription and workspace (ADR 0031), not "at no extra cost", which no doc says.
+  - The Database Agent loop follows the walkthrough's timeline, since what Database Agents reads isn't documented, and Run all's T3 run forces the plan through Query Store.
+  - At a session's end, the control notebook passes T4's and T5's metrics to the live-activity notebook as parameters, and stages only the RCA evidence as a file.
+  - The observer keeps at most 20 MB per target, not per database, and captures detail every 5 to 15 seconds during an episode.
+  - The telemetry's latency is 3 to 15 minutes, and the first data reaches Database Hub 10 to 35 minutes after Run all; the draft's "2 to 7 minutes after a session started" was the first samples after monitoring started.
+  - Incident windows are requested and detected; blocking chains come from the DMVs, and Extended Events gives the errors, deadlocks, and escalations; Ask's tools are those the app's guide lists, so "the queries behind it" is out.
+  - The elevator pitch credits the history and the explanations to the demo, not to Fabric, and Copilot and the agent explain and recommend, while a person decides.
+  - Nothing names the identity that T1's or T2's extension uploads telemetry with, which isn't verified.
+
+**Changed files.** `README.md`, `docs/how-it-works.md` (new), `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure or Fabric.
+
+- **markdownlint:** `./tests/Invoke-StaticValidation.ps1 -Check Markdown`, markdownlint-cli2 0.23.3: 0 issues in 154 files (`STATIC.MARKDOWN` **Pass**).
+- **Pester 5.9.1,** under strict mode with the Azure CLI guard, in the suites that read Markdown: `Repo.Conventions` (123, its relative-link and fragment checks included), `Repo.NeutralWording` (3), and `Repo.Gitleaks` (8, and 3 skipped without gitleaks on `PATH`): 134 passed, 0 failed, and no unit test reached the Azure CLI.
+- **The diagrams:** both parse with mermaid 11 (`flowchart-v2`), as the architecture's do.
+
+**Risks.**
+
+- **The page restates what other docs own:** the roles, the paths, and the times. When those change, it needs the same change; each step follows a section the page links.
+- **Previews:** Copilot, Database Agents, SQL Server on Azure VM monitoring, the Arc SQL monitoring setting, the telemetry endpoint, and Fabric Apps can change; the page says so at its top.
+- **Quick start moves down** by the diagram and four lines.
