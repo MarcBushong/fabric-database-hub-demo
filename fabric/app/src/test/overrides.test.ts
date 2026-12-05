@@ -1,5 +1,5 @@
 // @vitest-environment node
-// package.json overrides four packages that the pinned Rayfin packages and ESLint bring in, for security advisories,
+// package.json overrides five packages that the pinned Rayfin packages and ESLint bring in, for security advisories,
 // with releases outside the ranges those packages declare, so this file runs their own code with each override:
 // - zod (GHSA-mrhx-c7xc-m3w5; @microsoft/rayfin-tools-common 1.36.2 wants ~4.3.6): the template manifest validation
 //   behind `rayfin init`, the only place Rayfin uses zod (the app's browser bundle has none). The expected results are
@@ -13,15 +13,17 @@
 //   and glob 13 want minimatch ^10): the CLI's ZIP packaging for `rayfin up`, which loads archiver, archiver-utils, and
 //   glob; the CLI's own glob calls; and ESLint's file and config matching, offline (2026-11-09; glob 14.0.6 and
 //   minimatch 11.0.9 since 2026-12-02).
+// - tar (GHSA-7c32-79xj-j3jp and 20 more since 2026-12-01; @microsoft/rayfin-tools-common 1.36.2 wants ~7.5.15): the
+//   template fetch's archive extraction, tar's only caller, offline (tar 8.0.2 since 2026-12-05).
 // Remove a test with its override once a Rayfin release depends on a fixed version.
 import { parseManifestFromString, validateManifest } from "@microsoft/rayfin-tools-common/_internal/templates";
 import { ESLint } from "eslint";
 import { spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { crc32, inflateRawSync } from "node:zlib";
+import { crc32, gzipSync, inflateRawSync } from "node:zlib";
 import { afterAll, describe, expect, it } from "vitest";
 
 describe("the zod override with the pinned Rayfin packages", () => {
@@ -319,4 +321,128 @@ describe("the glob and minimatch overrides with the pinned Rayfin CLI and ESLint
         expect(results.map((result) => result.filePath.replace(/\\/g, "/").replace(/^.*\/src\/test\//, "")).sort()).toEqual(["blind.ts", "color-vision.ts", "overrides.test.ts", "setup.ts"]);
         expect(results.map((result) => result.errorCount + result.warningCount)).toEqual([0, 0, 0, 0]);
     }, 120_000);
+});
+
+describe("the tar override with the pinned Rayfin packages", () => {
+    // tar's only caller in the pinned Rayfin packages is the template fetch of @microsoft/rayfin-tools-common
+    // (templates/git/fetcher.js): with no git on PATH, it downloads a public GitHub template's archive and extracts it
+    // with tar.x(), strip 1 and strict, through a filter that refuses unsafe paths and links. The CLI imports that file at
+    // every command's start. These run that code offline: git is taken off PATH, and fetch serves an archive built here,
+    // shaped like GitHub's, with its global PAX header.
+    const appRoot = resolve(import.meta.dirname, "../..");
+    const cliRoot = join(appRoot, "node_modules/@microsoft/rayfin-cli");
+    const cliMain = join(cliRoot, (JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8")) as { bin: { rayfin: string } }).bin.rayfin);
+    const work = mkdtempSync(join(tmpdir(), "rayfin-template-test-"));
+    const noGit = join(work, "no-git");
+    mkdirSync(noGit);
+    const savedPath = process.env.PATH;
+    const savedFetch = globalThis.fetch;
+
+    type Entry = { name: string; body?: string; type?: string; linkname?: string };
+    // A ustar header: octal fields, and the checksum over the block with its own field as spaces.
+    const header = (entry: Entry, size: number) => {
+        const block = Buffer.alloc(512);
+        const octal = (value: number, length: number) => value.toString(8).padStart(length - 1, "0") + "\0";
+        block.write(entry.name, 0, 100, "utf8");
+        block.write(octal(entry.type === "5" ? 0o755 : 0o644, 8), 100, 8, "ascii");
+        block.write(octal(0, 8), 108, 8, "ascii");
+        block.write(octal(0, 8), 116, 8, "ascii");
+        block.write(octal(size, 12), 124, 12, "ascii");
+        block.write(octal(1_764_633_600, 12), 136, 12, "ascii");
+        block.write(" ".repeat(8), 148, 8, "ascii");
+        block.write(entry.type ?? "0", 156, 1, "ascii");
+        block.write(entry.linkname ?? "", 157, 100, "utf8");
+        block.write("ustar\0" + "00", 257, 8, "ascii");
+        const sum = block.reduce((total, byte) => total + byte, 0);
+        block.write(octal(sum, 7) + " ", 148, 8, "ascii");
+        return block;
+    };
+    const archive = (entries: Entry[]) => {
+        const parts: Buffer[] = [];
+        for (const entry of entries) {
+            const body = Buffer.from(entry.body ?? "", "utf8");
+            parts.push(header(entry, body.length), body, Buffer.alloc((512 - (body.length % 512)) % 512));
+        }
+        parts.push(Buffer.alloc(1024));
+        return gzipSync(Buffer.concat(parts));
+    };
+    // GitHub's archives start with a global PAX header that holds the commit; a record's length counts itself.
+    const commit = "0123456789abcdef0123456789abcdef01234567";
+    const globalHeader: Entry = { name: "pax_global_header", type: "g", body: `52 comment=${commit}\n` };
+    const fetchTemplateFrom = async (bytes: Buffer) => {
+        const { fetchTemplate } = await import("@microsoft/rayfin-tools-common/_internal/templates/git");
+        const requests: string[] = [];
+        const notes: string[] = [];
+        globalThis.fetch = (async (url: string | URL | Request) => {
+            requests.push(String(url));
+            return new Response(new Uint8Array(bytes), { status: 200, headers: { "content-length": String(bytes.length) } });
+        }) as typeof fetch;
+        process.env.PATH = noGit;
+        try {
+            const dir = await fetchTemplate({ url: "https://github.com/contoso/insights-template", ref: "v1" }, { onArchiveFallback: (note) => notes.push(note) });
+            return { dir, requests, notes };
+        } finally {
+            globalThis.fetch = savedFetch;
+            process.env.PATH = savedPath;
+        }
+    };
+
+    afterAll(() => rmSync(work, { recursive: true, force: true }));
+
+    it("is the version package.json overrides", () => {
+        const overrides = (JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")) as { overrides: Record<string, string> }).overrides;
+        expect((JSON.parse(readFileSync(join(appRoot, "node_modules/tar/package.json"), "utf8")) as { version: string }).version).toBe(overrides["tar"]);
+    });
+
+    it("loads with the CLI, which imports it at every command's start", async () => {
+        const run = await new Promise<CliRun>((done, fail) => {
+            const child = spawn(process.execPath, [cliMain, "--version"], { cwd: work, env: { ...process.env, RAYFIN_CONFIG_DIR: join(work, "config"), RAYFIN_TELEMETRY_OPTOUT: "1", NO_COLOR: "1" }, stdio: ["ignore", "pipe", "pipe"] });
+            let stdout = "";
+            let stderr = "";
+            child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+            child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+            child.on("error", fail);
+            child.on("close", (code) => done({ code, stdout, stderr }));
+        });
+        expect(run.code, run.stderr).toBe(0);
+        // "1.36.2 (built ...)": the version, then when it was built.
+        expect(run.stdout.trim().split(" ")[0]).toBe((JSON.parse(readFileSync(join(cliRoot, "package.json"), "utf8")) as { version: string }).version);
+    }, 120_000);
+
+    it("extracts a GitHub template's archive without its top folder when git isn't on PATH", async () => {
+        const { dir, requests, notes } = await fetchTemplateFrom(
+            archive([
+                globalHeader,
+                { name: "insights-template-1/", type: "5" },
+                { name: "insights-template-1/rayfin/", type: "5" },
+                { name: "insights-template-1/rayfin/rayfin.yml", body: "name: insights\n" },
+                { name: "insights-template-1/src/", type: "5" },
+                { name: "insights-template-1/src/App.tsx", body: "export const App = () => null;\n" },
+            ]),
+        );
+        try {
+            expect(requests).toEqual(["https://github.com/contoso/insights-template/archive/v1.tar.gz"]);
+            expect(notes).toHaveLength(1);
+            expect(readFileSync(join(dir, "rayfin/rayfin.yml"), "utf8")).toBe("name: insights\n");
+            expect(readFileSync(join(dir, "src/App.tsx"), "utf8")).toBe("export const App = () => null;\n");
+            expect(readdirSync(dir).sort()).toEqual(["rayfin", "src"]);
+        } finally {
+            rmSync(dir, { recursive: true, force: true });
+        }
+    });
+
+    it("refuses an entry that leaves the template's folder, and a link, and keeps nothing", async () => {
+        const escape = `rayfin-template-escape-${process.pid}.txt`;
+        for (const [entry, message] of [
+            [{ name: `insights-template-1/../../${escape}`, body: "out\n" }, /Unsafe path in GitHub template archive/],
+            [{ name: "insights-template-1/link", type: "2", linkname: "../../outside" }, /Unsupported link in GitHub template archive/],
+            [{ name: "insights-template-1/hard", type: "1", linkname: "insights-template-1/src/App.tsx" }, /Unsupported link in GitHub template archive/],
+        ] as const) {
+            const before = readdirSync(tmpdir()).filter((name) => name.startsWith("rayfin-template-")).sort();
+            await expect(fetchTemplateFrom(archive([globalHeader, { name: "insights-template-1/", type: "5" }, entry]))).rejects.toThrow(message);
+            expect(readdirSync(tmpdir()).filter((name) => name.startsWith("rayfin-template-")).sort()).toEqual(before);
+            expect(existsSync(join(tmpdir(), escape))).toBe(false);
+            expect(existsSync(resolve(tmpdir(), "..", escape))).toBe(false);
+        }
+    });
 });
