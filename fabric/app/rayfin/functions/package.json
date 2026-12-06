@@ -16,6 +16,7 @@
     "typescript": "5.9.3"
   },
   "overrides": {
+    "tar": "8.0.2",
     "zod": "4.6.7"
   }
 }

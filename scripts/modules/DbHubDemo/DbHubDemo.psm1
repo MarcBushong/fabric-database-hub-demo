@@ -73,6 +73,16 @@ $script:TokenResourceAlternates = @{
 }
 $script:DemoTokenResourceInUse = @{}
 
+# When the other spelling's cached token is refused too (live, 2026-12-03: both of the Azure CLI's cached Microsoft Graph
+# tokens predated the tenant's sign-in policies, and Microsoft Graph refused both with TokenCreatedWithOutdatedPolicies),
+# Get-DemoAccessToken -ApplicationScope asks for the audience's application ID scope, a third key in the Azure CLI's
+# cache, so the CLI issues a token from its sign-in under the current policies; live, Microsoft Graph accepted it.
+# Microsoft Graph's application ID: https://learn.microsoft.com/graph/permissions-reference
+$script:TokenResourceScopes = @{
+    'https://graph.microsoft.com'  = '00000003-0000-0000-c000-000000000000/.default'
+    'https://graph.microsoft.com/' = '00000003-0000-0000-c000-000000000000/.default'
+}
+
 # 2026-11-16 live finding: the Azure CLI hands back its cached token until about 5 minutes before it expires, so a step that
 # holds a Fabric or Power BI token across a long wait can send it expired. Each one Get-DemoFabricToken and
 # Get-DemoPowerBIToken issued is recorded here, keyed by the SecureString itself (never its value), with where it came from

@@ -15,6 +15,10 @@ updates:
     directory: /workload-generator
     schedule:
       interval: weekly
+    # deploy.ps1 restores through corporate NuGet feeds that serve a new version about 7 days after its release, so a
+    # version update waits 8 days. Cooldown never delays a security update.
+    cooldown:
+      default-days: 8
     # Majors in their own pull request, so one that needs a live test never holds back the safe updates.
     groups:
       nuget-minor-patch:
@@ -31,6 +35,10 @@ updates:
     directory: /workload-generator
     schedule:
       interval: weekly
+    # The same 8 days as NuGet's: a .NET release ships its SDK and its NuGet packages, such as
+    # System.Security.Cryptography.Pkcs, the same day.
+    cooldown:
+      default-days: 8
     ignore:
       - dependency-name: "*"
         update-types: ["version-update:semver-major"]

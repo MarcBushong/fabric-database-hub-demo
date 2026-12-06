@@ -548,7 +548,8 @@ function Invoke-DemoDestroyExtra {
     <#
     .SYNOPSIS
     Deletes what Get-DemoDestroyExtraPlan found to be this environment's, in this order: the Fabric workspaces (the
-    control's with its managed private endpoint, then the demo's), the session control's role assignments and roles,
+    control's with its managed private endpoint, once Fabric has deleted the endpoint, at most 5 minutes later; then the
+    demo's: Remove-DemoFabricWorkspaceWithEndpoint), the session control's role assignments and roles,
     then its resources (Remove-DemoActivityControlRole, Remove-DemoActivityControlResource, as setup-activity-control.ps1
     -Remove), and the security group. Returns DESTROY.FABRIC.CONTROL, DESTROY.FABRIC.WORKSPACE, DESTROY.CONTROL,
     DESTROY.CONTROL.ROLES, DESTROY.CONTROL.RESOURCES, and DESTROY.ENTRA.GROUP. Each part's error is that part's Warning;
@@ -567,7 +568,6 @@ function Invoke-DemoDestroyExtra {
     $results = [System.Collections.Generic.List[object]]::new()
     $subscriptionId = [string]$Config['subscriptionId']
     $fabricDoc = 'https://learn.microsoft.com/rest/api/fabric/core/workspaces/delete-workspace'
-    $base = $script:FabricApiBaseUri
     $part = {
         param([string] $CheckId, [scriptblock] $Body)
         try {
@@ -609,18 +609,21 @@ function Invoke-DemoDestroyExtra {
                 }
                 return (New-DemoResult -CheckId $kind.CheckId -Area 'teardown' -Target 'fabric' -Status 'Not selected' -Message ('The Fabric workspace "{0}" stays: {1}.' -f $workspace.Name, $workspace.Reason) -Evidence ([ordered]@{ workspace = $workspace.Name; items = @($workspace.Items); foreign = @($workspace.Foreign) }) -Remediation 'If it''s yours to delete, delete it in Fabric (Workspace settings > Remove this workspace).' -DocUrl $fabricDoc)
             }
-            $endpoints = Get-DemoActivityControlFabricList -Uri ('{0}/workspaces/{1}/managedPrivateEndpoints' -f $base, $workspace.Id) -Token $fabric.Token
-            foreach ($endpoint in @($endpoints.Items)) {
-                $null = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/workspaces/{1}/managedPrivateEndpoints/{2}' -f $base, $workspace.Id, [string](Get-DemoMemberValue -InputObject $endpoint -Name 'id')) -Token $fabric.Token
+            # Its managed private endpoints first, which Fabric deletes in the background: the workspace waits for them,
+            # at most 5 minutes (live, 2026-12-02: deleted at once, Fabric refused it with WorkspaceContainsManagedEndpoints).
+            $removal = Remove-DemoFabricWorkspaceWithEndpoint -WorkspaceId $workspace.Id -Token $fabric.Token
+            if ($removal.Deleted) {
+                $note = if ($removal.Endpoints -gt 0) { ' and its {0} managed private endpoint(s)' -f $removal.Endpoints } else { '' }
+                return (New-DemoResult -CheckId $kind.CheckId -Area 'teardown' -Target 'fabric' -Status 'Pass' -Message ('Deleted the Fabric workspace "{0}"{1}: {2}.' -f $workspace.Name, $note, $(if (@($workspace.Items).Count) { ($workspace.Items -join ', ') } else { 'it was empty' })) -Evidence ([ordered]@{ workspace = $workspace.Name; workspaceId = $workspace.Id; items = @($workspace.Items); waitedSeconds = $removal.WaitedSeconds }) -DocUrl $fabricDoc)
             }
-            $delete = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/workspaces/{1}' -f $base, $workspace.Id) -Token $fabric.Token
-            if ($delete.StatusCode -in 200, 204, 404) {
-                $note = if (@($endpoints.Items).Count -gt 0) { ' and its {0} managed private endpoint(s)' -f @($endpoints.Items).Count } else { '' }
-                return (New-DemoResult -CheckId $kind.CheckId -Area 'teardown' -Target 'fabric' -Status 'Pass' -Message ('Deleted the Fabric workspace "{0}"{1}: {2}.' -f $workspace.Name, $note, $(if (@($workspace.Items).Count) { ($workspace.Items -join ', ') } else { 'it was empty' })) -Evidence ([ordered]@{ workspace = $workspace.Name; workspaceId = $workspace.Id; items = @($workspace.Items) }) -DocUrl $fabricDoc)
+            $delete = $removal.Response
+            $errorText = $removal.Error
+            if (@($removal.EndpointErrors).Count) {
+                $errorText = '{0} (its managed private endpoints: {1})' -f $errorText, (@($removal.EndpointErrors) -join '; ')
             }
-            $errorText = Get-DemoFabricErrorText -Response $delete
-            $fix = if ((Get-DemoFabricListFailureKind -StatusCode $delete.StatusCode -ErrorText $errorText) -eq 'CapacityInactive') { 'Its Fabric capacity is paused: resume it (or ask its administrator), then run ./scripts/destroy.ps1 again.' } elseif ($delete.StatusCode -in 401, 403) { 'Deleting a workspace needs its Admin role: ask one of its admins, or delete it in Fabric yourself (Workspace settings > Remove this workspace).' } else { 'Run ./scripts/destroy.ps1 again: it finishes the Fabric part.' }
-            return (New-DemoResult -CheckId $kind.CheckId -Area 'teardown' -Target 'fabric' -Status 'Warning' -Message ('The Fabric workspace "{0}" couldn''t be deleted: {1}' -f $workspace.Name, $errorText) -Remediation $fix -DocUrl $fabricDoc)
+            $why = if ($removal.StillDeleting) { ' Fabric was still deleting its managed private endpoints after {0} seconds.' -f $removal.WaitedSeconds } else { '' }
+            $fix = if ((Get-DemoFabricListFailureKind -StatusCode $delete.StatusCode -ErrorText $errorText) -eq 'CapacityInactive') { 'Its Fabric capacity is paused: resume it (or ask its administrator), then run ./scripts/destroy.ps1 again.' } elseif ($delete.StatusCode -in 401, 403) { 'Deleting a workspace needs its Admin role: ask one of its admins, or delete it in Fabric yourself (Workspace settings > Remove this workspace).' } elseif ($removal.StillDeleting) { 'Fabric deletes a workspace''s managed private endpoints in the background: run ./scripts/destroy.ps1 again in a few minutes; it finishes the Fabric part.' } else { 'Run ./scripts/destroy.ps1 again: it finishes the Fabric part.' }
+            return (New-DemoResult -CheckId $kind.CheckId -Area 'teardown' -Target 'fabric' -Status 'Warning' -Message ('The Fabric workspace "{0}" couldn''t be deleted: {1}{2}' -f $workspace.Name, $errorText, $why) -Evidence ([ordered]@{ workspace = $workspace.Name; workspaceId = $workspace.Id; waitedSeconds = $removal.WaitedSeconds; stillDeleting = $removal.StillDeleting }) -Remediation $fix -DocUrl $fabricDoc)
         }
     }
 

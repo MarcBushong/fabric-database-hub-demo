@@ -1276,6 +1276,240 @@ Describe 'Resolve-DemoFabricAppOperator' {
         $result.status | Should -Be 'Fail'
         @($result.evidence['operators']).Count | Should -Be 0
     }
+
+    Context 'when the operators can''t be read: the app keeps exactly the list it has (2026-12-03, found live)' {
+        BeforeAll {
+            $script:appItemId = '5a5a5a5a-0000-0000-0000-000000000000'
+            # A deploy stage whose deployment record names the app item, as rayfin up leaves it; none with -ItemId ''.
+            $script:newOperatorStage = {
+                param([string] $ItemId = $script:appItemId)
+                $stage = Join-Path -Path $TestDrive -ChildPath ('ops-{0}' -f [guid]::NewGuid().ToString('n'))
+                $null = New-Item -ItemType Directory -Path (Join-Path -Path $stage -ChildPath 'rayfin') -Force
+                if ($ItemId) {
+                    $record = @{ active = 'dbhub'; deployments = @{ dbhub = @{ itemName = 'APP_DatabaseHub_Insights'; fabricItemId = $ItemId; fabricWorkspaceId = '11111111-1111-1111-1111-111111111111'; fabricTenantId = '00000000-0000-0000-0000-000000000000' } } }
+                    $file = Join-Path -Path $stage -ChildPath 'rayfin/.deployments.json'
+                    Set-Content -LiteralPath $file -Value ($record | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+                    Set-TestDotItemHidden $file
+                }
+                return $stage
+            }
+            $script:keptOperators = @(
+                [ordered]@{ objectId = 'A0000000-0000-0000-0000-000000000000'; names = @('DBA1@contoso.example') },
+                [ordered]@{ objectId = 'b0000000-0000-0000-0000-000000000000'; names = @('dba2@contoso.example', 'dba.two@contoso.example') }
+            )
+            # Records a list as configure-fabric-app.ps1 does after a deploy; the resource group's tag is $script:operatorTag.
+            $script:recordOperators = {
+                param([string] $Stage, [object[]] $Operator = $script:keptOperators)
+                Update-DemoFabricAppOperatorRecord -Config $script:operatorConfig -StagePath $Stage -Outcome Deployed -Operator $Operator -ResolvedUtc '2026-12-01T15:04:05Z' -Guarded -Confirm:$false
+            }
+            # Microsoft Graph's refusal of each token the Azure CLI gave without interaction, both cached spellings and one
+            # for its application ID scope (Invoke-DemoRestRequest), after a sign-in policy change, as live on 2026-12-03.
+            $script:caeRefusal = [pscustomobject]@{ ExitCode = 1; StdOut = ''; StatusCode = 401; StdErr = 'HTTP 401 on GET https://graph.microsoft.com/v1.0/me: {"error":{"code":"InvalidAuthenticationToken","message":"Continuous access evaluation resulted in challenge with result: InteractionRequired and code: TokenCreatedWithOutdatedPolicies"}}'; Challenge = 'Claims challenge (Continuous Access Evaluation) on the cached token, and the request failed again with one fresh token. Then it failed again with a token for Microsoft Graph''s application ID scope.'; Authenticate = 'Bearer error="insufficient_claims"' }
+        }
+
+        BeforeEach {
+            $script:operatorTag = ''
+            Mock -ModuleName DbHubDemo -CommandName Set-DemoDeploymentState -MockWith { $script:operatorTag = [string]$Value['AppOperators'] }
+            Mock -ModuleName DbHubDemo -CommandName Get-DemoDeploymentState -MockWith { [pscustomobject]@{ Exists = $true; AppOperators = $script:operatorTag; Tags = @{} } }
+        }
+
+        It 'keeps them when Microsoft Graph refuses who you are, names the Continuous Access Evaluation claims challenge, and says the cached tokens stay refused until they expire, or a new az login' {
+            $stage = & $script:newOperatorStage
+            & $script:recordOperators $stage | Should -Be 'Recorded'
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith { $script:caeRefusal }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.status | Should -Be 'Warning'
+            $result.message | Should -Match '^Microsoft Graph refused the Azure CLI''s tokens for who you are with a Continuous Access Evaluation claims challenge \(InteractionRequired, TokenCreatedWithOutdatedPolicies\), a new one for Microsoft Graph''s application ID scope too: '
+            $result.message | Should -Match 'its cached Microsoft Graph tokens were issued before your tenant''s current sign-in policies, so they stay refused until they expire, and a new az login clears them at once\. The app keeps the 2 operators it has, as Microsoft Graph listed them on 2026-12-01 at 15:04 UTC, so Manage works as before; they weren''t read again\.$'
+            $result.remediation | Should -Match '^Run az login yourself, as the configured azureAccount'
+            $result.remediation | Should -Match 'Without a new az login, runs are refused the same way until those cached tokens expire\.$'
+            $result.evidence['kept'] | Should -BeTrue
+            $result.evidence['claimsChallenge'] | Should -Be 'TokenCreatedWithOutdatedPolicies'
+            ([datetime]$result.evidence['resolvedUtc']).ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) | Should -Be '2026-12-01T15:04:05Z'
+            $operators = @($result.evidence['operators'])
+            @($operators | ForEach-Object { $_['objectId'] }) | Should -Be @('a0000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000')
+            $operators[0]['names'] | Should -Be @('dba1@contoso.example')
+            $operators[1]['names'] | Should -Be @('dba2@contoso.example', 'dba.two@contoso.example')
+            @($operators | ForEach-Object { $_['source'] }) | Should -Be @('kept', 'kept')
+
+            # Another claims challenge isn't named as this one; the app still keeps its list.
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StatusCode = 401; StdErr = 'HTTP 401: Continuous access evaluation resulted in challenge with result: InteractionRequired and code: LocationConditionEvaluationSatisfied' } }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.status | Should -Be 'Warning'
+            $result.message | Should -Match '^Microsoft Graph didn''t say who you are \(HTTP 401: .*LocationConditionEvaluationSatisfied\)\. The app keeps the 2 operators it has'
+            $result.evidence['claimsChallenge'] | Should -Be ''
+            $result.remediation | Should -Be 'Sign in with az login as the configured azureAccount, then run ./scripts/deploy.ps1 again.'
+
+            # The challenge after no token for the scope: named without it.
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StatusCode = 401; StdErr = $script:caeRefusal.StdErr; Challenge = 'Claims challenge (Continuous Access Evaluation) on the cached token, and the Azure CLI gave no fresh token without interaction: AADSTS50076' } }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.message | Should -Match '^Microsoft Graph refused the Azure CLI''s tokens for who you are with a Continuous Access Evaluation claims challenge \(InteractionRequired, TokenCreatedWithOutdatedPolicies\): its cached Microsoft Graph tokens'
+            $result.evidence['claimsChallenge'] | Should -Be 'TokenCreatedWithOutdatedPolicies'
+
+            # Nothing to keep: none, as before, with the challenge's fix.
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith { $script:caeRefusal }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath (& $script:newOperatorStage -ItemId '')
+            $result.status | Should -Be 'Fail'
+            $result.message | Should -Match 'TokenCreatedWithOutdatedPolicies\).* Nothing confirms which operators the app has \(this copy''s deploy stage has no record of the app''s deployment, as before its first deploy\), so it''s deployed with none, and Manage is read-only for everyone\.$'
+            $result.remediation | Should -Match '^Run az login yourself'
+            @($result.evidence['operators']).Count | Should -Be 0
+        }
+
+        It 'deploys with none, and says why, when nothing confirms the list the app has: <Case>' -ForEach @(
+            @{ Case = 'no deployment record in the stage'; Item = $false; Record = $false; Empty = $false; Tag = 'same'; Match = 'Nothing confirms which operators the app has \(this copy''s deploy stage has no record of the app''s deployment, as before its first deploy\)' }
+            @{ Case = 'no record of its operators'; Item = $true; Record = $false; Empty = $false; Tag = 'same'; Match = 'Nothing confirms which operators the app has \(no deploy from this copy recorded which operators the app has: ' }
+            @{ Case = 'the tag names another list'; Item = $true; Record = $true; Empty = $false; Tag = 'other'; Match = 'Nothing confirms which operators the app has \(the demo resource group''s DbHubAppOperators tag names another list: ' }
+            @{ Case = 'the tag is empty'; Item = $true; Record = $true; Empty = $false; Tag = 'empty'; Match = 'Nothing confirms which operators the app has \(the demo resource group''s DbHubAppOperators tag, which confirms the list, is empty: ' }
+            @{ Case = 'the tag can''t be read'; Item = $true; Record = $true; Empty = $false; Tag = 'unreadable'; Match = 'Nothing confirms which operators the app has \(the demo resource group''s tags couldn''t be read: ARM said no\)' }
+            @{ Case = 'its last deploy had none'; Item = $true; Record = $true; Empty = $true; Tag = 'same'; Match = '^Microsoft Graph didn''t say who you are \(HTTP 401: InvalidAuthenticationToken\)\. Its last deploy had no operators either, so it''s deployed with none, and Manage stays read-only for everyone\.$' }
+        ) {
+            $stage = & $script:newOperatorStage -ItemId $(if ($Item) { $script:appItemId } else { '' })
+            if ($Record) {
+                $list = @(if (-not $Empty) { $script:keptOperators })
+                & $script:recordOperators $stage $list | Should -Be 'Recorded'
+            }
+            switch ($Tag) {
+                'other' { $script:operatorTag = 'f' * 64 }
+                'empty' { $script:operatorTag = '' }
+                'unreadable' { Mock -ModuleName DbHubDemo -CommandName Get-DemoDeploymentState -MockWith { throw 'ARM said no' } }
+            }
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'HTTP 401: InvalidAuthenticationToken'; StatusCode = 401 } }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.status | Should -Be 'Fail'
+            $result.message | Should -Match $Match
+            @($result.evidence['operators']).Count | Should -Be 0
+            $result.evidence['kept'] | Should -BeFalse
+            $result.evidence['keptReason'] | Should -Not -BeNullOrEmpty
+            $result.remediation | Should -Be 'Sign in with az login as the configured azureAccount, then run ./scripts/deploy.ps1 again.'
+        }
+
+        It 'keeps exactly that list when the group''s members can''t be read, never adding you; you alone only when its last deploy had none' {
+            $stage = & $script:newOperatorStage
+            & $script:recordOperators $stage | Should -Be 'Recorded'
+            Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRestRequest -MockWith {
+                if ($Uri -match '/me\?') { return (& $script:answer @{ id = 'd0000000-0000-0000-0000-000000000000'; userPrincipalName = 'deployer@contoso.example' }) }
+                [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Forbidden: Insufficient privileges'; StatusCode = 403 }
+            }
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.status | Should -Be 'Warning'
+            $result.message | Should -BeExactly 'The admin group''s members couldn''t be read (Forbidden: Insufficient privileges). The app keeps the 2 operators it has, as Microsoft Graph listed them on 2026-12-01 at 15:04 UTC, so Manage works as before; they weren''t read again. You aren''t one of them, so Manage stays read-only for you until the group''s members can be read.'
+            @($result.evidence['operators'] | ForEach-Object { $_['objectId'] }) | Should -Be @('a0000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000')
+            $result.evidence['kept'] | Should -BeTrue
+            $result.remediation | Should -Match 'every deploy refreshes the list'
+
+            # A list with you in it: the same list, and no note.
+            $stage = & $script:newOperatorStage
+            & $script:recordOperators $stage @($script:keptOperators + [ordered]@{ objectId = 'd0000000-0000-0000-0000-000000000000'; names = @('deployer@contoso.example') }) | Should -Be 'Recorded'
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            @($result.evidence['operators']).Count | Should -Be 3
+            $result.message | Should -Not -Match 'You aren''t one of them'
+
+            # Its last deploy had none: you alone, as before.
+            $stage = & $script:newOperatorStage
+            & $script:recordOperators $stage ([object[]]@()) | Should -Be 'Recorded'
+            $result = Resolve-DemoFabricAppOperator -Config $script:operatorConfig -StagePath $stage
+            $result.status | Should -Be 'Warning'
+            $result.message | Should -BeExactly 'The admin group''s members couldn''t be read (Forbidden: Insufficient privileges). Its last deploy had no operators, so its Manage actions are yours only.'
+            @($result.evidence['operators'] | ForEach-Object { $_['objectId'] }) | Should -Be @('d0000000-0000-0000-0000-000000000000')
+            $result.evidence['kept'] | Should -BeFalse
+        }
+    }
+}
+
+Describe 'Update-DemoFabricAppOperatorRecord' {
+    BeforeAll {
+        $script:recordConfig = @{ subscriptionId = '00000000-0000-0000-0000-000000000000'; prefix = 'dbhub'; environment = 'demo' }
+        $script:recordItemId = '5b5b5b5b-0000-0000-0000-000000000000'
+        $script:newRecordStage = {
+            $stage = Join-Path -Path $TestDrive -ChildPath ('rec-{0}' -f [guid]::NewGuid().ToString('n'))
+            $null = New-Item -ItemType Directory -Path (Join-Path -Path $stage -ChildPath 'rayfin') -Force
+            $record = @{ active = 'dbhub'; deployments = @{ dbhub = @{ itemName = 'APP_DatabaseHub_Insights'; fabricItemId = $script:recordItemId; fabricWorkspaceId = '11111111-1111-1111-1111-111111111111' } } }
+            $file = Join-Path -Path $stage -ChildPath 'rayfin/.deployments.json'
+            Set-Content -LiteralPath $file -Value ($record | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+            Set-TestDotItemHidden $file
+            return $stage
+        }
+        $script:recordList = @(
+            [ordered]@{ objectId = 'a0000000-0000-0000-0000-000000000000'; names = @('dba1@contoso.example') },
+            [ordered]@{ objectId = 'b0000000-0000-0000-0000-000000000000'; names = @('dba2@contoso.example', 'dba.two@contoso.example') }
+        )
+        # The stage's record, beside the stage.
+        $script:readRecord = {
+            param([string] $Stage)
+            $path = '{0}-operators.json' -f $Stage
+            if (Test-Path -LiteralPath $path) { (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable)['apps'] } else { @{} }
+        }
+        $script:update = {
+            param([string] $Stage, [string] $Outcome, [object[]] $Operator = $script:recordList, [bool] $Guarded = $true)
+            Update-DemoFabricAppOperatorRecord -Config $script:recordConfig -StagePath $Stage -Outcome $Outcome -Operator $Operator -ResolvedUtc '2026-12-01T15:04:05Z' -Guarded:$Guarded -Confirm:$false
+        }
+    }
+
+    BeforeEach {
+        $script:recordTag = ''
+        $script:tagWrites = [System.Collections.Generic.List[string]]::new()
+        Mock -ModuleName DbHubDemo -CommandName Set-DemoDeploymentState -MockWith { $script:tagWrites.Add([string]$Value['AppOperators']); $script:recordTag = [string]$Value['AppOperators'] }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoDeploymentState -MockWith { [pscustomobject]@{ Exists = $true; AppOperators = $script:recordTag; Tags = @{} } }
+    }
+
+    It 'records the list in the stage and the resource group''s tag after a deploy, the same in any order, object IDs and names only' {
+        $stage = & $script:newRecordStage
+        & $script:update $stage 'Deployed' | Should -Be 'Recorded'
+        $first = $script:recordTag
+        $first | Should -Match '^[0-9a-f]{64}$'
+        $entry = (& $script:readRecord $stage)[$script:recordItemId]
+        $entry['fingerprint'] | Should -Be $first
+        @($entry.Keys | Sort-Object) | Should -Be @('deployedUtc', 'fingerprint', 'operators', 'resolvedUtc', 'workspaceId')
+        @($entry['operators'] | ForEach-Object { $_['objectId'] }) | Should -Be @('a0000000-0000-0000-0000-000000000000', 'b0000000-0000-0000-0000-000000000000')
+        @($entry['operators'][1].Keys | Sort-Object) | Should -Be @('names', 'objectId')
+
+        # The same people and names in another order and case: the same fingerprint. Another list: another one.
+        $reordered = @([ordered]@{ objectId = 'B0000000-0000-0000-0000-000000000000'; names = @('DBA.two@contoso.example', 'dba2@contoso.example') }, [ordered]@{ objectId = 'a0000000-0000-0000-0000-000000000000'; names = @('dba1@contoso.example') })
+        & $script:update $stage 'Deployed' $reordered | Should -Be 'Recorded'
+        $script:recordTag | Should -Be $first
+        & $script:update $stage 'Deployed' @($script:recordList[0]) | Should -Be 'Recorded'
+        $script:recordTag | Should -Not -Be $first
+    }
+
+    It 'keeps both records after a rayfin up that didn''t pass with the list the app had, and forgets them after one with another list' {
+        $stage = & $script:newRecordStage
+        & $script:update $stage 'Deployed' | Should -Be 'Recorded'
+        $script:tagWrites.Clear()
+        & $script:update $stage 'Uncertain' | Should -Be 'Kept'
+        $script:tagWrites.Count | Should -Be 0
+        (& $script:readRecord $stage).Contains($script:recordItemId) | Should -BeTrue
+
+        # Another list: the app has either, so no machine keeps one.
+        & $script:update $stage 'Uncertain' @($script:recordList[0]) | Should -Be 'Cleared'
+        @($script:tagWrites) | Should -Be @('')
+        (& $script:readRecord $stage).Contains($script:recordItemId) | Should -BeFalse
+
+        # A tag that's empty already isn't written again.
+        $script:tagWrites.Clear()
+        & $script:update $stage 'Uncertain' | Should -Be 'Cleared'
+        $script:tagWrites.Count | Should -Be 0
+    }
+
+    It 'forgets the list, with a Warning, when the tag can''t be written; and records nothing in a run without the subscription guard' {
+        $stage = & $script:newRecordStage
+        & $script:update $stage 'Deployed' | Should -Be 'Recorded'
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Set-DemoDeploymentState -MockWith { throw 'Recording the deployment state failed: AuthorizationFailed' }
+        & $script:update $stage 'Deployed' @($script:recordList[0]) | Should -Be 'NotRecorded'
+        (& $script:readRecord $stage).Contains($script:recordItemId) | Should -BeFalse
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Level -eq 'Warning' -and $Message -match 'weren''t recorded in the demo resource group''s DbHubAppOperators tag \(Recording the deployment state failed: AuthorizationFailed\), so a later run that can''t read them from Microsoft Graph deploys the app without them' }
+
+        # Without the guard: no tag read or write, and the stage's own record goes.
+        Mock -ModuleName DbHubDemo -CommandName Set-DemoDeploymentState -MockWith { $script:tagWrites.Add([string]$Value['AppOperators']); $script:recordTag = [string]$Value['AppOperators'] }
+        $stage = & $script:newRecordStage
+        & $script:update $stage 'Deployed' | Should -Be 'Recorded'
+        $writes = $script:tagWrites.Count
+        & $script:update $stage 'Deployed' $script:recordList $false | Should -Be 'NotRecorded'
+        & $script:update $stage 'Uncertain' $script:recordList $false | Should -Be 'NotRecorded'
+        $script:tagWrites.Count | Should -Be $writes
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoDeploymentState -Times 0 -Exactly
+        (& $script:readRecord $stage).Contains($script:recordItemId) | Should -BeFalse
+    }
 }
 
 Describe 'Set-DemoFabricAppManageSetting' {
@@ -1384,6 +1618,9 @@ Describe 'configure-fabric-app.ps1' {
         Mock -CommandName Invoke-DemoAskRelaySetup -MockWith {
             [pscustomobject]@{ Results = @(New-DemoResult -CheckId 'ASK.RELAY' -Area 'infra' -Target 'subscription' -Status 'Warning' -Message 'Ask''s chat relay wasn''t deployed: no relay image is pinned yet (a test stub).'); Endpoint = ''; AllowedOrigins = ''; ClientIdSource = 'pinned' }
         }
+        # The record of the app's operators has its own tests (Update-DemoFabricAppOperatorRecord); here it records nothing,
+        # so these tests reach no Azure CLI and no deploy stage of the repository's (2026-12-03).
+        Mock -CommandName Update-DemoFabricAppOperatorRecord -MockWith { 'Recorded' }
     }
 
     It 'validates the source and plans every step under -WhatIf without a token, a CLI call, or a request' {
@@ -1642,6 +1879,30 @@ Describe 'configure-fabric-app.ps1' {
             $actions[0].status | Should -Be 'Warning'
             $actions[0].evidence.apiUrl | Should -Be 'https://example.invalid/api/' -Because 'the second write''s record, which the stage has'
             $actions[0].evidence.PSObject.Properties.Name | Should -Not -Contain 'redeployed'
+        }
+
+        It 'reads the operators with the deploy stage, then records them after the deploy, or forgets them after one that didn''t pass (2026-12-03)' {
+            $pass = $script:passResult
+            $testFabricToken = $script:token
+            Mock -CommandName Assert-DemoAzContext -MockWith { & $pass 'PREFLIGHT.GUARD.CONTEXT' }
+            Mock -CommandName Get-DemoFabricToken -MockWith { $testFabricToken }
+            Mock -CommandName Get-DemoPowerBIToken -MockWith { throw 'No Power BI token here.' }
+            Mock -CommandName Invoke-DemoFabricAppDeployment -MockWith { @((& $pass 'FABRIC.APP.DEPLOY' @{ itemId = $itemId; hostingUrl = $hosting }), (& $pass 'FABRIC.APP.STATUS')) }
+            # When Microsoft Graph listed them, which New-DemoResult's evidence reads back as a DateTime.
+            Mock -CommandName Resolve-DemoFabricAppOperator -MockWith { & $pass 'FABRIC.APP.OPERATORS' @{ operators = @(@{ objectId = 'd0000000-0000-0000-0000-000000000000'; names = @('deployer@contoso.example') }); resolvedUtc = '2026-12-01T15:04:05Z' } }
+            $operatorStage = Join-Path -Path $TestDrive -ChildPath 'operators-stage'
+            $fullStage = [System.IO.Path]::GetFullPath($operatorStage)
+            $output = Join-Path -Path $TestDrive -ChildPath 'operators.jsonl'
+            $null = & $script:configureApp -ConfigPath (New-TestConfigFile) -StagePath $operatorStage -OutputPath $output 6>&1
+            $LASTEXITCODE | Should -Be 0
+            Should -Invoke -CommandName Resolve-DemoFabricAppOperator -Times 1 -Exactly -ParameterFilter { $StagePath -eq $fullStage }
+            Should -Invoke -CommandName Update-DemoFabricAppOperatorRecord -Times 1 -Exactly -ParameterFilter { $Outcome -eq 'Deployed' -and $Guarded -and $StagePath -eq $fullStage -and @($Operator).Count -eq 1 -and $Operator[0]['objectId'] -eq 'd0000000-0000-0000-0000-000000000000' -and $ResolvedUtc -eq '2026-12-01T15:04:05Z' }
+            (Get-Content -LiteralPath $output | ConvertFrom-Json | Where-Object checkId -EQ 'FABRIC.APP.OPERATORS').evidence.record | Should -Be 'Recorded'
+
+            # rayfin up ran and didn't pass: the app has its earlier list or this one.
+            Mock -CommandName Invoke-DemoFabricAppDeployment -MockWith { @(New-DemoResult -CheckId 'FABRIC.APP.DEPLOY' -Area 'fabric' -Target 'fabric' -Status 'Fail' -Message 'rayfin up didn''t deploy APP_DatabaseHub_Insights (exit code 1, 30 s): it broke' -Remediation 'Run it again.') }
+            $null = & $script:configureApp -ConfigPath (New-TestConfigFile) -StagePath $operatorStage -OutputPath $output 6>&1
+            Should -Invoke -CommandName Update-DemoFabricAppOperatorRecord -Times 1 -Exactly -ParameterFilter { $Outcome -eq 'Uncertain' -and $Guarded -and @($Operator).Count -eq 1 }
         }
 
         It 'writes T2''s readiness for the app''s migration card, and says the app''s live views aren''t supported yet with what works, never a Fail (R924)' {

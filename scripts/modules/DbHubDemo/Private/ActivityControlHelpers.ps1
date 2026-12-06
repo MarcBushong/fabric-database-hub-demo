@@ -2799,12 +2799,100 @@ function Remove-DemoActivityControlResource {
     return (New-DemoResult -CheckId 'CONTROL.REMOVE.RESOURCES' -Area 'workload' -Target 'subscription' -Status $status -Message (($parts -join ' ') + $groupNote) -Remediation $(if ($failed.Count) { 'Run setup-activity-control.ps1 -Remove again.' } else { '' }) -DocUrl $doc)
 }
 
+function Remove-DemoFabricWorkspaceWithEndpoint {
+    <#
+    .SYNOPSIS
+    Deletes a Fabric workspace with its managed private endpoints: the endpoints first, then the workspace once Fabric
+    has deleted them. Returns Deleted, Response (the workspace delete's), Endpoints (how many it listed),
+    EndpointErrors, StillDeleting, WaitedSeconds, and Error. Internal.
+
+    .DESCRIPTION
+    Fabric deletes a managed private endpoint in the background, and refuses to delete a workspace that still has one:
+    HTTP 400 WorkspaceContainsManagedEndpoints (live, 2026-12-02: destroy.ps1 deleted the control workspace's endpoint,
+    then the workspace at once, which Fabric refused; two minutes later the endpoint was gone, and a second run deleted
+    the workspace). So after the endpoints' deletes, their list is read again, then every -PollSeconds until it's
+    empty, and a workspace delete that Fabric refuses that way is sent again after each wait: -GoneWaitSeconds at most
+    in all, counted in waits. Then the refusal is the result, with StillDeleting set. An endpoint whose delete failed,
+    or a list that couldn't be read, isn't waited for. The calls are documented:
+    - https://learn.microsoft.com/rest/api/fabric/core/managed-private-endpoints/list-workspace-managed-private-endpoints
+    - https://learn.microsoft.com/rest/api/fabric/core/managed-private-endpoints/delete-workspace-managed-private-endpoint
+    - https://learn.microsoft.com/rest/api/fabric/core/workspaces/delete-workspace
+    #>
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Its callers confirm once for the whole removal (destroy.ps1, setup-activity-control.ps1 -Remove).')]
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $WorkspaceId,
+
+        [Parameter(Mandatory)]
+        [securestring] $Token,
+
+        [ValidateRange(0, 1800)]
+        [int] $GoneWaitSeconds = 300,
+
+        [ValidateRange(1, 120)]
+        [int] $PollSeconds = 10
+    )
+
+    $base = $script:FabricApiBaseUri
+    $endpointsUri = '{0}/workspaces/{1}/managedPrivateEndpoints' -f $base, $WorkspaceId
+    $endpointErrors = [System.Collections.Generic.List[string]]::new()
+    $listed = Get-DemoActivityControlFabricList -Uri $endpointsUri -Token $Token
+    if ($listed.StatusCode -ne 200) {
+        $endpointErrors.Add(('the list couldn''t be read: {0}' -f $listed.Error))
+    }
+    $endpoints = @($listed.Items)
+    foreach ($endpoint in $endpoints) {
+        $deleted = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/{1}' -f $endpointsUri, [string](Get-DemoMemberValue -InputObject $endpoint -Name 'id')) -Token $Token
+        if ($deleted.StatusCode -notin 200, 202, 204, 404) {
+            $endpointErrors.Add(('{0}: {1}' -f [string](Get-DemoMemberValue -InputObject $endpoint -Name 'name'), (Get-DemoFabricErrorText -Response $deleted)))
+        }
+    }
+    $waits = [int][System.Math]::Ceiling($GoneWaitSeconds / $PollSeconds)
+    $waited = 0
+    if ($endpoints.Count -gt 0 -and $endpointErrors.Count -eq 0) {
+        $list = Get-DemoActivityControlFabricList -Uri $endpointsUri -Token $Token
+        $left = if ($list.StatusCode -eq 200) { @($list.Items).Count } else { 0 }
+        if ($left -gt 0) {
+            Write-DemoLog -Message ('Fabric deletes the workspace''s {0} managed private endpoint(s) in the background, and the workspace goes once they have: waiting, at most {1} seconds.' -f $left, $GoneWaitSeconds)
+        }
+        while ($left -gt 0 -and $waited -lt $waits) {
+            Start-Sleep -Seconds $PollSeconds
+            $waited++
+            $list = Get-DemoActivityControlFabricList -Uri $endpointsUri -Token $Token
+            if ($list.StatusCode -ne 200) {
+                # Unreadable now: the workspace's delete says whether they're gone.
+                break
+            }
+            $left = @($list.Items).Count
+        }
+    }
+    while ($true) {
+        $delete = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/workspaces/{1}' -f $base, $WorkspaceId) -Token $Token
+        $outcome = [ordered]@{ Deleted = $false; Response = $delete; Endpoints = $endpoints.Count; EndpointErrors = $endpointErrors.ToArray(); StillDeleting = $false; WaitedSeconds = $waited * $PollSeconds; Error = '' }
+        if ($delete.StatusCode -in 200, 204, 404) {
+            $outcome.Deleted = $true
+            return [pscustomobject]$outcome
+        }
+        $refused = [string](Get-DemoMemberValue -InputObject $delete.Body -Name 'errorCode') -eq 'WorkspaceContainsManagedEndpoints'
+        $outcome.StillDeleting = $refused -and $endpointErrors.Count -eq 0
+        if (-not $outcome.StillDeleting -or $waited -ge $waits) {
+            $outcome.Error = Get-DemoFabricErrorText -Response $delete
+            return [pscustomobject]$outcome
+        }
+        Start-Sleep -Seconds $PollSeconds
+        $waited++
+    }
+}
+
 function Remove-DemoActivityControlFabric {
     <#
     .SYNOPSIS
     Deletes the control notebook (and its folder, when it's empty) from the existing workspace, and the control
-    workspace with its managed private endpoint, through documented Fabric REST calls. Returns CONTROL.REMOVE.FABRIC.
-    Internal.
+    workspace with its managed private endpoint, through documented Fabric REST calls; the workspace once Fabric has
+    deleted the endpoint, at most 5 minutes later (Remove-DemoFabricWorkspaceWithEndpoint). Returns
+    CONTROL.REMOVE.FABRIC. Internal.
     - Delete Item: https://learn.microsoft.com/rest/api/fabric/core/items/delete-item
     - Delete Folder: https://learn.microsoft.com/rest/api/fabric/core/folders/delete-folder
     - Delete Managed Private Endpoint: https://learn.microsoft.com/rest/api/fabric/core/managed-private-endpoints/delete-workspace-managed-private-endpoint
@@ -2847,17 +2935,23 @@ function Remove-DemoActivityControlFabric {
         }
     }
     $workspaces = Get-DemoActivityControlFabricList -Uri ('{0}/workspaces' -f $base) -Token $Token
+    $stillDeleting = $false
     foreach ($workspace in @($workspaces.Items | Where-Object { [string](Get-DemoMemberValue -InputObject $_ -Name 'displayName') -ceq $Name.FabricWorkspace })) {
         $id = [string](Get-DemoMemberValue -InputObject $workspace -Name 'id')
-        $endpoints = Get-DemoActivityControlFabricList -Uri ('{0}/workspaces/{1}/managedPrivateEndpoints' -f $base, $id) -Token $Token
-        foreach ($endpoint in @($endpoints.Items)) {
-            $null = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/workspaces/{1}/managedPrivateEndpoints/{2}' -f $base, $id, [string](Get-DemoMemberValue -InputObject $endpoint -Name 'id')) -Token $Token
+        # Its managed private endpoint first, which Fabric deletes in the background: the workspace waits for it (2026-12-02).
+        $removal = Remove-DemoFabricWorkspaceWithEndpoint -WorkspaceId $id -Token $Token
+        if ($removal.Deleted) {
+            $done.Add(('the workspace "{0}"' -f $Name.FabricWorkspace))
+            continue
         }
-        $delete = Invoke-DemoFabricRequest -Method Delete -Uri ('{0}/workspaces/{1}' -f $base, $id) -Token $Token
-        if ($delete.StatusCode -in 200, 204) { $done.Add(('the workspace "{0}"' -f $Name.FabricWorkspace)) } else { $failed.Add((Get-DemoFabricErrorText -Response $delete)) }
+        $endpointNote = if (@($removal.EndpointErrors).Count) { ' (its managed private endpoints: {0})' -f (@($removal.EndpointErrors) -join '; ') } else { '' }
+        $waitNote = if ($removal.StillDeleting) { ', with Fabric still deleting its managed private endpoints after {0} seconds' -f $removal.WaitedSeconds } else { '' }
+        $failed.Add(('the workspace "{0}": {1}{2}{3}' -f $Name.FabricWorkspace, $removal.Error, $endpointNote, $waitNote))
+        $stillDeleting = $stillDeleting -or $removal.StillDeleting
     }
     $status = if ($failed.Count -gt 0) { 'Manual action required' } else { 'Pass' }
-    return (New-DemoResult -CheckId 'CONTROL.REMOVE.FABRIC' -Area 'fabric' -Target 'fabric' -Status $status -Message ('Fabric: {0}.{1}' -f $(if ($done.Count) { ($done -join ', ') + ' removed' } else { 'nothing to remove' }), $(if ($failed.Count) { ' Failed: ' + ($failed -join '; ') } else { '' })) -Remediation $(if ($failed.Count) { 'Delete what''s left in Fabric yourself (it needs the Admin role in the control workspace).' } else { '' }) -DocUrl $doc)
+    $fix = if ($stillDeleting) { 'Fabric deletes a workspace''s managed private endpoints in the background: run setup-activity-control.ps1 -Remove again in a few minutes.' } elseif ($failed.Count) { 'Delete what''s left in Fabric yourself (it needs the Admin role in the control workspace).' } else { '' }
+    return (New-DemoResult -CheckId 'CONTROL.REMOVE.FABRIC' -Area 'fabric' -Target 'fabric' -Status $status -Message ('Fabric: {0}.{1}' -f $(if ($done.Count) { ($done -join ', ') + ' removed' } else { 'nothing to remove' }), $(if ($failed.Count) { ' Failed: ' + ($failed -join '; ') } else { '' })) -Remediation $fix -DocUrl $doc)
 }
 
 function Get-DemoActivityControlActiveJob {

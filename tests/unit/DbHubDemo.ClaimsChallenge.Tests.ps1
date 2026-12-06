@@ -32,22 +32,34 @@ BeforeAll {
     }
 
     function Set-RestMock {
-        # Invoke-WebRequest answers from -Response in order; Get-DemoAccessToken hands out the cached token, or
-        # with -Refresh the fresh one ($null: no token, with -RefreshError).
-        param([object[]] $Response, [AllowNull()] [string] $Fresh = ('fresh-' + [guid]::NewGuid().ToString('N')), [string] $RefreshError = '')
+        # Invoke-WebRequest answers from -Response in order; Get-DemoAccessToken hands out the cached token, with -Refresh
+        # the fresh one, and with -ApplicationScope the scoped one ($null: no token, with -RefreshError or -ScopeError).
+        # $script:tokenAsks records which, in order.
+        param(
+            [object[]] $Response,
+            [AllowNull()] [string] $Fresh = ('fresh-' + [guid]::NewGuid().ToString('N')),
+            [string] $RefreshError = '',
+            [AllowNull()] [string] $Scoped = ('scoped-' + [guid]::NewGuid().ToString('N')),
+            [string] $ScopeError = ''
+        )
         $script:responses = [System.Collections.Generic.Queue[object]]::new([object[]]$Response)
         $script:sentTokens = [System.Collections.Generic.List[string]]::new()
+        $script:tokenAsks = [System.Collections.Generic.List[string]]::new()
         $script:cachedToken = 'cached-' + [guid]::NewGuid().ToString('N')
         $script:freshToken = $Fresh
         $script:refreshError = $RefreshError
+        $script:scopedToken = $Scoped
+        $script:scopeError = $ScopeError
         Mock -ModuleName DbHubDemo -CommandName Invoke-WebRequest -MockWith {
             $script:sentTokens.Add([System.Net.NetworkCredential]::new('', $Token).Password)
             $script:responses.Dequeue()
         }
         Mock -ModuleName DbHubDemo -CommandName Get-DemoAccessToken -MockWith {
-            $value = if ($PesterBoundParameters.ContainsKey('Refresh') -and $PesterBoundParameters['Refresh']) { $script:freshToken } else { $script:cachedToken }
+            $kind = if ($PesterBoundParameters.ContainsKey('ApplicationScope') -and $PesterBoundParameters['ApplicationScope']) { 'scope' } elseif ($PesterBoundParameters.ContainsKey('Refresh') -and $PesterBoundParameters['Refresh']) { 'refresh' } else { 'cached' }
+            $script:tokenAsks.Add($kind)
+            $value = switch ($kind) { 'scope' { $script:scopedToken } 'refresh' { $script:freshToken } default { $script:cachedToken } }
             if (-not $value) {
-                return [pscustomobject]@{ Token = $null; Claims = $null; Error = $script:refreshError }
+                return [pscustomobject]@{ Token = $null; Claims = $null; Error = $(if ($kind -eq 'scope') { $script:scopeError } else { $script:refreshError }) }
             }
             [pscustomobject]@{ Token = (ConvertTo-TestSecureString $value); Claims = $null; Error = '' }
         }
@@ -103,23 +115,96 @@ Describe 'Invoke-DemoRestRequest after a claims challenge (Continuous Access Eva
         Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAccessToken -Times 1 -Exactly -ParameterFilter { $Refresh }
     }
 
-    It 'sends nothing again when the Azure CLI returns the same token, and says so' {
+    It 'sends nothing again when the Azure CLI returns the same token, and says so (Azure Resource Manager, which has no other key)' {
         Set-RestMock -Response @((New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader))
         $script:freshToken = $script:cachedToken
+        $armUri = 'https://management.azure.com/providers/Microsoft.Authorization/policyDefinitions?api-version=2023-04-01'
 
-        $result = Invoke-TestRequest
+        $result = Invoke-TestRequest -Uri $armUri
 
         $result.ExitCode | Should -Be 1
         $result.StatusCode | Should -Be 401
         $result.Retried | Should -BeFalse
         $result.Challenge | Should -Match 'returned the same token \(equal SHA-256 hashes\)'
-        $result.StdErr | Should -Match ([regex]::Escape('HTTP 401 on GET ' + $script:organizationUri))
+        $result.StdErr | Should -Match ([regex]::Escape('HTTP 401 on GET ' + $armUri))
         $result.StdErr | Should -Not -Match ([regex]::Escape($script:cachedToken))
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh')
         Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 1 -Exactly
     }
 
-    It 'names the request, the status, and the header with its claims value redacted when the fresh token is refused too' {
+    It 'sends the request once more with a token for Microsoft Graph''s application ID scope after both cached spellings are refused, in that order (live, 2026-12-03)' {
         Set-RestMock -Response @(
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+            (New-TestResponse -Status 200)
+        )
+
+        $result = Invoke-TestRequest
+
+        $result.ExitCode | Should -Be 0
+        $result.StdOut | Should -Match '"id":"x"'
+        $result.Retried | Should -BeTrue
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh', 'scope')
+        $script:sentTokens | Should -Be @($script:cachedToken, $script:freshToken, $script:scopedToken)
+        $result.Challenge | Should -Match 'failed again with one fresh token\. Then the request succeeded with a token for Microsoft Graph''s application ID scope\.$'
+    }
+
+    It 'tries Microsoft Graph''s application ID scope when the Azure CLI returns the same token for the other spelling' {
+        Set-RestMock -Response @((New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader), (New-TestResponse -Status 200))
+        $script:freshToken = $script:cachedToken
+
+        $result = Invoke-TestRequest
+
+        $result.ExitCode | Should -Be 0
+        $result.Retried | Should -BeTrue
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh', 'scope')
+        $script:sentTokens | Should -Be @($script:cachedToken, $script:scopedToken)
+        $result.Challenge | Should -Match 'returned the same token \(equal SHA-256 hashes\), so the request was not sent again\. Then the request succeeded with a token for Microsoft Graph''s application ID scope'
+    }
+
+    It 'never sends a token twice, and says so when the scope gives no token' {
+        # The scope's token is one already refused.
+        Set-RestMock -Response @(
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+        )
+        $script:scopedToken = $script:freshToken
+        $result = Invoke-TestRequest
+        $result.ExitCode | Should -Be 1
+        $result.Challenge | Should -Match 'returned a token it had already sent for Microsoft Graph''s application ID scope, so the request was not sent again\.$'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 2 -Exactly
+
+        # No token for the scope without interaction.
+        Set-RestMock -Response @(
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
+        ) -Scoped '' -ScopeError 'AADSTS50076: multi-factor authentication is required.'
+        $result = Invoke-TestRequest
+        $result.ExitCode | Should -Be 1
+        $result.Challenge | Should -Match 'gave no token for Microsoft Graph''s application ID scope without interaction: AADSTS50076'
+        $script:sentTokens.Count | Should -Be 2
+    }
+
+    It 'doesn''t ask for the application ID scope when <Case>' -ForEach @(
+        @{ Case = 'the fresh token is refused without a claims challenge'; Uri = 'graph'; Second = 403 }
+        @{ Case = 'the request goes to Azure Resource Manager'; Uri = 'arm'; Second = 401 }
+    ) {
+        $uri = if ($Uri -eq 'arm') { 'https://management.azure.com/providers/Microsoft.Authorization/policyDefinitions?api-version=2023-04-01' } else { $script:organizationUri }
+        $second = if ($Second -eq 403) { New-TestResponse -Status 403 -Content '{"error":{"code":"Authorization_RequestDenied"}}' } else { New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader }
+        Set-RestMock -Response @((New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader), $second)
+
+        $result = Invoke-TestRequest -Uri $uri
+
+        $result.ExitCode | Should -Be 1
+        $result.Retried | Should -BeTrue
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh')
+        $result.Challenge | Should -Not -Match 'application ID scope'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 2 -Exactly
+    }
+
+    It 'names the request, the status, and the header with its claims value redacted when the scope''s token is refused too' {
+        Set-RestMock -Response @(
+            (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
             (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
             (New-TestResponse -Status 401 -Content $script:caeBody -Authenticate $script:challengeHeader)
         )
@@ -128,7 +213,7 @@ Describe 'Invoke-DemoRestRequest after a claims challenge (Continuous Access Eva
 
         $result.ExitCode | Should -Be 1
         $result.Retried | Should -BeTrue
-        $result.Challenge | Should -Match 'failed again with one fresh token'
+        $result.Challenge | Should -Match 'failed again with one fresh token\. Then it failed again with a token for Microsoft Graph''s application ID scope'
         $result.StdErr | Should -Match ([regex]::Escape('HTTP 401 on GET ' + $script:organizationUri))
         $result.StdErr | Should -Match 'TokenCreatedWithOutdatedPolicies'
         $result.StdErr | Should -Match ([regex]::Escape('error="insufficient_claims", claims="<redacted>"'))
@@ -136,9 +221,10 @@ Describe 'Invoke-DemoRestRequest after a claims challenge (Continuous Access Eva
         foreach ($text in $result.StdErr, $result.Authenticate, $result.Challenge) {
             $text | Should -Not -Match ([regex]::Escape($script:claimsValue))
             $text | Should -Not -Match ([regex]::Escape($script:freshToken))
+            $text | Should -Not -Match ([regex]::Escape($script:scopedToken))
         }
-        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAccessToken -Times 1 -Exactly -ParameterFilter { $Refresh }
-        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 2 -Exactly
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh', 'scope')
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 3 -Exactly
     }
 
     It 'reports a refresh that gives no token without sending the request again' {
@@ -149,6 +235,7 @@ Describe 'Invoke-DemoRestRequest after a claims challenge (Continuous Access Eva
         $result.ExitCode | Should -Be 1
         $result.Retried | Should -BeFalse
         $result.Challenge | Should -Match 'no fresh token without interaction: AADSTS50076'
+        @($script:tokenAsks) | Should -Be @('cached', 'refresh')
         Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-WebRequest -Times 1 -Exactly
     }
 
@@ -198,7 +285,7 @@ Describe 'Get-DemoAccessToken -Refresh' {
             $joined = $ArgumentList -join ' '
             $script:azCalls.Add($joined)
             $tenant = $script:GuardTestTenantId
-            if ($joined -match '--resource (\S+)' -and $script:tokenTenant.ContainsKey($Matches[1])) {
+            if ($joined -match '--(?:resource|scope) (\S+)' -and $script:tokenTenant.ContainsKey($Matches[1])) {
                 $tenant = $script:tokenTenant[$Matches[1]]
             }
             ConvertTo-GuardTestTokenResult (Get-GuardTestToken -TenantId $tenant)
@@ -243,6 +330,33 @@ Describe 'Get-DemoAccessToken -Refresh' {
         $fresh.Token | Should -BeNullOrEmpty
         $fresh.Error | Should -Match 'cannot skip a cached token'
         $script:azCalls.Count | Should -Be 0
+    }
+
+    It 'asks for Microsoft Graph''s application ID scope with -ApplicationScope, and keeps it for the rest of the process (2026-12-03)' {
+        $scoped = InModuleScope DbHubDemo -Parameters @{ Sub = $script:sub } { Get-DemoAccessToken -SubscriptionId $Sub -Resource 'https://graph.microsoft.com' -ApplicationScope }
+        $next = InModuleScope DbHubDemo -Parameters @{ Sub = $script:sub } { Get-DemoAccessToken -SubscriptionId $Sub -Resource 'https://graph.microsoft.com' }
+
+        $scoped.Error | Should -BeNullOrEmpty
+        $scoped.Token | Should -BeOfType [securestring]
+        $next.Token | Should -BeOfType [securestring]
+        $script:azCalls | Should -Be @(
+            ('account get-access-token --scope 00000003-0000-0000-c000-000000000000/.default --output json --subscription {0}' -f $script:sub)
+            ('account get-access-token --scope 00000003-0000-0000-c000-000000000000/.default --output json --subscription {0}' -f $script:sub))
+    }
+
+    It 'keeps the tenant check for the scope''s token, and the earlier key when it fails; and has no scope for Azure Resource Manager' {
+        $script:tokenTenant['00000003-0000-0000-c000-000000000000/.default'] = $script:otherTenant
+        $scoped = InModuleScope DbHubDemo -Parameters @{ Sub = $script:sub } { Get-DemoAccessToken -SubscriptionId $Sub -Resource 'https://graph.microsoft.com' -ApplicationScope }
+        InModuleScope DbHubDemo -Parameters @{ Sub = $script:sub } { Get-DemoAccessToken -SubscriptionId $Sub -Resource 'https://graph.microsoft.com' } | Out-Null
+
+        $scoped.Token | Should -BeNullOrEmpty
+        $scoped.Error | Should -Match ('issued for tenant {0}, not the configured tenant' -f $script:otherTenant)
+        $script:azCalls[1] | Should -Match '--resource https://graph\.microsoft\.com --output'
+
+        $arm = InModuleScope DbHubDemo -Parameters @{ Sub = $script:sub } { Get-DemoAccessToken -SubscriptionId $Sub -Resource 'https://management.azure.com/' -ApplicationScope }
+        $arm.Token | Should -BeNullOrEmpty
+        $arm.Error | Should -Match 'no application ID scope for this resource'
+        $script:azCalls.Count | Should -Be 2
     }
 
     It 'works inside the guard, before the context is validated, with the expected tenant and caller' {
