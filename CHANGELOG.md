@@ -6,7 +6,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 **December updates** (the owner's request of 2026-12-08: "perform all of the testing in a separate branch for everything"): what Dependabot and the corporate feeds left after 2026-12-05, each layer in a commit of its own, so the runner's major updates can be dropped alone.
 
-**How to update:** run `./scripts/deploy.ps1`: nothing to set, and no new permission, resource, or meter. Its Insights app step installs the new lock files.
+**How to update:** run `./scripts/deploy.ps1`: nothing to set, and no new permission, resource, or meter. It builds the workload runner again with its new packages and sends it to the VMs, and its Insights app step installs the new lock files.
 
 ### Security
 
@@ -17,6 +17,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 - **JsonSchema.Net 9.7.1** (#78's last package, and #84's 9.7.0): the newest the corporate NuGet feed serves, with Json.More.Net 3.1.0 and JsonPointer.Net 7.1.0. Only the workload runner's tests use it, to check the scenario catalog, the activity profiles, the runner's JSON output, and the RCA evidence against their schemas.
 - **CI's `actions/setup-node` 7.2.0** (#83), pinned by its tag's commit, `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`, in the static checks' Fabric App job and the Ask relay's image workflow, and recorded in `config/versions.json`. It fetches Node.js's version manifest without GitHub's API rate limit, and resolves the `latest`, `current`, and `node` aliases without prereleases; both workflows pin Node.js 24.
+- **The workload runner's major updates** (#79): Microsoft.Data.SqlClient and Microsoft.Data.SqlClient.Extensions.Azure 8.0.0 (from 7.1.2), Npgsql 11.0.0 (from 10.0.4), and System.CommandLine 3.0.0 (from 2.0.15), which the corporate NuGet feed serves. The runner's commands keep their arguments, exit codes, and JSON output: the old and the new runner, run 53 ways offline, differ only in the client's error number for a SQL server it can't reach (53 becomes -1, for example), which neither retries. T1 and T2 still connect to `.` over Shared Memory; T3 now connects with MultiSubnetFailover, SqlClient 8's default over TCP; and T3's, T4's, and T5's managed identity tokens come from Azure.Core 1.65.0 and MSAL 4.92.0. Npgsql 11 brings Microsoft.Extensions' abstractions and System.Diagnostics.DiagnosticSource 11.0.0, which run on .NET 10, so the runner's zip grows from 4.3 to 4.5 MB, still 9 chunks for each VM.
 
 ## [2026-12-05] - tar 8, .NET 10.0.404, and two fixes
 

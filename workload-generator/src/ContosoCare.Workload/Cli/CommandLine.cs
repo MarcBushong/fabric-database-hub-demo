@@ -28,7 +28,7 @@ internal static class ExitCodes
     }
 }
 
-/// <summary>The command line (System.CommandLine 2.0). Each command is a thin layer over the catalog, the runner, and the demo procedures.</summary>
+/// <summary>The command line (System.CommandLine 3.0). Each command is a thin layer over the catalog, the runner, and the demo procedures.</summary>
 internal static partial class CommandLine
 {
     public static readonly string[] Statuses = ["Pass", "Fail", "Warning", "Manual action required", "Not supported", "Not selected"];
