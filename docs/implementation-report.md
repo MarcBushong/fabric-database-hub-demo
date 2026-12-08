@@ -10519,3 +10519,13 @@ The update of the owner's environment, step 5, was still running when this was w
 **Validation.** Nothing ran against Azure. With SDK 10.0.404: `dotnet restore --locked-mode --no-http-cache` in `workload-generator`, with `NUGET_PACKAGES` an empty folder, through the corporate NuGet feed (70 packages, no warning); a Release build with 0 warnings; and the tests: 1,185, of which 1,155 passed and 30 skipped (they need live servers), 0 failed.
 
 **Risks.** None for what runs: the runner doesn't ship JsonSchema.Net.
+
+#### (c) CI's `actions/setup-node` 7.2.0
+
+**Work summary.** #83's update, in `.github/workflows/reusable-static-checks.yml` (the Fabric App job) and `ask-relay-image.yml`, with its SHA in `config/versions.json`, the one thing #83's CI failed on ("GitHub workflows pin the same SHAs that config/versions.json records"). GitHub's API gives the `v7.2.0` tag as a lightweight tag on commit `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`, the SHA Dependabot used. The release (2026-12-02) fetches Node.js's version manifest without GitHub's API rate limit, resolves the `latest`, `current`, and `node` aliases without prereleases, adds an `allow-alpha` input, and sends the GitHub token, never a mirror's token, to GitHub's endpoints. Both workflows pin `node-version: "24"` with npm's cache, which none of that changes.
+
+**Changed files.** `.github/workflows/reusable-static-checks.yml`, `.github/workflows/ask-relay-image.yml`, `config/versions.json`, `CHANGELOG.md`, and this report.
+
+**Validation.** Pester's `GitHub workflows` tests (`Repo.Conventions`), in strict mode: every external action is pinned to a full SHA, and to the SHA that `config/versions.json` records: 2 passed. `DbHubDemo.FabricApp`, whose CI test reads the static checks' Node.js pin: 127 passed. The branch's CI run, below, uses it in its Fabric App job.
+
+**Risks.** The Ask relay's image workflow runs only on a push to `main` that changes `ask-relay/` or the workflow, or by hand, so its setup-node runs first when this merges; that run publishes an image which nothing pins, as every merge to `main` does.
