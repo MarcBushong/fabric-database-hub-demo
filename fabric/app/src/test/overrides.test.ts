@@ -8,11 +8,11 @@
 //   `rayfin login`, then `rayfin login status`, run as processes against rayfin-sign-in-harness.mjs, which stands in for
 //   Microsoft Entra ID and the browser, offline (2026-11-09).
 // - glob (GHSA-3g3m-2fjr-6pw4, then GHSA-qxr8-q827-836c) and minimatch (GHSA-g3hv-75wg-m249, then GHSA-cf2h-pxjq-68xw,
-//   GHSA-c859-jr93-m5j4, and GHSA-hqmv-qgp3-jx75), overridden only where a parent declares a vulnerable
+//   GHSA-c859-jr93-m5j4, GHSA-hqmv-qgp3-jx75, and GHSA-3924-r96c-gp9w), overridden only where a parent declares a vulnerable
 //   range (archiver-utils 5.0.2 wants glob ^10.0.0, the CLI ^13.0.6; ESLint, @eslint/config-array, typescript-eslint,
 //   and glob 13 want minimatch ^10): the CLI's ZIP packaging for `rayfin up`, which loads archiver, archiver-utils, and
-//   glob; the CLI's own glob calls; and ESLint's file and config matching, offline (2026-11-09; glob 14.0.6 and
-//   minimatch 11.0.9 since 2026-12-02).
+//   glob; the CLI's own glob calls; and ESLint's file and config matching, offline (2026-11-09; glob 14.0.6 since
+//   2026-12-02, and minimatch 11.0.10 since 2026-12-08).
 // - tar (GHSA-7c32-79xj-j3jp and 20 more since 2026-12-01; @microsoft/rayfin-tools-common 1.36.2 wants ~7.5.15): the
 //   template fetch's archive extraction, tar's only caller, offline (tar 8.0.2 since 2026-12-05).
 // Remove a test with its override once a Rayfin release depends on a fixed version.
@@ -254,7 +254,7 @@ describe("the glob and minimatch overrides with the pinned Rayfin CLI and ESLint
     it("are the versions package.json overrides, and leave readdir-glob's minimatch 5, outside the advisory's range", () => {
         const overrides = (JSON.parse(readFileSync(join(appRoot, "package.json"), "utf8")) as { overrides: Record<string, string> }).overrides;
         expect(versionOf("glob")).toBe(overrides["glob@>=9.0.0 <14.0.6"]);
-        expect(versionOf("minimatch")).toBe(overrides["minimatch@>=7.0.0 <11.0.8"]);
+        expect(versionOf("minimatch")).toBe(overrides["minimatch@>=7.0.0 <11.0.10"]);
         expect(versionOf("readdir-glob/node_modules/minimatch")).toMatch(/^5\./);
     });
 

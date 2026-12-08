@@ -10487,3 +10487,25 @@ The update of the owner's environment, step 5, was still running when this was w
 - **minimatch 11.0.9,** the override, is in the range of [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w) (low, published 2026-12-04, no Dependabot alert yet), fixed in 11.0.10, which the feed doesn't serve yet; it reaches only ESLint and glob, development dependencies. The override and its range move to 11.0.10 once the feed serves it.
 - **The runner's .NET:** the next deployment rebuilds the runner with SDK 10.0.404, and the VMs install runtime 10.0.15; neither has run live yet, as R722 was for 10.0.14.
 - **The feeds' 7 days** were observed, not documented: if they hold a version longer than 8 days, a Dependabot pull request can still name a version they don't serve.
+
+### December updates, on a branch of their own (2026-12-08)
+
+**Why.** The owner's request of 2026-12-08, "perform all of the testing in a separate branch for everything", for the coordinator's list of what Dependabot and the corporate feeds left after [2026-12-05's release](#tar-8-cross-spawn-710-net-10015-and-the-corporate-feeds-7-days-2026-12-05): cross-spawn's and minimatch's alerts (61 to 63), JsonSchema.Net 9.7.1 (#78's last package, and #84's), CI's `actions/setup-node` 7.2.0 (#83), and the runner's major updates (#79). They're on one branch, `marcbushong-microsoft-december-updates`, from `main` at 436ea865, with every test run there and nothing merged to `main` until the owner has tested it. Each layer below is a commit of its own, so the major updates can be dropped alone if the live test fails them. `CHANGELOG.md`'s section for 2026-12-05's release, merged as `[Unreleased]`, is dated `[2026-12-05]`, so this branch has an `[Unreleased]` section of its own.
+
+#### (a) cross-spawn 7.1.2 and minimatch 11.0.10
+
+**Work summary.**
+
+- **The feed** (`packagefeedproxy.microsoft.io/npm/`, from an empty cache) serves cross-spawn 7.1.1 and 7.1.2 (released 2026-11-28 and 29) and minimatch 11.0.10 (2026-11-30). GitHub's advisory database lists none for cross-spawn 7.1.1 or 7.1.2, or for minimatch 11.0.10.
+- **cross-spawn 7.1.2** (Dependabot alert 61, [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f), high): `npm update cross-spawn` in `fabric/app`, within ESLint 10.10.0's `^7.0.6`, so no override. It's 7.1.2 rather than the coordinator's 7.1.1 because `npm update` takes the newest in that range: 7.1.2 has no advisory, and its one change since 7.1.1 runs batch files by their resolved path on Windows. The functions' lock has no cross-spawn.
+- **minimatch 11.0.10** (alerts 62 and 63, [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w), low, minimatch 11.0.6 to 11.0.9): in `fabric/app`, the override's key and range move to the fix, `minimatch@>=7.0.0 <11.0.10`, at 11.0.10, the newest release, and `config/versions.json` records it; readdir-glob keeps minimatch 5.1.9, outside the range. In the functions, `npm update minimatch` takes it within glob 14.0.6's `^11.0.5`. Its dependencies, `@isaacs/nonrecursive-glob-match` 1.1.0 and `brace-expansion` 5.0.12, were in both locks already.
+- **The locks:** only those entries changed. npm recorded the feed's URLs, which were set back to `registry.npmjs.org`: each tarball's SHA-512 is its lock entry's integrity, and its files match jsDelivr's copy from the public registry by SHA-256 (cross-spawn 9 files, minimatch 37, none different).
+- **`src/test/overrides.test.ts`** reads the override's new key; `fabric/app/README.md` says what each now fixes.
+
+**Changed files.** `fabric/app/package.json` and `package-lock.json`, `fabric/app/rayfin/functions/package-lock.json`, `fabric/app/src/test/overrides.test.ts`, `fabric/app/README.md`, `config/versions.json`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. With Node.js 26.13.0 and npm 11.20.0, through the corporate npm feed: `npm ci` from an empty cache in `fabric/app` (708 packages, cross-spawn 7.1.2 and minimatch 11.0.10) and in the functions (28 packages, minimatch 11.0.10); the app's `npm run verify` (typecheck, lint, Vitest: 46 files and 913 tests, `overrides.test.ts` included; the license check, 131 production packages; and the build); and the functions' `npm run build`. GitHub's advisory database, for every package and version in both locks (741 and 28): none but three withdrawn ones (picomatch, sprintf-js, and uuid). Pester `DbHubDemo.FabricApp`, in strict mode with the Azure CLI guard, which checks the overrides against `config/versions.json` and the locks: 127 passed, and no Azure CLI call.
+
+**Risks.**
+
+- **Development dependencies only:** cross-spawn is ESLint's, and minimatch is ESLint's and glob's, which the Rayfin CLI uses to package the app for `rayfin up`. Both are patch releases; Final tests' `deploy.ps1` installs them in the app's stage and runs `rayfin up` with them.
