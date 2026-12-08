@@ -10509,3 +10509,13 @@ The update of the owner's environment, step 5, was still running when this was w
 **Risks.**
 
 - **Development dependencies only:** cross-spawn is ESLint's, and minimatch is ESLint's and glob's, which the Rayfin CLI uses to package the app for `rayfin up`. Both are patch releases; Final tests' `deploy.ps1` installs them in the app's stage and runs `rayfin up` with them.
+
+#### (b) JsonSchema.Net 9.7.1
+
+**Work summary.** `workload-generator/Directory.Packages.props` takes JsonSchema.Net 9.7.1, the newest the corporate NuGet feed serves; Dependabot's #84 offers 9.7.0, since its 8-day cooldown hadn't passed for 9.7.1 (2026-11-30). Only the runner's tests reference it, so only their lock changes: JsonSchema.Net 9.7.1, Json.More.Net 3.1.0, and JsonPointer.Net 7.1.0, restored from an empty package folder, the same versions as #78's. The tests use it to check the scenario catalog, the activity profiles, the runner's JSON output, and the RCA evidence against their schemas.
+
+**Changed files.** `workload-generator/Directory.Packages.props`, `workload-generator/tests/ContosoCare.Workload.Tests/packages.lock.json`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. With SDK 10.0.404: `dotnet restore --locked-mode --no-http-cache` in `workload-generator`, with `NUGET_PACKAGES` an empty folder, through the corporate NuGet feed (70 packages, no warning); a Release build with 0 warnings; and the tests: 1,185, of which 1,155 passed and 30 skipped (they need live servers), 0 failed.
+
+**Risks.** None for what runs: the runner doesn't ship JsonSchema.Net.
