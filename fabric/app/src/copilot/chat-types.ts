@@ -1,7 +1,7 @@
 // The chat's state and actions as the dock sees them (CopilotProvider.tsx implements them).
 
 import type { AskContext } from "./contract";
-import type { AskSettings, Turn } from "./conversation";
+import type { AskSettings, ProposalOutcome, Turn } from "./conversation";
 import type { GitHubSession } from "./github-session";
 import type { GitHubUser } from "./relay";
 
@@ -67,4 +67,6 @@ export interface ChatController {
     clearPending(): void;
     exportMarkdown(): string;
     warmUp(): void;
+    /** What happened to a proposal's request once its dialog answered (ADR 0032). */
+    proposalOutcome(id: string, outcome: ProposalOutcome): void;
 }

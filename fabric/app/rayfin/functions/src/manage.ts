@@ -28,10 +28,12 @@ export function registerManage(udf: UserDataFunctions): void {
     );
     udf.func(
         "manageRequest",
-        async (request: unknown, ctx: RayfinContext<Record<string, never>, AudienceType.Fabric>) => {
-            const answer = await answerRequest(request, callOf(ctx), MANAGE_SETTINGS, deps);
+        async (request: unknown, origin: unknown, ctx: RayfinContext<Record<string, never>, AudienceType.Fabric>) => {
+            // origin: "manage" or "ask", a label only (ADR 0032); the audit line is the verified caller's object ID.
+            let audit = "";
+            const answer = await answerRequest(request, callOf(ctx), MANAGE_SETTINGS, { ...deps, audit: (line) => (audit = line) }, origin);
             const action = request && typeof request === "object" ? String((request as { action?: unknown }).action ?? "") : "";
-            console.log(`manageRequest ${action.replace(/[^a-z]/g, "").slice(0, 16)}: ${answer.started ? `started ${answer.jobInstance}` : "not started"}`);
+            console.log(`manageRequest ${action.replace(/[^a-z]/g, "").slice(0, 16)}: ${answer.started ? `started ${answer.jobInstance}` : "not started"}${audit ? `; ${audit}` : ""}`);
             return answer;
         },
         [],

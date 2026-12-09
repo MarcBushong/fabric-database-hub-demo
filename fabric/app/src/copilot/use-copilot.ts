@@ -1,8 +1,9 @@
 // The Copilot context and its hooks. The shell and the entry points use only useCopilot(), useCopilotDock(), and
 // useCopilotAccount(); their signatures don't change. The dock reads the chat itself through useCopilotChat().
 
-import { createContext, useContext } from "react";
+import { createContext, useContext, useEffect } from "react";
 
+import type { ActionAccess, ProposalAccess } from "./actions";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
 import type { ChatController } from "./chat-types";
 
@@ -21,6 +22,8 @@ export interface CopilotContextValue {
     attached: AttachedContext | null;
     /** The conversation and its actions, for the dock; absent where only the shell's contract is provided (tests). */
     chat?: ChatController | null;
+    /** Where the app tells the chat what Manage answered about this viewer, for propose_action's answer (ADR 0032). */
+    reportManageAccess?: (access: ActionAccess) => void;
 }
 
 export const CopilotContext = createContext<CopilotContextValue | null>(null);
@@ -52,4 +55,16 @@ export function useCopilotAttached(): AttachedContext | null {
 /** The conversation, for the dock. */
 export function useCopilotChat(): ChatController | null {
     return useContext(CopilotContext)?.chat ?? null;
+}
+
+/**
+ * The app tells the chat what Manage answered about this viewer (ADR 0032): whether they can confirm a proposal, and the
+ * control's targets. The card reads Manage itself; this is what propose_action tells Copilot.
+ */
+export function useReportManageAccess(access: ProposalAccess, targets?: readonly string[]): void {
+    const report = useContext(CopilotContext)?.reportManageAccess;
+    const list = targets?.join(",") ?? "";
+    useEffect(() => {
+        report?.({ access, targets: list ? list.split(",") : undefined });
+    }, [report, access, list]);
 }

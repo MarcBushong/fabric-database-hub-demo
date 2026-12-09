@@ -401,6 +401,43 @@ p.copilot-fine {
     font-size: 0.9em;
 }
 
+/* A proposal Copilot made (ADR 0032): the app's own card, set apart from the answer's text. */
+.copilot-proposal {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    margin: 8px 0;
+    padding: 10px 12px;
+    border: 1px solid var(--colorNeutralStroke1);
+    border-left: 3px solid var(--colorBrandStroke1);
+    border-radius: 6px;
+    background: var(--colorNeutralBackground2);
+}
+
+.copilot-proposal-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.copilot-proposal .params {
+    display: block;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+
+.copilot-proposal-reason {
+    margin: 0;
+}
+
+.copilot-proposal-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
 .cp-md blockquote {
     margin: 8px 0;
     padding-left: 10px;

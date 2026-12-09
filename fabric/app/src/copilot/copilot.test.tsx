@@ -267,7 +267,7 @@ describe("the Copilot dock", () => {
         expect(await screen.findByText(/peaked at 88.2/)).toBeInTheDocument();
         const socket = FakeSocket.last!;
         expect(socket.sent[0]).toMatchObject({ type: "start", token: fakeToken() });
-        expect((socket.sent[0].tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups"]);
+        expect((socket.sent[0].tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", "propose_action"]);
         const toolResult = socket.sent.find((m) => m.type === "tool_result");
         expect(toolResult).toMatchObject({ callId: "c1", ok: true });
         expect(JSON.parse(String(toolResult?.result))).toMatchObject({ columns: ["CpuPct"], rows: [[88.2]] });
@@ -325,7 +325,7 @@ describe("the Copilot dock", () => {
         fireEvent.click(latest);
         expect(await screen.findByText(/Nothing abnormal was captured/)).toBeInTheDocument();
         const start = FakeSocket.last!.sent[0];
-        expect((start.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", ...INVESTIGATION_TOOL_NAMES]);
+        expect((start.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", ...INVESTIGATION_TOOL_NAMES, "propose_action"]);
         const system = String(start.systemMessage);
         expect(system).toContain("# Investigating incidents");
         // A model with the RCA tables but not Query Store's: their compact guide stays out, asked about once.
@@ -400,7 +400,7 @@ describe("the Copilot dock", () => {
             expect(await screen.findByText("T1 worked hardest.")).toBeInTheDocument();
             expect(asked()).toBe(3);
             const start = FakeSocket.last!.sent[0];
-            expect((start.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", ...INVESTIGATION_TOOL_NAMES]);
+            expect((start.tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", ...INVESTIGATION_TOOL_NAMES, "propose_action"]);
             expect(String(start.systemMessage)).toContain("# Investigating incidents");
         } finally {
             sleep.mockRestore();
@@ -615,6 +615,35 @@ describe("the end of a turn (R925)", () => {
         await ask("And T2?");
         await waitFor(() => expect(second.sent.filter((m) => m.type === "user")).toHaveLength(2));
         expect(String(second.sent.filter((m) => m.type === "user")[1].text)).toBe("And T2?");
+    });
+
+    // ADR 0032 (W2-a): a proposal is the app's own card under the answer; one per answer; and nothing is sent by the tool.
+    it("shows Copilot's proposal as the app's own card, one per answer, with what it read first, and tells Copilot nothing was sent", async () => {
+        FakeSocket.script = (s, m) => {
+            if (m.type === "user") s.emit(dax("c1"));
+            else if (m.callId === "c1") s.emit({ type: "tool_call", callId: "p1", name: "propose_action", arguments: { action: "run", scenario: "blocking chain", target: "T1", durationMinutes: 5, reason: "It shows the head blocker." } });
+            else if (m.callId === "p1") s.emit({ type: "tool_call", callId: "p2", name: "propose_action", arguments: { action: "stop", reason: "Then stop." } });
+            else if (m.callId === "p2") {
+                s.emit({ type: "message", messageId: "m2", text: "Here's the run, for an operator to confirm." });
+                s.emit({ type: "idle" });
+            }
+        };
+        signedIn();
+        renderDock();
+        await ask("Run a 5-minute blocking chain on T1");
+        const card = await screen.findByRole("region", { name: "Proposed by Copilot: Run Deep blocking chain and lock escalation on T1" });
+        expect(within(card).getByText(/ACTIVITIES = \[\{"target":"T1","scenario":"blocking-chain"\}\]/)).toBeInTheDocument();
+        expect(within(card).getByText("It shows the head blocker.")).toBeInTheDocument();
+        expect(within(card).getByText(/Before proposing it, Copilot read query results from the history\./)).toBeInTheDocument();
+        await screen.findByText("Here's the run, for an operator to confirm.");
+        const socket = FakeSocket.last!;
+        expect(resultOf(socket, "p1")).toMatchObject({ ok: true, result: expect.stringContaining("Nothing has been sent") });
+        // One card per answer: the second proposal is refused, and only one card shows.
+        expect(resultOf(socket, "p2")).toMatchObject({ ok: false, result: "Nothing more is on screen: one proposal per answer, and this answer has one." });
+        expect(screen.getAllByRole("region", { name: /^Proposed by Copilot/ })).toHaveLength(1);
+        // Without the app's Manage (this dock alone), the card copies the request for Run all, and has no Confirm.
+        expect(within(card).getByRole("button", { name: "Copy the request" })).toBeInTheDocument();
+        expect(within(card).queryByRole("button", { name: /confirm/i })).not.toBeInTheDocument();
     });
 
     it("says Copilot didn't write an answer, with Retry, which asks the same conversation and fills the same turn", async () => {

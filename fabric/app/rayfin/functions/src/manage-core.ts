@@ -214,9 +214,25 @@ export function isOperator(caller: VerifiedCaller, settings: Pick<ManageSettings
     return caller.appEmail !== "" && settings.operators.some((o) => o.names.includes(caller.appEmail));
 }
 
-/** The control's REQUESTED_BY: "app/" and the caller, in the characters its name rule allows (1 to 64). */
-export function requestedByOf(caller: VerifiedCaller): string {
-    return `app/${caller.display}`.replace(/[^A-Za-z0-9._@/-]/g, "-").slice(0, 64);
+/**
+ * Where a request came from, as the app says (ADR 0032): Manage's own dialog, or a proposal Copilot made in Ask that an
+ * operator confirmed. A label only, never an authority: the caller and the request are checked the same way either way.
+ */
+export type ManageOrigin = "manage" | "ask";
+
+/** The request's origin from what the page sent: "ask", or "manage" for anything else. */
+export function originOf(value: unknown): ManageOrigin {
+    return value === "ask" ? "ask" : "manage";
+}
+
+/** The control's REQUESTED_BY: "app/" (or "app/ask/" for a proposal from Ask) and the caller, in the characters its name rule allows (1 to 64). */
+export function requestedByOf(caller: VerifiedCaller, origin: ManageOrigin = "manage"): string {
+    return requestedByName(caller.display, origin);
+}
+
+/** REQUESTED_BY for a caller's name as the control records them: what the app previews, and what requestedByOf sends. */
+export function requestedByName(display: string, origin: ManageOrigin = "manage"): string {
+    return `${origin === "ask" ? "app/ask/" : "app/"}${display}`.replace(/[^A-Za-z0-9._@/-]/g, "-").slice(0, 64);
 }
 
 /** A checked request, in the control's own words: a run's scenario is "baseline" or one of the control's incidents. */
@@ -375,6 +391,12 @@ export interface ManageDeps {
     now?: () => number;
     /** Waits between Fabric's answers (the tests pass a clock of their own). */
     sleep?: (ms: number) => Promise<void>;
+    /**
+     * The function's own record of a request from a verified operator (ADR 0032): their object ID and the request's origin,
+     * for its log line. REQUESTED_BY is a label anyone running the notebook can set; this is the verified record. Never a
+     * name, a token, or free text.
+     */
+    audit?: (line: string) => void;
 }
 
 /** The Fabric REST API's job scheduler (https://learn.microsoft.com/rest/api/fabric/core/job-scheduler). */
@@ -542,13 +564,15 @@ const shortIds = (ids: readonly string[]): string => list(ids.map((id) => id.sli
  * session, so the stop would wait for it. The session still ends as its end would; if the run cancelled was ending a
  * session, the stop saves that session's history (NB_DatabaseHub_Control's Stop now, 2026-11-19).
  */
-export async function answerRequest(input: unknown, call: ManageCall, settings: ManageSettings, deps: ManageDeps): Promise<ManageRequestAnswer> {
+export async function answerRequest(input: unknown, call: ManageCall, settings: ManageSettings, deps: ManageDeps, origin?: unknown): Promise<ManageRequestAnswer> {
     const refuse = (reason: string, copy: boolean, requestedBy = "", cancelled: string[] = []): ManageRequestAnswer => ({ started: false, jobInstance: "", reason, requestedBy, copy, cancelled });
     const g = await gate(call, settings, deps);
     if (!g.ok) return refuse(g.reason, g.copy);
+    const from = originOf(origin);
+    deps.audit?.(`caller ${g.caller.objectId || "without an object ID (the app's sign-in email)"}, origin ${from}`);
     const checked = checkRequest(input, g.catalog);
     if (!checked.ok) return refuse(checked.reason, false);
-    const requestedBy = requestedByOf(g.caller);
+    const requestedBy = requestedByOf(g.caller, from);
     const now = deps.now ?? Date.now;
     const sleep = deps.sleep ?? pause;
     const stop = checked.request.action === "stop";

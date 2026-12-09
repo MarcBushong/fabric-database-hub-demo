@@ -6,9 +6,10 @@ import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useSta
 
 import { liveOffNow, onLiveOffChange, useLiveOff } from "@/data/live-estate";
 import { QueryClientContext } from "@/data/use-query";
+import { checkProposal, MAX_PROPOSAL_CALLS, ONE_PER_ANSWER, proposalAnswer, readLabelOf, TOO_MANY_CALLS, type ActionAccess } from "./actions";
 import type { ChatController, ChatState, CopilotPlan, RelayStatus, SignInMode } from "./chat-types";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
-import { clearConversation, contextPrompt, endedWithoutAnswer, loadAskSettings, loadConversation, recap, recapPrompt, reduceConversation, retryPrompt, saveConversation, toMarkdown, type AskSettings, type ConversationAction } from "./conversation";
+import { clearConversation, contextPrompt, endedWithoutAnswer, loadAskSettings, loadConversation, recap, recapPrompt, reduceConversation, retryPrompt, saveConversation, toMarkdown, type AskSettings, type ConversationAction, type ProposalOutcome } from "./conversation";
 import type { EstateView } from "./estate";
 import { clearSession, deviceStartOf, fromPoll, GITHUB_DEVICE_PAGE, loadSession, renewSession, saveSession, SESSION_KEY, sessionState, waitForDeviceToken, type DeviceCode, type GitHubSession } from "./github-session";
 import type { RcaCheck } from "./investigations";
@@ -84,6 +85,16 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
     const answerText = useRef(new Map<string, number>());
     /** The recap a new session's first question carries when the conversation had earlier turns (ADR 0032); never the system message. */
     const pendingRecap = useRef<string | null>(null);
+    /**
+     * This answer's proposal bookkeeping (ADR 0032): the viewer's own words in the question (a run needs its incident named
+     * there), the tool's calls and cards so far (one card per answer), and what Copilot read before proposing.
+     */
+    const answerTurn = useRef<{ viewerText: string; calls: number; cards: number; read: Set<string> }>({ viewerText: "", calls: 0, cards: 0, read: new Set() });
+    /** Manage's answer about this viewer, which the app reports (useReportManageAccess): what the tool tells Copilot. */
+    const actionAccess = useRef<ActionAccess>({ access: "checking" });
+    const reportManageAccess = useCallback((access: ActionAccess) => {
+        actionAccess.current = access;
+    }, []);
     const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const signInRun = useRef<{ cancelled: boolean } | null>(null);
     const turnsRef = useRef(turns);
@@ -334,6 +345,9 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                     const run = runner.current;
                     // Text before a query is Copilot saying what it will check; the answer is what it writes after.
                     if (run ? run.isQuery(event.name) : event.name === "run_dax" || event.name === "estate_overview") answerText.current.clear();
+                    // What Copilot reads in this answer, which a proposal's card lists (ADR 0032).
+                    const read = readLabelOf(event.name);
+                    if (read) answerTurn.current.read.add(read);
                     if (!conn || !run) break;
                     void run.run(event.name, event.arguments).then((outcome) => conn.toolResult(event.callId, outcome.ok, outcome.text));
                     break;
@@ -409,14 +423,27 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                     onFollowups: (questions) => dispatchHere({ type: "followups", questions }),
                     onEstate: (call) => dispatchHere({ type: "estate", call }),
                     investigations: rca && queryClient ? createInvestigations(queryClient, { onDax: (run) => dispatchHere({ type: "dax", run }) }) : undefined,
+                    // ADR 0032: a card on screen, or why not; nothing here can send. The card's dialog's Confirm is the only way.
+                    propose: (args) => {
+                        const turn = answerTurn.current;
+                        turn.calls += 1;
+                        if (turn.calls > MAX_PROPOSAL_CALLS) return { ok: false, text: TOO_MANY_CALLS };
+                        if (turn.cards > 0) return { ok: false, text: ONE_PER_ANSWER };
+                        const { access, targets } = actionAccess.current;
+                        const checked = checkProposal(args, { viewerText: turn.viewerText, targets });
+                        if (!checked.ok) return { ok: false, text: checked.text };
+                        turn.cards += 1;
+                        dispatchHere({ type: "proposal", proposal: { id: newId("p"), request: checked.request, reason: checked.reason, read: [...turn.read], at: Date.now() } });
+                        return { ok: true, text: proposalAnswer(access) };
+                    },
                 });
                 // The earlier turns go into the new session's first question, labeled as a transcript, never into its
                 // system message: text Copilot quoted from a tool never gains a system message's weight (ADR 0032).
                 const earlier = recap(turnsRef.current.slice(0, -2));
-                const systemMessage = buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar });
+                const systemMessage = buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar, actions: true });
                 const conn = new ChatConnection(relay.chatUrl(), handleEvent);
                 try {
-                    await conn.open({ token: accessToken, systemMessage, tools: toolSpecs({ estate: settings.estate && !live, rca }) });
+                    await conn.open({ token: accessToken, systemMessage, tools: toolSpecs({ estate: settings.estate && !live, rca, actions: true }) });
                 } catch (err) {
                     // Nothing of a failed start stays open: no socket and no pings.
                     conn.close();
@@ -450,6 +477,8 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
             const stale = () => conversationNo.current !== no;
             setBusy(true);
             answerText.current.clear();
+            // Each prompt starts a new answer: its proposals and what it read start over; the viewer's words stay the question's.
+            answerTurn.current = { viewerText: answerTurn.current.viewerText, calls: 0, cards: 0, read: new Set() };
             if (idleTimer.current) clearTimeout(idleTimer.current);
             void (async () => {
                 try {
@@ -492,6 +521,8 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
             const shown = (text || ctx?.prompt || (ctx?.title ? `Explain "${ctx.title}"` : prompt)).trim();
             dispatch({ type: "user", id: newId("u"), text: shown, from: ctx ? { title: ctx.title, page: ctx.page } : undefined, at: Date.now() });
             dispatch({ type: "assistant-start", id: newId("a"), at: Date.now() });
+            // The viewer's own words, never a visual's attached rows: a proposed run needs its incident named here (ADR 0032).
+            answerTurn.current = { ...answerTurn.current, viewerText: shown };
             deliver(prompt);
         },
         [busy, deliver, plan.ok],
@@ -521,6 +552,7 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
         dispatch({ type: "reset" });
         clearConversation(perTab());
         setAttached(null);
+        answerTurn.current = { viewerText: "", calls: 0, cards: 0, read: new Set() };
         // A new conversation tries the live view again, unless the app is refused as a whole: that's read again too.
         liveUnavailable.current = null;
         setLiveWatch((n) => n + 1);
@@ -717,9 +749,10 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
         clearPending: () => setAttached(null),
         exportMarkdown: () => toMarkdown(turns),
         warmUp,
+        proposalOutcome: (id: string, outcome: ProposalOutcome) => dispatch({ type: "proposal-outcome", id, outcome }),
     };
 
-    const value: CopilotContextValue = { api, dock, account, attached, chat };
+    const value: CopilotContextValue = { api, dock, account, attached, chat, reportManageAccess };
     return (
         <CopilotContext.Provider value={value}>
             {children}

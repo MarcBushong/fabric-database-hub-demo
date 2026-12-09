@@ -4,24 +4,26 @@
 // isn't set up: the app copies the request's parameters and opens the notebook, where Run all sends it. No secret
 // reaches the browser in either: the control's webhook URL stays in Key Vault, read by the notebook.
 
-import type { ControlRun, ManageAccessAnswer, ManageJobAnswer, ManageRequestAnswer } from "../../rayfin/functions/src/manage-core";
+import type { ControlRun, ManageAccessAnswer, ManageJobAnswer, ManageOrigin, ManageRequestAnswer } from "../../rayfin/functions/src/manage-core";
+import { requestedByName } from "../../rayfin/functions/src/manage-core";
 import { MANAGE_READ_ONLY, type ManageAccess } from "../app-context";
 import type { ControlRequest, NotebookParameter } from "./control";
 import { notebookParameters } from "./control";
 
 // The Manage function's answers, defined once beside its checks.
-export type { ControlRun, ManageAccessAnswer, ManageJobAnswer, ManageRequestAnswer };
+export type { ControlRun, ManageAccessAnswer, ManageJobAnswer, ManageOrigin, ManageRequestAnswer };
 
 /** The Manage function's schema, for `client.functions` (the shared functions project registers it in manage.ts). */
 export type ManageFunctionsSchema = {
     manageAccess: { input: void; output: ManageAccessAnswer };
-    manageRequest: { input: { request: ControlRequest }; output: ManageRequestAnswer };
+    manageRequest: { input: { request: ControlRequest; origin: ManageOrigin }; output: ManageRequestAnswer };
     manageJob: { input: { jobInstance: string }; output: ManageJobAnswer };
 };
 
 export interface ManageApi {
     access(): Promise<ManageAccessAnswer>;
-    request(request: ControlRequest): Promise<ManageRequestAnswer>;
+    /** origin: Manage's own dialog, or a proposal Copilot made in Ask (ADR 0032), a label the control records; the app always sends it. */
+    request(request: ControlRequest, origin?: ManageOrigin): Promise<ManageRequestAnswer>;
     job(jobInstance: string): Promise<ManageJobAnswer>;
 }
 
@@ -57,7 +59,7 @@ export function functionsManageApi(client: unknown): ManageApi {
     };
     return {
         access: () => call<ManageAccessAnswer>("manageAccess"),
-        request: (request) => call<ManageRequestAnswer>("manageRequest", { request }, REQUEST_TIMEOUT_MS),
+        request: (request, origin = "manage") => call<ManageRequestAnswer>("manageRequest", { request, origin }, REQUEST_TIMEOUT_MS),
         job: (jobInstance) => call<ManageJobAnswer>("manageJob", { jobInstance }),
     };
 }
@@ -77,7 +79,7 @@ export function manageAccessOf(answer: ManageAccessAnswer, api: Pick<ManageApi, 
         who: answer.who,
         running: answer.running,
         targets: Array.isArray(answer.targets) && answer.targets.length > 0 ? answer.targets : undefined,
-        send: (r) => api.request(r),
+        send: (r, origin) => api.request(r, origin ?? "manage"),
         job: (id) => api.job(id),
         fallBack,
     };
@@ -98,4 +100,14 @@ function literal(name: string, p: NotebookParameter): string {
 export function parameterCellText(request: ControlRequest): string {
     const params = notebookParameters(request);
     return [`# From the Insights app: ${request.action}. Paste into a new cell under the parameters cell, then Run all.`, ...Object.entries(params).map(([name, p]) => `${name} = ${literal(name, p)}`)].join("\n");
+}
+
+/**
+ * The control request as the Manage function sends it (A): the notebook's parameters, and REQUESTED_BY as the function
+ * builds it from the verified caller's name and the request's origin (ADR 0032), so the app shows exactly what's sent.
+ */
+export function sentParameterLines(request: ControlRequest, who: string | undefined, origin: ManageOrigin): string {
+    const lines = Object.entries(notebookParameters(request)).map(([k, v]) => `${k} = ${JSON.stringify(v.value)}`);
+    if (who) lines.push(`REQUESTED_BY = ${JSON.stringify(requestedByName(who, origin))}`);
+    return lines.join("\n");
 }

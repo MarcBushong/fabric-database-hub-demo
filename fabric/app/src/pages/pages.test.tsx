@@ -10,6 +10,9 @@ import OverviewPage from "@/pages/OverviewPage";
 import PerformancePage from "@/pages/PerformancePage";
 import ReadinessPage from "@/pages/ReadinessPage";
 import TrendsPage from "@/pages/TrendsPage";
+import type { ManageAccess } from "@/app-context";
+import type { Proposal } from "@/copilot/conversation";
+import { HOW_AN_OPERATOR_WOULD, ProposalCard } from "@/copilot/ProposalCard";
 import { liveDataOf, type EstateAnswer, type EstateReader, type EstateView } from "@/data/live-estate";
 import type { DeployedMigration } from "@/lib/runtime-config";
 import { sampleLiveAnswers } from "@/preview/sample-live";
@@ -745,8 +748,10 @@ describe("Manage", () => {
         expect(await screen.findByText("You can run these actions, as ops@contoso.example.")).toBeInTheDocument();
         fireEvent.click(screen.getByRole("button", { name: "Start a session…" }));
         const dialog = await screen.findByRole("dialog", { name: "Start a 90-minute session" });
+        // The dialog shows exactly what's sent: the parameters and REQUESTED_BY as the function builds it (ADR 0032).
+        expect(within(dialog).getByText(/REQUESTED_BY = "app\/ops@contoso\.example"/)).toBeInTheDocument();
         fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
-        await waitFor(() => expect(send).toHaveBeenCalledWith({ action: "session", durationMinutes: 90 }));
+        await waitFor(() => expect(send).toHaveBeenCalledWith({ action: "session", durationMinutes: 90 }, "manage"));
         expect(notify).toHaveBeenCalledWith("Start a 90-minute session: NB_DatabaseHub_Control started as app/ops@contoso.example (run 00000000)", "success");
         expect(await screen.findByText(/^Start a 90-minute session: run 00000000 failed at .+: NotebookFailed: The webhook refused it\. Its output is in the notebook's run history\.$/)).toBeInTheDocument();
         expect(job).toHaveBeenCalledWith("00000000-0000-0000-0000-000000000000");
@@ -824,6 +829,63 @@ describe("Manage", () => {
     it("lists what the control ran", async () => {
         renderWithApp(<ManagePage />);
         expect(await screen.findByText(/^Session abcd1234's Database Agent beat: the plan regresses at 10:03 UTC/)).toBeInTheDocument();
+    });
+});
+
+// ADR 0032 (W2-a): Copilot's proposal is sent only from Manage's own dialog, on an operator's Confirm.
+describe("Ask's proposal card", () => {
+    const proposal = (extra: Partial<Proposal> = {}): Proposal => ({ id: "p1", request: { action: "run", scenario: "blocking-chain", target: "T1", durationMinutes: 5 }, reason: "It shows the head blocker.", read: ["query results from the history"], at: Date.now(), ...extra });
+    const started = { started: true, jobInstance: "00000000-0000-0000-0000-000000000000", reason: "", requestedBy: "app/ask/ops@contoso.example", copy: false, cancelled: [] };
+    const operator = (send: ManageAccess["send"]) => ({ mode: "run" as const, canRun: true, reason: "", who: "ops@contoso.example", running: null, send, job: vi.fn(async () => ({ status: "InProgress", startedAt: null, endedAt: null, failureReason: null })) });
+
+    it("sends only on an operator's Confirm in Manage's own dialog, labeled as Ask's, and records the run", async () => {
+        const send = vi.fn(async () => started);
+        const onOutcome = vi.fn();
+        renderWithApp(<ProposalCard proposal={proposal()} latest onOutcome={onOutcome} />, { manage: operator(send) });
+        const card = screen.getByRole("region", { name: "Proposed by Copilot: Run Deep blocking chain and lock escalation on T1" });
+        expect(within(card).getByText(/REQUESTED_BY = "app\/ask\/ops@contoso\.example"/)).toBeInTheDocument();
+        fireEvent.click(within(card).getByRole("button", { name: "Review and confirm" }));
+        const dialog = await screen.findByRole("dialog", { name: "Run Deep blocking chain and lock escalation on T1" });
+        expect(within(dialog).getByText("Proposed by Copilot in Ask: check it before you confirm.")).toBeInTheDocument();
+        // Copilot's words stay on the card: the dialog is the app's own.
+        expect(within(dialog).queryByText("It shows the head blocker.")).not.toBeInTheDocument();
+        expect(send).not.toHaveBeenCalled();
+        fireEvent.click(within(dialog).getByRole("button", { name: "Confirm" }));
+        await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+        expect(send).toHaveBeenCalledWith({ action: "run", scenario: "blocking-chain", target: "T1", durationMinutes: 5 }, "ask");
+        expect(onOutcome).toHaveBeenCalledWith("p1", expect.objectContaining({ kind: "sent", jobInstance: started.jobInstance, requestedBy: "app/ask/ops@contoso.example" }));
+    });
+
+    it("says how an operator would do it for a viewer who isn't one, with no button", () => {
+        renderWithApp(<ProposalCard proposal={proposal()} latest onOutcome={vi.fn()} />, { manage: { mode: "run", canRun: false, reason: "Only the demo's operators send actions from the app.", running: null } });
+        expect(screen.getByText(HOW_AN_OPERATOR_WOULD)).toBeInTheDocument();
+        expect(screen.queryByRole("button")).not.toBeInTheDocument();
+    });
+
+    it("copies the request for Run all in copy mode, and is inert once replaced, restored, or old", async () => {
+        const writeText = vi.fn(async (text: string) => {
+            void text;
+        });
+        vi.stubGlobal("isSecureContext", true);
+        Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+        const { unmount } = renderWithApp(<ProposalCard proposal={proposal()} latest onOutcome={vi.fn()} />);
+        fireEvent.click(screen.getByRole("button", { name: "Copy the request" }));
+        await waitFor(() => expect(writeText).toHaveBeenCalledWith(expect.stringMatching(/\nMODE = "activities"\nACTIVITIES = \[\{"target":"T1","scenario":"blocking-chain"\}\]/)));
+        expect(String(writeText.mock.calls[0]?.[0])).not.toContain("head blocker");
+        Reflect.deleteProperty(navigator, "clipboard");
+        unmount();
+        const send = vi.fn(async () => started);
+        for (const [props, words] of [
+            [{ proposal: proposal(), latest: false }, "A newer proposal replaced this one, so it can't be confirmed."],
+            [{ proposal: proposal({ restored: true }), latest: true }, "This proposal is from before the page reloaded, so it can't be confirmed. Ask again, or use Manage."],
+            [{ proposal: proposal({ at: Date.now() - 16 * 60_000 }), latest: true }, "This proposal is more than 15 minutes old, so it can't be confirmed. Ask again, or use Manage."],
+        ] as const) {
+            const view = renderWithApp(<ProposalCard {...props} onOutcome={vi.fn()} />, { manage: operator(send) });
+            expect(await screen.findByText(words)).toBeInTheDocument();
+            expect(screen.queryByRole("button", { name: "Review and confirm" })).not.toBeInTheDocument();
+            view.unmount();
+        }
+        expect(send).not.toHaveBeenCalled();
     });
 });
 describe("Live views", () => {

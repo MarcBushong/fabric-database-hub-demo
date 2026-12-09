@@ -49,11 +49,12 @@ import { downloadText } from "@/lib/csv";
 import { ChartView } from "@/visuals/ChartView";
 import type { ChatController } from "./chat-types";
 import type { CopilotDockProps } from "./contract";
-import { endedWithoutAnswer, NO_ANSWER, type AssistantTurn, type Part, type UserTurn } from "./conversation";
+import { endedWithoutAnswer, latestProposalId, NO_ANSWER, type AssistantTurn, type Part, type UserTurn } from "./conversation";
 import { GITHUB_DEVICE_PAGE, GITHUB_DEVICE_URL } from "./github-session";
 import { Markdown } from "./markdown";
 import { closeOpenMarks } from "./markdown-blocks";
 import { relayRegion } from "./messages";
+import { ProposalCard } from "./ProposalCard";
 import { startersFor } from "./starters";
 import { useCopilotChat } from "./use-copilot";
 
@@ -357,11 +358,17 @@ function Answer({ turn, chat, isLast }: { turn: AssistantTurn; chat: ChatControl
         .map((p) => p.text)
         .join("\n\n");
     const sources = turn.parts.filter((p) => p.type === "dax" || p.type === "estate").length;
+    const latestProposal = latestProposalId(chat.state.turns);
     return (
         <article className="copilot-answer">
-            {turn.parts.map((p, i) => (
-                <PartView key={`${i}-${showSources}`} part={p} expanded={showSources} streaming={turn.streaming && i === turn.parts.length - 1} />
-            ))}
+            {turn.parts.map((p, i) =>
+                // A proposal is the app's own card, outside the answer's Markdown (ADR 0032).
+                p.type === "proposal" ? (
+                    <ProposalCard key={p.proposal.id} proposal={p.proposal} latest={p.proposal.id === latestProposal} onOutcome={chat.proposalOutcome} />
+                ) : (
+                    <PartView key={`${i}-${showSources}`} part={p} expanded={showSources} streaming={turn.streaming && i === turn.parts.length - 1} />
+                ),
+            )}
             {turn.streaming && !turn.parts.some((p) => p.type === "text") ? (
                 <Spinner size="tiny" labelPosition="after" label={chat.state.connecting ? "Starting a Copilot session…" : turn.parts.length > 0 ? "Working…" : "Thinking…"} />
             ) : null}
@@ -421,7 +428,7 @@ function Answer({ turn, chat, isLast }: { turn: AssistantTurn; chat: ChatControl
     );
 }
 
-function PartView({ part, expanded, streaming = false }: { part: Part; expanded: boolean; streaming?: boolean }) {
+function PartView({ part, expanded, streaming = false }: { part: Exclude<Part, { type: "proposal" }>; expanded: boolean; streaming?: boolean }) {
     const [open, setOpen] = useState(expanded);
     if (part.type === "text") return <Markdown text={streaming ? closeOpenMarks(part.text) : part.text} />;
     if (part.type === "chart") {

@@ -2,6 +2,7 @@
 // conversation model: turns, their parts, the Markdown export, and the recap a new Copilot session starts from.
 
 import { loadDeployFile } from "@/lib/runtime-config";
+import { describeRequest, type ControlRequest } from "@/lib/control";
 import { MAX_CONTEXT_ROWS, type AskContext, type ChartSpec, type ContextRow } from "./contract";
 import { relayBase } from "./relay";
 import type { DaxRun, EstateCall } from "./tools";
@@ -22,11 +23,30 @@ export async function loadAskSettings(fetchImpl: typeof fetch = fetch): Promise<
     return { relayUrl: relayBase(ask.relayUrl), estate: ask.estate === true, resourceGroup: rg };
 }
 
+/** What happened to a proposal: sent (its run, and how the control records who sent it), or not sent (why). */
+export type ProposalOutcome = { kind: "sent"; jobInstance: string; requestedBy: string; at: number } | { kind: "not-sent"; reason: string; at: number };
+
+/**
+ * One of the session control's actions that Copilot proposed (ADR 0032): the request the page built from checked values
+ * only, Copilot's reason (its words, plain text), what Copilot read in that answer before proposing it, and what happened.
+ */
+export interface Proposal {
+    id: string;
+    request: ControlRequest;
+    reason: string;
+    read: string[];
+    at: number;
+    /** Restored from the browser session after a reload: never confirmable. */
+    restored?: boolean;
+    outcome?: ProposalOutcome;
+}
+
 export type Part =
     | { type: "text"; messageId: string; text: string }
     | { type: "dax"; run: DaxRun }
     | { type: "chart"; chart: ChartSpec; runId: string }
-    | { type: "estate"; call: EstateCall };
+    | { type: "estate"; call: EstateCall }
+    | { type: "proposal"; proposal: Proposal };
 
 export interface UserTurn {
     role: "user";
@@ -58,6 +78,8 @@ export type ConversationAction =
     | { type: "dax"; run: DaxRun }
     | { type: "chart"; chart: ChartSpec; runId: string }
     | { type: "estate"; call: EstateCall }
+    | { type: "proposal"; proposal: Proposal }
+    | { type: "proposal-outcome"; id: string; outcome: ProposalOutcome }
     | { type: "followups"; questions: string[] }
     | { type: "model"; model: string | null }
     | { type: "idle" }
@@ -105,6 +127,15 @@ export function reduceConversation(turns: Turn[], action: ConversationAction): T
             return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "chart", chart: action.chart, runId: action.runId }] }));
         case "estate":
             return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "estate", call: action.call }] }));
+        case "proposal":
+            return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "proposal", proposal: action.proposal }] }));
+        case "proposal-outcome":
+            // The card may be in an earlier turn by the time its dialog answers.
+            return turns.map((t) =>
+                t.role === "assistant" && t.parts.some((p) => p.type === "proposal" && p.proposal.id === action.id)
+                    ? { ...t, parts: t.parts.map((p) => (p.type === "proposal" && p.proposal.id === action.id ? { ...p, proposal: { ...p.proposal, outcome: action.outcome } } : p)) }
+                    : t,
+            );
         case "followups":
             return updateCurrent(turns, (t) => ({ ...t, followups: action.questions }));
         case "model":
@@ -120,6 +151,19 @@ export function reduceConversation(turns: Turn[], action: ConversationAction): T
 
 /** The dock's words for a turn that ended without an answer (R925): plain, for an audience. */
 export const NO_ANSWER = "Copilot didn't write an answer";
+
+/** The conversation's latest proposal: the only card that can still be confirmed (ADR 0032). */
+export function latestProposalId(turns: readonly Turn[]): string | null {
+    for (let i = turns.length - 1; i >= 0; i--) {
+        const t = turns[i];
+        if (t.role !== "assistant") continue;
+        for (let j = t.parts.length - 1; j >= 0; j--) {
+            const p = t.parts[j];
+            if (p.type === "proposal") return p.proposal.id;
+        }
+    }
+    return null;
+}
 
 /**
  * Whether Copilot wrote an answer: text after the turn's last query (its DAX or Database Hub source), or any text in a
@@ -203,6 +247,11 @@ function partToMarkdown(p: Part): string {
             return `_Chart: ${p.chart.title}${p.chart.subtitle ? ` (${p.chart.subtitle})` : ""}_`;
         case "estate":
             return p.call.error ? `_Live estate (${p.call.view}): ${p.call.error}_` : `_Live estate (${p.call.view}) from Database Hub: ${p.call.source.join(", ")}_`;
+        case "proposal": {
+            const outcome = p.proposal.outcome;
+            const state = outcome?.kind === "sent" ? `sent as ${outcome.requestedBy}, run ${outcome.jobInstance.slice(0, 8)}` : outcome?.kind === "not-sent" ? `not sent: ${outcome.reason}` : "not sent";
+            return `> Proposed by Copilot: ${describeRequest(p.proposal.request).title} (${state}). Copilot's reason, in its words: ${p.proposal.reason}`;
+        }
     }
 }
 
@@ -299,7 +348,16 @@ export function loadConversation(storage: Pick<Storage, "getItem"> | undefined):
                     ? {
                           ...t,
                           streaming: false,
-                          parts: t.parts.map((p) => (p.type === "dax" ? { ...p, run: { ...p.run, at: new Date(p.run.at) } } : p.type === "estate" ? { ...p, call: { ...p.call, at: new Date(p.call.at) } } : p)),
+                          parts: t.parts.map((p) =>
+                              p.type === "dax"
+                                  ? { ...p, run: { ...p.run, at: new Date(p.run.at) } }
+                                  : p.type === "estate"
+                                    ? { ...p, call: { ...p.call, at: new Date(p.call.at) } }
+                                    : // A card restored after a reload is never confirmable (ADR 0032).
+                                      p.type === "proposal"
+                                      ? { ...p, proposal: { ...p.proposal, restored: true } }
+                                      : p,
+                          ),
                       }
                     : t,
             );

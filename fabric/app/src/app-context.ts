@@ -4,7 +4,7 @@ import type { DataProvenance } from "./copilot/contract";
 import type { Meta } from "./data/model";
 import type { Filters } from "./data/queries";
 import type { ControlRequest } from "./lib/control";
-import type { ManageAccessAnswer, ManageJobAnswer, ManageRequestAnswer } from "./lib/manage-client";
+import type { ManageAccessAnswer, ManageJobAnswer, ManageOrigin, ManageRequestAnswer } from "./lib/manage-client";
 import type { AppRuntime } from "./lib/runtime-config";
 import type { PageId, ViewState } from "./lib/view-state";
 
@@ -24,8 +24,8 @@ export interface ManageAccess {
     running?: ManageAccessAnswer["running"];
     /** Run mode: the control's targets (T5 only while it's on), when the function says. */
     targets?: string[];
-    /** Run mode: sends a confirmed request. */
-    send?: (request: ControlRequest) => Promise<ManageRequestAnswer>;
+    /** Run mode: sends a confirmed request; origin says whether it was Manage's own or a proposal from Ask (ADR 0032), a label only. */
+    send?: (request: ControlRequest, origin?: ManageOrigin) => Promise<ManageRequestAnswer>;
     /** Run mode: reads one of the control's runs, to show its real state. */
     job?: (jobInstance: string) => Promise<ManageJobAnswer>;
     /** Run mode: switches to copy mode, with the reason, when the function couldn't send a request that Run all can. */

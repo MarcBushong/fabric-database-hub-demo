@@ -14,6 +14,7 @@ import {
     checkRequest,
     isOperator,
     jobParameters,
+    originOf,
     requestedByOf,
     STOP_WAIT_MS,
     verifyCaller,
@@ -176,6 +177,10 @@ describe("the Manage function's caller", () => {
         expect(requestedByOf(caller)).toBe("app/ops@contoso.example");
         expect(requestedByOf({ ...caller, display: "Ops Person (DBA)" })).toBe("app/Ops-Person--DBA-");
         expect(requestedByOf({ ...caller, display: "x".repeat(100) })).toHaveLength(64);
+        // ADR 0032: a proposal from Ask that an operator confirmed is labeled so; anything else the page sends isn't.
+        expect(requestedByOf(caller, originOf("ask"))).toBe("app/ask/ops@contoso.example");
+        for (const other of ["manage", "ASK", "app/ask", undefined, 1]) expect(requestedByOf(caller, originOf(other))).toBe("app/ops@contoso.example");
+        expect(requestedByOf({ ...caller, display: "x".repeat(100) }, "ask")).toMatch(/^app\/ask\/x{56}$/);
     });
 });
 
@@ -330,6 +335,25 @@ describe("the Manage function's answers", () => {
         expect(await answerRequest({ action: "stop", requestedBy: "app/someone-else" }, await w.call(), SETTINGS, w.deps)).toMatchObject({ started: false, copy: false, reason: "Unknown fields: requestedBy." });
         expect(w.fabric).toHaveLength(2);
         expect(w.slept).toEqual([]);
+    });
+
+    // ADR 0032: a proposal Copilot made in Ask, confirmed by an operator, goes the same way, labeled; the label is no authority.
+    it("labels a confirmed proposal from Ask app/ask/<who>, checks it the same way, and records the verified caller", async () => {
+        const w = await world();
+        const lines: string[] = [];
+        const deps = { ...w.deps, audit: (line: string) => lines.push(line) };
+        const answer = await answerRequest({ action: "run", scenario: "ru-storm", target: "T5", durationMinutes: 10 }, await w.call(), SETTINGS, deps, "ask");
+        expect(answer).toEqual({ started: true, jobInstance: ZERO, reason: "", requestedBy: "app/ask/ops@contoso.example", copy: false, cancelled: [] });
+        expect(JSON.parse(String(w.fabric[1].init?.body)).executionData.parameters.REQUESTED_BY).toEqual({ value: "app/ask/ops@contoso.example", type: "string" });
+        expect(lines).toEqual([`caller ${ZERO}, origin ask`]);
+        // The same checks: a viewer who isn't an operator is refused before any Fabric call, and the label changes nothing.
+        const refused = await answerRequest({ action: "stop" }, await w.call(viewer), SETTINGS, deps, "ask");
+        expect(refused).toMatchObject({ started: false, copy: false, reason: expect.stringMatching(/^Only the demo's operators send actions from the app/) });
+        expect(await answerRequest({ action: "run", scenario: "drop-database", target: "T3" }, await w.call(), SETTINGS, deps, "ask")).toMatchObject({ started: false, copy: false });
+        expect(w.fabric).toHaveLength(2);
+        // Only a verified operator is recorded, by object ID: never a name.
+        expect(lines.every((line) => !line.includes("@"))).toBe(true);
+        expect(await answerRequest({ action: "stop" }, await w.call(), SETTINGS, w.deps, "anything")).toMatchObject({ requestedBy: "app/ops@contoso.example" });
     });
 
     it("keeps Manage read-only for a verified viewer who isn't an operator, before any Fabric call", async () => {
@@ -488,7 +512,9 @@ describe("the app's side of the Manage function", () => {
         const operator = manageAccessOf({ configured: true, operator: true, reason: "", who: "ops@contoso.example", running: null, targets: ["T1", "T2", "T3", "T4"] }, api, fallBack);
         expect(operator).toMatchObject({ mode: "run", canRun: true, who: "ops@contoso.example", targets: ["T1", "T2", "T3", "T4"] });
         await operator.send?.({ action: "stop" });
-        expect(api.request).toHaveBeenCalledWith({ action: "stop" });
+        expect(api.request).toHaveBeenCalledWith({ action: "stop" }, "manage");
+        await operator.send?.({ action: "stop" }, "ask");
+        expect(api.request).toHaveBeenLastCalledWith({ action: "stop" }, "ask");
         await operator.job?.(ZERO);
         expect(api.job).toHaveBeenCalledWith(ZERO);
         operator.fallBack?.("Fabric refused it.");
@@ -503,7 +529,10 @@ describe("the app's side of the Manage function", () => {
         expect(await api.access()).toMatchObject({ operator: true });
         expect(await api.request({ action: "reset", targets: ["T5"] })).toMatchObject({ started: true });
         // A request waits for Stop now's own waits, within what a function may run (240 seconds); the other calls a minute.
-        expect(invoke).toHaveBeenLastCalledWith({ request: { action: "reset", targets: ["T5"] } }, { timeoutMs: REQUEST_TIMEOUT_MS });
+        // It always says where it came from (ADR 0032): Manage's own dialog unless the caller says Ask.
+        expect(invoke).toHaveBeenLastCalledWith({ request: { action: "reset", targets: ["T5"] }, origin: "manage" }, { timeoutMs: REQUEST_TIMEOUT_MS });
+        await api.request({ action: "stop" }, "ask");
+        expect(invoke).toHaveBeenLastCalledWith({ request: { action: "stop" }, origin: "ask" }, { timeoutMs: REQUEST_TIMEOUT_MS });
         expect(REQUEST_TIMEOUT_MS).toBeGreaterThanOrEqual(STOP_WAIT_MS + 30_000);
         expect(REQUEST_TIMEOUT_MS).toBeLessThanOrEqual(240_000);
         expect(invoke).toHaveBeenCalledWith(undefined, { timeoutMs: ACCESS_TIMEOUT_MS });

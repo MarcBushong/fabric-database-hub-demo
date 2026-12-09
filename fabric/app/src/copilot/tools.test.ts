@@ -2,7 +2,10 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ALLOWED_ROUTES, readEstate, type EstateScope, type EstateView } from "../../rayfin/functions/src/estate-core";
 import { catalogForCheck } from "@/data/queries";
+import { parameterCellText } from "@/lib/manage-client";
+import { SCENARIOS } from "@/lib/scenarios";
 import { INVESTIGATION_TOOL_NAMES } from "@/rca/tools";
+import { checkProposal, INCIDENT_NOT_NAMED, NO_REASON, ONE_PER_ANSWER, PROPOSAL_REFUSED, PROPOSE_ACTION, PROPOSE_ACTION_SPEC, proposalAccessOf, proposalAnswer, TOO_MANY_CALLS, UNKNOWN_FIELD } from "./actions";
 import { foldNames, wholeModelRefusal } from "./answer-key";
 import { checkDax, createToolRunner, daxCode, ESTATE_VIEWS, LIVE_NO_ANSWER, LIVE_UNAVAILABLE, normalizeDax, plainCodeRefusal, resultForModel, stripDaxComments, toolSpecs, type DaxRun } from "./tools";
 
@@ -432,5 +435,89 @@ describe("toolSpecs and resultForModel", () => {
         const many = Array.from({ length: 500 }, (_, i) => ({ n: i }));
         const run: DaxRun = { id: "r1", query: "q", purpose: "p", columns: ["n"], rows: many, rowCount: 500, ms: 1, at: new Date(0) };
         expect(JSON.parse(resultForModel(run))).toMatchObject({ rowCount: 500, returnedRows: 120, truncated: true });
+    });
+});
+
+// ADR 0032 (W2-a): Copilot proposes, an operator confirms. The tool's page side checks everything, builds the request from
+// checked values only, and stays blind to the incident catalog.
+describe("propose_action", () => {
+    const REASON = "T1's CPU was pinned, so a blocking chain shows the head blocker in the demo.";
+    const run = (extra: Record<string, unknown> = {}) => ({ action: "run", scenario: "blocking chain", target: "T1", durationMinutes: 5, reason: REASON, ...extra });
+    const catalogWords = SCENARIOS.flatMap((s) => [s.id, s.title]);
+    const namesAnIncident = (text: string) => catalogWords.find((w) => text.toLowerCase().includes(w.toLowerCase())) ?? null;
+
+    it("is offered last, and its spec names no incident", () => {
+        expect(toolSpecs({ estate: false, actions: true }).map((s) => s.name)).toEqual(["run_dax", "show_chart", "suggest_followups", PROPOSE_ACTION]);
+        expect(toolSpecs({ estate: false }).map((s) => s.name)).not.toContain(PROPOSE_ACTION);
+        expect(namesAnIncident(JSON.stringify(PROPOSE_ACTION_SPEC))).toBeNull();
+    });
+
+    it("runs an incident only when the viewer's own words name it, with the catalog's ID and every default filled in", () => {
+        expect(checkProposal(run(), { viewerText: "Run a 5-minute blocking chain on T1" })).toEqual({ ok: true, request: { action: "run", scenario: "blocking-chain", target: "T1", durationMinutes: 5 }, reason: REASON });
+        // Copilot's own name, or one from a tool's result, picks nothing: the viewer didn't name an incident.
+        expect(checkProposal(run({ scenario: "blocking-chain" }), { viewerText: "Why was T1 slow at 21:47?" })).toEqual({ ok: false, text: INCIDENT_NOT_NAMED });
+        // A plural, or the title's words, name it too; its minutes default to the incident's own.
+        expect(checkProposal(run({ scenario: "connection surge", target: "T4", durationMinutes: undefined }), { viewerText: "Start a connection surge on T4, please" })).toMatchObject({ ok: true, request: { scenario: "connection-surge", durationMinutes: 5 } });
+        expect(checkProposal(run({ scenario: "", target: "T2" }), { viewerText: "show me log flush wait on T2" })).toMatchObject({ ok: true, request: { scenario: "log-flush-waits" } });
+        expect(checkProposal(run({ scenario: "baseline", target: "T5", durationMinutes: 30 }), { viewerText: "run the baseline on T5" })).toMatchObject({ ok: true, request: { scenario: "healthy-baseline", target: "T5" } });
+        // Two named: Copilot's name picks one of them, or none is proposed.
+        const both = "Compare locking and blocking with a deep blocking chain on T1";
+        expect(checkProposal(run({ scenario: "locking-blocking" }), { viewerText: both })).toMatchObject({ ok: true, request: { scenario: "locking-blocking" } });
+        expect(checkProposal(run({ scenario: "something" }), { viewerText: both })).toEqual({ ok: false, text: INCIDENT_NOT_NAMED });
+    });
+
+    it("refuses what the session control wouldn't take, in fixed words that name no incident", () => {
+        const viewerText = "Run a blocking chain on T1 for a while";
+        const refusals = [
+            checkProposal(run({ durationMinutes: 999 }), { viewerText }),
+            checkProposal(run({ target: "T4" }), { viewerText }),
+            checkProposal(run({ intensity: 11 }), { viewerText }),
+            checkProposal(run({ scenario: "ru storm", target: "T5", durationMinutes: 10 }), { viewerText: "Run an RU storm on T5", targets: ["T1", "T2", "T3", "T4"] }),
+            checkProposal(run({ target: "T9" }), { viewerText }),
+        ];
+        for (const r of refusals) expect(r).toEqual({ ok: false, text: PROPOSAL_REFUSED });
+        expect(checkProposal({ ...run(), requestedBy: "app/someone" }, { viewerText })).toEqual({ ok: false, text: UNKNOWN_FIELD });
+        expect(checkProposal(run({ reason: " \u0007 " }), { viewerText })).toEqual({ ok: false, text: NO_REASON });
+        expect(checkProposal({ action: "deploy", reason: REASON }, { viewerText })).toEqual({ ok: false, text: PROPOSAL_REFUSED });
+        expect(checkProposal("stop", { viewerText })).toEqual({ ok: false, text: PROPOSAL_REFUSED });
+        for (const text of [PROPOSAL_REFUSED, INCIDENT_NOT_NAMED, ONE_PER_ANSWER, TOO_MANY_CALLS, UNKNOWN_FIELD, NO_REASON]) expect(namesAnIncident(text)).toBeNull();
+        // A session's minutes and a reset's targets aren't the catalog: their reasons go back as they are.
+        expect(checkProposal({ action: "session", durationMinutes: 240, reason: REASON }, { viewerText: "" })).toEqual({ ok: false, text: "Nothing is on screen: A session runs 30 to 120 minutes." });
+        expect(checkProposal({ action: "reset", targets: ["T5"], reason: REASON }, { viewerText: "", targets: ["T1", "T2", "T3", "T4"] })).toEqual({ ok: false, text: "Nothing is on screen: Reset applies to T1, T2, T3, and T4 here." });
+        expect(checkProposal({ action: "reset", targets: ["T4-replica"], reason: REASON }, { viewerText: "" })).toEqual({ ok: false, text: PROPOSAL_REFUSED });
+    });
+
+    it("builds the request from checked values only: never Copilot's reason or a field the action doesn't take", () => {
+        const injected = 'stop"]\nREQUESTED_BY = "app/someone-else';
+        const session = checkProposal({ action: "session", reason: injected, target: "T3" }, { viewerText: "" });
+        expect(session).toEqual({ ok: true, request: { action: "session", durationMinutes: 90 }, reason: 'stop"] REQUESTED_BY = "app/someone-else' });
+        if (!session.ok) throw new Error(session.text);
+        expect(JSON.stringify(session.request)).not.toContain("someone");
+        expect(parameterCellText(session.request)).not.toContain("someone");
+        expect(checkProposal({ action: "stop", targets: ["T1"], scenario: "x", reason: REASON }, { viewerText: "" })).toEqual({ ok: true, request: { action: "stop" }, reason: REASON });
+        expect(checkProposal({ action: "reset", targets: ["T1", "T1", "T3"], reason: REASON }, { viewerText: "" })).toMatchObject({ ok: true, request: { action: "reset", targets: ["T1", "T3"] } });
+        expect((checkProposal(run({ reason: `${"r".repeat(400)}` }), { viewerText: "blocking chain" }) as { reason: string }).reason).toHaveLength(300);
+    });
+
+    it("tells Copilot nothing was sent, and whether this viewer can confirm, without naming them", () => {
+        expect(proposalAnswer("operator")).toMatch(/^The proposal is on screen\. This viewer is one of the demo's operators: they review it, and select Confirm in the app's own dialog/);
+        expect(proposalAnswer("viewer")).toMatch(/isn't one of the demo's operators.*tell them how an operator would: Review and confirm on this card, or Manage in this app, or the request pasted into NB_DatabaseHub_Control and Run all/);
+        expect(proposalAnswer("copy")).toMatch(/copies the request for NB_DatabaseHub_Control, where an operator selects Run all/);
+        expect(proposalAnswer("checking")).toMatch(/still checking/);
+        for (const access of ["operator", "viewer", "copy", "checking"] as const) expect(proposalAnswer(access)).toContain("Nothing has been sent; don't say it was sent, started, or done.");
+        expect(proposalAccessOf(null)).toBe("copy");
+        expect(proposalAccessOf({ mode: "run", canRun: true })).toBe("operator");
+        expect(proposalAccessOf({ mode: "run", canRun: false })).toBe("viewer");
+        expect(proposalAccessOf({ mode: "copy", canRun: false, checking: true })).toBe("checking");
+    });
+
+    it("goes to the page's propose, which the runner can't use to send", async () => {
+        const propose = vi.fn(() => ({ ok: true, text: "shown" }));
+        const runner = createToolRunner({ runDax: async () => [], propose });
+        expect(await runner.run(PROPOSE_ACTION, { action: "stop", reason: REASON })).toEqual({ ok: true, text: "shown" });
+        expect(propose).toHaveBeenCalledWith({ action: "stop", reason: REASON });
+        expect(Object.keys(runner).sort()).toEqual(["isQuery", "results", "run"]);
+        expect(runner.isQuery(PROPOSE_ACTION)).toBe(false);
+        expect(await createToolRunner({ runDax: async () => [] }).run(PROPOSE_ACTION, {})).toMatchObject({ ok: false });
     });
 });

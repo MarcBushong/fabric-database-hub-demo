@@ -3,7 +3,9 @@ import { MessageBar, MessageBarBody, Spinner, Toast, ToastTitle, Toaster, useId,
 
 import { AppContext, MANAGE_READ_ONLY, type AppContextValue, type ManageAccess, type NotifyIntent } from "./app-context";
 import { manageAccessOf, type ManageApi } from "./lib/manage-client";
+import { proposalAccessOf } from "./copilot/actions";
 import type { DataProvenance } from "./copilot/contract";
+import { useReportManageAccess } from "./copilot/use-copilot";
 import { toMeta } from "./data/model";
 import { metaQuery, type Filters } from "./data/queries";
 import { QueryClientContext, useQuery } from "./data/use-query";
@@ -109,6 +111,8 @@ function useManageAccess(fixed: ManageAccess | undefined, api: ManageApi | undef
 
 export default function App({ runtime, provenance = "history", manage: fixedManage, manageApi }: AppProps) {
     const manage = useManageAccess(fixedManage, manageApi);
+    // What propose_action tells Copilot about this viewer (ADR 0032); the proposal card reads Manage itself.
+    useReportManageAccess(proposalAccessOf(manage), manage.mode === "run" ? manage.targets : undefined);
     const { session, signOut } = useAuth();
     const reducedMotion = useMediaQuery("(prefers-reduced-motion: reduce)");
     const [view, setViewState] = useState<ViewState>(initialView);
