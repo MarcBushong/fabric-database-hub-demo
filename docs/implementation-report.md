@@ -10804,3 +10804,21 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 - Under forced colors, a chart's plot is a block of the app's theme inside a card in the system's colors, by design; its legend and table stay in the system's colors, and a legend's color swatches, which the browser forces to `Canvas` as before, stay blank there.
 - The sparkline in a KPI tile, which carries no information of its own, and the stage's SVGs (Mission Control's map, the Root cause spark) keep their own forced-colors behavior.
+
+#### (c) Item 11b: Query Store's evidence in the local preview
+
+**Why.** The preview (`npm run dev:sample`) answered the RCA tables' DAX from the contract's fixtures, but not the sidecar's: its table pattern stopped at "RCA Query", so every Query Store read came back empty, and the Root cause page and its answers showed no Query Store evidence.
+
+**Work summary.**
+
+- **The sample's sidecar** (`fabric/app/src/preview/sample-rca.ts`):
+  - T3's showcase regression from `rca/testdata/showcase-t3.ts`, whose timing the sample session's T3 beats follow, shifted from its 14:00 session onto the sample's 13:30 one: the Database Agent beat's change to plan 58 at 14:03 and its force by hand at 14:25 to 14:26, and the plan's return at 14:48 in the third cycle, with automatic plan correction's force, over the steady query's baseline. It takes the contract fixture's plan shapes for the same two plans, and a coverage row for the session.
+  - T4's lock waits from `rca/fixtures/t4-query-store.sidecar.json`, its 17:00 interval shifted onto the 14:15 one that holds the preview's T4 chain, with its pending publication's clock times shifted in its words, and its 64-bit query IDs whole.
+- **The answers:** the table pattern takes "RCA Query Stats" and the other sidecar tables, the sidecar's presence check counts its tables' rows, and the plans' reads keep their `IN { ... }` query IDs and their newest-first order, as the history model answers `loader.ts`'s DAX.
+- **Docs:** the app's README (the preview) and the CHANGELOG.
+
+**Changed files.** `fabric/app/src/preview/sample-rca.ts`, `src/rca/tools-query-store.test.ts`, `fabric/app/README.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** `tools-query-store.test.ts`, through the preview's own source and the investigations: T3's agent beat has plan 58's change at 14:03:00 with its shape and the force by hand at 14:25:05 to 14:26:05, the third cycle has its return at 14:48:30, and T4's interval from 14:15 has the queue's UPDATE first by time, with its whole 64-bit ID and its lock waits; it fails on the old preview data. The tests that read the preview's source (Root cause, Mission Control, the postmortem, the bounded answers) pass with it.
+
+**Risks.** Preview only: Vite builds only `index.html`, so none of it ships.

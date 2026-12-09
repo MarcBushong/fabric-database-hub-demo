@@ -340,3 +340,33 @@ describe("T4's connections, by who held them (RCA Connections)", () => {
         expect(none.notCaptured).toContainEqual(expect.stringMatching(/^T4: who held the connections from 10:06:00 to 10:13:00 UTC isn't in this history yet, /));
     });
 });
+// FE2 item 11b: the local preview read no sidecar rows, so its Root cause page and Ask showed no Query Store evidence.
+describe("the preview's Query Store evidence", () => {
+    const preview = async () => {
+        const { createSourceClient } = await import("@/data/query-client");
+        const { sampleRows } = await import("@/preview/sample-data");
+        const { sampleRcaRows } = await import("@/preview/sample-rca");
+        const { createRcaClient } = await import("./client");
+        return (await createRcaClient(createSourceClient([{ provenance: "sample", answers: () => true, fetch: async (spec) => ({ rows: sampleRcaRows(spec) ?? sampleRows(spec), requestId: "sample" }) }]), { timeZone: "UTC" }).tools()).investigate;
+    };
+    const day = (hms: string) => `2026-11-17T${hms}Z`;
+
+    it("shows T3's showcase regression on the sample session's timing, and T4's lock waits with their 64-bit query IDs whole", async () => {
+        const investigate = await preview();
+        // The Database Agent beat: plan 58 at minute 33, forced back by hand at minute 55.
+        const agent = (await investigate("explain_queries", { target: "T3", from: day("14:00:00"), to: day("14:30:00") })) as InvestigationResult & { details: QueryStoreDetails };
+        expect(agent.details).toMatchObject({ target: "T3", recorded: "yes", state: { state: "READ_WRITE", captureMode: "AUTO", intervalMinutes: 15 } });
+        expect(agent.details.planChanges.find((c) => c.regression)).toMatchObject({ queryId: "412", kind: "new", newPlan: { planId: "58", firstExecutionUtc: "2026-11-17T14:03:00Z" } });
+        const regression = agent.findings.find((f) => f.ruleId === "QS-PLAN-REGRESSION");
+        expect(regression?.detail).toContain("Plan 58's shape, from its showplan: Clustered Index Scan");
+        expect(agent.findings.find((f) => f.ruleId === "QS-PLAN-FORCED")?.detail).toContain("forced by hand (sys.sp_query_store_force_plan) between 14:25:05 and 14:26:05 UTC");
+        // The third cycle's return.
+        const back = (await investigate("explain_queries", { target: "T3", from: day("14:45:00"), to: day("14:55:00") })) as InvestigationResult & { details: QueryStoreDetails };
+        expect(back.details.planChanges.find((c) => c.regression)).toMatchObject({ kind: "came-back", newPlan: { planId: "58", firstExecutionUtc: "2026-11-17T14:48:30Z" } });
+        // T4's interval that holds its chain: the queue's UPDATE first by time, its ID whole, and its lock waits.
+        const t4 = (await investigate("explain_queries", { target: "T4", from: day("14:15:00"), to: day("14:30:00") })) as InvestigationResult & { details: QueryStoreDetails };
+        expect(t4.details.recorded).toBe("yes");
+        expect(t4.details.top[0]).toMatchObject({ queryId: "-6412873301142229951", waits: expect.arrayContaining([expect.objectContaining({ category: "Lock", event: "transactionid" })]) });
+        expect(namesAScenario(JSON.stringify([agent, back, t4]))).toEqual([]);
+    }, 60_000);
+});
