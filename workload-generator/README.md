@@ -143,7 +143,7 @@ The runner never creates databases, so the one `CREATE DATABASE` runs with `sqlc
 
 | Path | Contents |
 |---|---|
-| `src/ContosoCare.Workload/Cli/` | The command line (System.CommandLine 2.0) |
+| `src/ContosoCare.Workload/Cli/` | The command line (System.CommandLine 3.0) |
 | `src/ContosoCare.Workload/Catalog/` | Scenario catalog, parameters, activity profiles, and the profile scheduler |
 | `src/ContosoCare.Workload/Runs/` | Run bounds and the scenario runner with its watchdog |
 | `src/ContosoCare.Workload/Profiles/` | Profile stores (database and file) and the long-running profile host |

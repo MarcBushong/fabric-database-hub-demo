@@ -4,6 +4,23 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+**December updates** (the owner's request of 2026-12-08: "perform all of the testing in a separate branch for everything"): what Dependabot and the corporate feeds left after 2026-12-05, each layer in a commit of its own, so the runner's major updates can be dropped alone.
+
+**How to update:** run `./scripts/deploy.ps1`: nothing to set, and no new permission, resource, or meter. It builds the workload runner again with its new packages and sends it to the VMs, and its Insights app step installs the new lock files.
+
+### Security
+
+- **cross-spawn 7.1.2** (Dependabot alert 61, [GHSA-w3gc-668g-rf8f](https://github.com/advisories/GHSA-w3gc-668g-rf8f), high: command injection on Windows when the command isn't a plain program name or path): ESLint's, a development dependency of the Insights app, with `npm update` within ESLint's `^7.0.6`. 7.1.2 rather than 7.1.1: it's the newest release, with no advisory, and also runs batch files by their resolved path on Windows.
+- **minimatch 11.0.10** (Dependabot alerts 62 and 63, [GHSA-3924-r96c-gp9w](https://github.com/advisories/GHSA-3924-r96c-gp9w), low): the app's override, and its range, move to the fix (`minimatch@>=7.0.0 <11.0.10`, recorded in `config/versions.json`); the functions' lock takes it within glob 14.0.6's `^11.0.5`, with `npm update`. readdir-glob keeps its minimatch 5.1.9, outside the advisory's range.
+
+### Changed
+
+- **JsonSchema.Net 9.7.1** (#78's last package, and #84's 9.7.0): the newest the corporate NuGet feed serves, with Json.More.Net 3.1.0 and JsonPointer.Net 7.1.0. Only the workload runner's tests use it, to check the scenario catalog, the activity profiles, the runner's JSON output, and the RCA evidence against their schemas.
+- **CI's `actions/setup-node` 7.2.0** (#83), pinned by its tag's commit, `8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`, in the static checks' Fabric App job and the Ask relay's image workflow, and recorded in `config/versions.json`. It fetches Node.js's version manifest without GitHub's API rate limit, and resolves the `latest`, `current`, and `node` aliases without prereleases; both workflows pin Node.js 24.
+- **The workload runner's major updates** (#79): Microsoft.Data.SqlClient and Microsoft.Data.SqlClient.Extensions.Azure 8.0.0 (from 7.1.2), Npgsql 11.0.0 (from 10.0.4), and System.CommandLine 3.0.0 (from 2.0.15), which the corporate NuGet feed serves. The runner's commands keep their arguments, exit codes, and JSON output: the old and the new runner, run 53 ways offline, differ only in the client's error number for a SQL server it can't reach (53 becomes -1, for example), which neither retries. T1 and T2 still connect to `.` over Shared Memory; T3 now connects with MultiSubnetFailover, SqlClient 8's default over TCP; and T3's, T4's, and T5's managed identity tokens come from Azure.Core 1.65.0 and MSAL 4.92.0. Npgsql 11 brings Microsoft.Extensions' abstractions and System.Diagnostics.DiagnosticSource 11.0.0, which run on .NET 10, so the runner's zip grows from 4.3 to 4.5 MB, still 9 chunks for each VM.
+
+## [2026-12-05] - tar 8, .NET 10.0.404, and two fixes
+
 **Dependency and security updates** (Dependabot alerts 19, 20, 22, and 23 to 60, and pull requests #77 and #78): the Insights app's tar advisories are fixed with tar 8, and cross-spawn's critical one with 7.1.0; the workload runner moves to .NET's 2026-11-10 security release, SDK 10.0.404 with runtime 10.0.15, and takes the minor and patch NuGet updates that the corporate feeds serve; and Dependabot waits 8 days before it proposes a NuGet or .NET SDK version, about how long those feeds take to serve one. Every version in this release installs through the npm and NuGet feeds that corporate PCs use. Two advisories published on 2026-12-04 wait for those feeds to serve their fixes: cross-spawn's GHSA-w3gc-668g-rf8f (high) and minimatch's GHSA-3924-r96c-gp9w (low), both in development dependencies.
 
 **One `destroy.ps1` run deletes the control's Fabric workspace** (Final tests, 2026-12-02): the first run could leave it behind with a **Warning**, because Fabric was still deleting its managed private endpoint, and a second run deleted it. Now the run waits for Fabric, at most 5 minutes.
