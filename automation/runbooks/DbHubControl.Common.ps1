@@ -3629,7 +3629,13 @@ function Start-DbHubActivityRun {
         # sends an evidence export there. It returns the name of a Run Command it sent, which no cleanup of this run
         # deletes, or ''.
         [AllowNull()]
-        [scriptblock] $OnVmReady = $null
+        [scriptblock] $OnVmReady = $null,
+
+        # Called with a VM's name after OnVmReady, at each turn of the loop: true while that VM's activity waits (2026-12-09:
+        # the T2 host's waits for the export OnVmReady sent there, which waits for T2's guest), at most until the VM wait's
+        # end, when it goes out, and the log says so. The loop's other VMs go on meanwhile.
+        [AllowNull()]
+        [scriptblock] $HoldVm = $null
     )
 
     $settings = $Context.Settings
@@ -3855,7 +3861,7 @@ function Start-DbHubActivityRun {
     $plans = [ordered]@{}
     foreach ($vm in @($byVm.Keys)) {
         # T4's off goes out with sqlvm01's activities, without waiting for T4: its profile is a file on T1.
-        $plans[$vm] = [pscustomobject]@{ Activities = @($byVm[$vm] | Where-Object { $_.Target -ne 'T4' -or $_.Scenario -ceq 'off' }); Done = $false; Running = $false }
+        $plans[$vm] = [pscustomobject]@{ Activities = @($byVm[$vm] | Where-Object { $_.Target -ne 'T4' -or $_.Scenario -ceq 'off' }); Done = $false; Running = $false; Readied = $false; Held = $false }
     }
     $t4Activity = $null
     if ($null -ne $t4 -and $plans.Contains($sqlVm)) {
@@ -3937,13 +3943,29 @@ function Start-DbHubActivityRun {
                 continue
             }
             $vmPlan.Running = $true
-            # This control's earlier Run Commands on the VM go first: a VM takes 25 managed ones.
-            Clear-DbHubOldRunCommand -Context $Context -VmName $vm -Keep $runNames.ToArray()
-            if ($null -ne $OnVmReady) {
-                $readyName = [string](& $OnVmReady $vm ($vm -notin $startedVms))
-                if ($readyName) {
-                    $runNames.Add($readyName)
+            if (-not $vmPlan.Readied) {
+                # This control's earlier Run Commands on the VM go first: a VM takes 25 managed ones.
+                Clear-DbHubOldRunCommand -Context $Context -VmName $vm -Keep $runNames.ToArray()
+                if ($null -ne $OnVmReady) {
+                    $readyName = [string](& $OnVmReady $vm ($vm -notin $startedVms))
+                    if ($readyName) {
+                        $runNames.Add($readyName)
+                    }
                 }
+                $vmPlan.Readied = $true
+            }
+            if ($null -ne $HoldVm -and [bool](& $HoldVm $vm)) {
+                if ($now -lt $vmDeadline) {
+                    if (-not $vmPlan.Held) {
+                        $vmPlan.Held = $true
+                        Write-DbHubLog -Context $Context -Message ('{0}: its activity waits for the RCA export there to end, until {1:HH:mm} UTC at the latest.' -f $vm, $vmDeadline)
+                    }
+                    continue
+                }
+                Write-DbHubLog -Context $Context -Message ('{0}: the RCA export there didn''t end by the VM wait''s end, so the activity goes out beside it.' -f $vm)
+            }
+            elseif ($vmPlan.Held) {
+                Write-DbHubLog -Context $Context -Message ('{0}: the RCA export there ended; its activity goes out now.' -f $vm)
             }
             $chosen = @($vmPlan.Activities)
             if ($vm -eq $sqlVm -and $t4Pending -and $t4State -eq 'Ready') {
@@ -8388,6 +8410,10 @@ $script:DbHubRcaOutsideFix = 'Nothing separates it now. A start that finds a VM 
 $script:DbHubRcaSlackMinutes = 2
 # How long a session's start waits for an export it sent to a VM before that VM's activity goes out (review of 02d398a).
 $script:DbHubRcaReadySeconds = 180
+# How long the T2 host's export at a start waits for T2's guest to answer PowerShell Direct (2026-12-09): at the host's
+# first "running" the guest is still starting, and an export sent then failed at once. The host's activity waits for that
+# export to end, at most until the start's VM wait ends (Start-DbHubActivityRun's HoldVm).
+$script:DbHubRcaGuestWaitSeconds = 600
 
 function ConvertFrom-DbHubRcaDocumentTime {
     # When a document's capture window starts, from its ID (<yyyyMMddTHHmmssZ>-<host>-<sequence>, Exporter.cs), or $null.
@@ -8998,7 +9024,14 @@ function Send-DbHubRcaEarlierExport {
     }
     $name = '{0}rca-{1}-x-{2}' -f $Context.Settings.runCommandPrefix, $VmName, (Get-DbHubUtcNow).ToString('yyyyMMddHHmmss', [System.Globalization.CultureInfo]::InvariantCulture)
     $request = [ordered]@{ command = 'export'; sessionId = $session; final = (-not $RanBefore); timeoutSeconds = $bounds.ExportSeconds }
-    if (Send-DbHubRunCommand -Context $Context -VmName $VmName -Name $name -Script (Get-DbHubRcaScript -Settings $Context.Settings -Request $request) -TimeoutSeconds ($bounds.ExportSeconds + 120) -ConflictDelaySeconds 10) {
+    $timeout = $bounds.ExportSeconds + 120
+    if ($VmName -eq [string]$Context.Settings.hostVmName) {
+        # The guest may still be starting: the export waits for it to answer, and never starts it (2026-12-09). A VM script
+        # from before it ignores the field.
+        $request['guestWaitSeconds'] = $script:DbHubRcaGuestWaitSeconds
+        $timeout += $script:DbHubRcaGuestWaitSeconds
+    }
+    if (Send-DbHubRunCommand -Context $Context -VmName $VmName -Name $name -Script (Get-DbHubRcaScript -Settings $Context.Settings -Request $request) -TimeoutSeconds $timeout -ConflictDelaySeconds 10) {
         return [pscustomobject]@{ Name = $name; SessionId = $session }
     }
     return $null
@@ -12410,10 +12443,24 @@ function Start-DbHubSession {
         }
         $rcaSent[$VmName] = [string]$sentExport.Name
         $rcaSentSession[$VmName] = [string]$sentExport.SessionId
-        $null = Wait-DbHubRcaRunCommand -Context $Context -VmName $VmName -Name ([string]$sentExport.Name) -PollSeconds ([System.Math]::Min(10, $PollSeconds))
+        if ($VmName -ne [string]$Context.Settings.hostVmName) {
+            $null = Wait-DbHubRcaRunCommand -Context $Context -VmName $VmName -Name ([string]$sentExport.Name) -PollSeconds ([System.Math]::Min(10, $PollSeconds))
+        }
         return [string]$sentExport.Name
     }
-    $run = Start-DbHubActivityRun -Context $Context -Request $Request -Tags $Tags -Plan $plan -OnProgress $onProgress -OnT4Ready $onT4Ready -OnVmReady $onVmReady -WaitMinutes $WaitMinutes -T4WaitMinutes $T4WaitMinutes -PollSeconds $PollSeconds
+    # The T2 host's activity waits for the export sent there, which waits for T2's guest to answer (2026-12-09): an export
+    # that ran beside the dispatch could take this session's first T2 capture, and two Run Commands at once on that host
+    # are what R871 warns about. It holds only that host's dispatch, so sqlvm01's goes on; the loop ends the wait at the
+    # VM wait's end.
+    $holdVm = {
+        param([string] $VmName)
+        if ($VmName -ne [string]$Context.Settings.hostVmName -or -not $rcaSent.Contains($VmName)) {
+            return $false
+        }
+        $view = Read-DbHubRunCommandView -Context $Context -VmName $VmName -Name ([string]$rcaSent[$VmName])
+        return ([bool]$view.Found -and [string]$view.ExecutionState -notin $script:DbHubRcaTerminal)
+    }
+    $run = Start-DbHubActivityRun -Context $Context -Request $Request -Tags $Tags -Plan $plan -OnProgress $onProgress -OnT4Ready $onT4Ready -OnVmReady $onVmReady -HoldVm $holdVm -WaitMinutes $WaitMinutes -T4WaitMinutes $T4WaitMinutes -PollSeconds $PollSeconds
     $result.runEndUtc = [string]$run.runEndUtc
     $result.autoStopUtc = [string]$run.autoStopUtc
     $result.dispatched = @($run.dispatched)

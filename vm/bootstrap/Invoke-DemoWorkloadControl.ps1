@@ -47,8 +47,9 @@ Actions:
 - StopGuest (archost01) { timeoutMinutes }: shuts the guest down cleanly (Stop-VM) and waits until it's
   off, so the host can be deallocated.
 - Rca (sqlvm01, and archost01 for T2's guest) { command, sessionId, final, endCapture, documentId, part, timeoutSeconds,
-  lockSeconds }: the Incident RCA's evidence export (ADR 0031): 'rca export' or 'rca part' with the runner on sqlvm01,
-  or in T2's guest over PowerShell Direct, which it never starts or restarts. It prints the result line, then the
+  lockSeconds, guestWaitSeconds }: the Incident RCA's evidence export (ADR 0031): 'rca export' or 'rca part' with the runner on sqlvm01,
+  or in T2's guest over PowerShell Direct, which it never starts or restarts. With guestWaitSeconds (a session's start,
+  2026-12-09), archost01 first waits at most that long for a guest that's starting to answer (Wait-DemoControlGuestAnswer). It prints the result line, then the
   runner's own line (rca/README.md, Transport), last, so the instance view's 4 KB keeps it whole. endCapture (a
   session's stop, 2026-11-23) adds --end-capture, and a runner from before it gets the export without it. A Query Store
   sidecar's parts come through 'part' too (2026-11-23): a documentId that's a sidecar's takes only the runner's
@@ -1944,6 +1945,62 @@ function Get-DemoControlRcaLine {
     return $found
 }
 
+function Wait-DemoControlGuestAnswer {
+    <#
+    .SYNOPSIS
+    Waits at most -Seconds for T2's guest to answer PowerShell Direct, and never starts it (2026-12-09): a session's start
+    sends its export of an earlier session's capture to archost01 right after the host first runs, while the guest, which
+    starts with the host, is still starting, and an export sent then failed at once. It waits while the guest runs or is
+    starting, or is off with its automatic start on (Set-VM -AutomaticStartAction Start, which the host's GuestVm step sets);
+    a guest that's off otherwise, or in any other state, isn't waited for. Returns Answered, Seconds, and State.
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory = $true)]
+        [string] $StateRoot,
+
+        [Parameter(Mandatory = $true)]
+        [string] $GuestName,
+
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary] $Guest,
+
+        [ValidateRange(1, 1200)]
+        [int] $Seconds,
+
+        [ValidateRange(1, 60)]
+        [int] $PollSeconds = 10
+    )
+
+    if (-not (Test-Path -LiteralPath 'function:\Get-DemoGuestCredential')) {
+        . (Get-DemoControlGuestVmPath)
+    }
+    $started = Get-DemoControlUtcNow
+    $deadline = $started.AddSeconds($Seconds)
+    $credential = $null
+    while ($true) {
+        $vm = Get-VM -Name $GuestName -ErrorAction SilentlyContinue
+        $state = 'Missing'
+        if ($vm) {
+            $state = [string]$vm.State
+        }
+        $waiting = $state -in 'Running', 'Starting' -or ($state -eq 'Off' -and [string]$vm.AutomaticStartAction -eq 'Start')
+        if ($state -eq 'Running') {
+            if ($null -eq $credential) {
+                $credential = Get-DemoGuestCredential -SecretPath ([System.IO.Path]::Combine($StateRoot, 'protected', 'guest-administrator.bin')) -UserName $Guest.AdministratorName
+            }
+            if (Test-DemoGuestOnline -Name $GuestName -Credential $credential) {
+                return [pscustomobject]@{ Answered = $true; Seconds = [int]((Get-DemoControlUtcNow) - $started).TotalSeconds; State = $state }
+            }
+        }
+        if (-not $waiting -or (Get-DemoControlUtcNow) -ge $deadline) {
+            return [pscustomobject]@{ Answered = $false; Seconds = [int]((Get-DemoControlUtcNow) - $started).TotalSeconds; State = $state }
+        }
+        Start-Sleep -Seconds $PollSeconds
+    }
+}
+
 function Invoke-DemoControlRca {
     <#
     .SYNOPSIS
@@ -2008,6 +2065,16 @@ function Invoke-DemoControlRca {
         $lockSeconds = 30
         if ($Request.Contains('lockSeconds') -and $null -ne $Request['lockSeconds']) {
             $lockSeconds = [int][System.Math]::Max(0, [System.Math]::Min(600, [int]$Request['lockSeconds']))
+        }
+        if ($Request.Contains('guestWaitSeconds') -and $null -ne $Request['guestWaitSeconds'] -and [string]$Request['guestWaitSeconds'] -match '^[0-9]{1,4}$' -and [int]$Request['guestWaitSeconds'] -gt 0) {
+            # A session's start sends this right after archost01 first runs, while T2's guest may still be starting
+            # (2026-12-09): the export waits for it to answer, at most the request's bound, and never starts it.
+            $waited = Wait-DemoControlGuestAnswer -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Seconds ([System.Math]::Min(1200, [int]$Request['guestWaitSeconds']))
+            $evidence['guestWaitSeconds'] = [int]$waited.Seconds
+            $evidence['guestState'] = [string]$waited.State
+            if (-not $waited.Answered) {
+                $evidence['guestUnanswered'] = $true
+            }
         }
         try {
             $attempt = Invoke-DemoControlT2Attempt -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Arguments $rca.Arguments -TimeoutSeconds $rca.TimeoutSeconds -Activity $false -LockSeconds $lockSeconds

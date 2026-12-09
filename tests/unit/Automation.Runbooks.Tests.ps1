@@ -4715,6 +4715,42 @@ Describe 'The Incident RCA''s evidence (ADR 0031): the export through managed Ru
         @($script:rcaCommands | Where-Object { $script:rcaDeleted -notcontains $_.Name }) | Should -BeNullOrEmpty
     }
 
+    It 'holds T2''s dispatch at a start until the T2 host''s export of an earlier session''s capture there ends, while that export waits for the guest (2026-12-09)' {
+        # The earlier session: the nightly stop ended it. A cold start finds archost01 stopped, so its export goes out at the
+        # host's first "running", while T2's guest still starts: here the guest answers, and the export ends, 6 minutes on.
+        $earlier = [ordered]@{ schemaVersion = 1; sessionId = $script:fixtureSession; phase = 'running'; updatedUtc = '2026-10-27T13:00:00Z'; steps = @(); rca = [ordered]@{ sessionId = $script:fixtureSession; bundles = @('0123456789abcdef0123456789abcdef'); documents = @(); pending = @(); leftVms = @(); final = $false; status = 'Pass'; message = '' } }
+        $script:automationVariables['DbHubSessionStatus'] = ConvertTo-Json -InputObject $earlier -Depth 8 -Compress
+        $script:vm = @{ sqlvm01 = 'deallocated'; archost01 = 'deallocated' }
+        $script:t4 = 'Stopped'
+        $script:replica = ''
+        $script:autostop = ''
+        $script:groupTags = @{ DbHubT4Replica = 'Session' }
+        $script:t4ReadyAt = $script:clock.AddMinutes(4)
+        Set-FixtureRunner
+        $script:rcaListOpen = $true
+        $script:innerRcaRunner = $script:rcaRunner
+        $script:rcaRunner = {
+            param($Command)
+            if ($Command.Vm -eq 'archost01' -and $Command.Request.command -eq 'export' -and $script:clock -lt $Command.At.AddMinutes(6)) {
+                return @{ executionState = 'Running' }
+            }
+            return (& $script:innerRcaRunner $Command)
+        }
+
+        $started = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'session'; sessionId = 'fedcba9876543210fedcba9876543210'; requestedBy = 'presenter' }) -Context (New-TestContext)
+
+        $started.status | Should -BeIn 'Started', 'Partial'
+        $export = @($script:rcaCommands | Where-Object { $_.Vm -eq 'archost01' -and $_.Request.command -eq 'export' })[0]
+        $export.Request.guestWaitSeconds | Should -Be 600
+        @($script:rcaCommands | Where-Object { $_.Vm -eq 'sqlvm01' -and $_.Request.command -eq 'export' })[0].Request.PSObject.Properties['guestWaitSeconds'] | Should -BeNullOrEmpty
+        $dispatch = @($script:calls | Where-Object { $_.Method -eq 'PUT' -and $_.Path -match '/virtualMachines/archost01/runCommands/DbHubControl-archost01-\d{14}$' })[0]
+        $dispatch.At | Should -BeGreaterOrEqual $export.At.AddMinutes(6) -Because 'T2''s activity waited for the export, past the 180 s a start waited before'
+        $sqlDispatch = @($script:calls | Where-Object { $_.Method -eq 'PUT' -and $_.Path -match '/virtualMachines/sqlvm01/runCommands/DbHubControl-sqlvm01-\d{14}$' })[0]
+        $sqlDispatch.At | Should -BeLessThan $export.At.AddMinutes(6) -Because 'sqlvm01''s activity doesn''t wait for T2''s export'
+        $status = Get-SessionStatus
+        @($status.rcaEarlier.documents.documentId) | Should -Be $script:fixtureIds
+    }
+
     It 'fetches an earlier session''s evidence on the T2 host at a start only once the start''s own dispatch there has ended (review of 9d094b70, R871)' {
         # The earlier session: the nightly stop ended it, so the start exports it on each VM right before that VM's activity,
         # and its T2 document's parts come after the dispatch to T2's guest, which runs on its own.

@@ -1123,6 +1123,51 @@ Describe 'Invoke-DemoWorkloadControl.ps1' {
             Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession }) -StateRoot $root
             (Get-RcaResult).status | Should -Be 'Not selected'
         }
+
+        It 'waits, at a session''s start, for T2''s guest to answer before its export, within the request''s bound (2026-12-09)' {
+            $root = New-ControlRoot -Role 'ArcHost' -NoInstall
+            Mock -CommandName Invoke-DemoControlT2Attempt -MockWith { [pscustomobject]@{ Run = [pscustomobject]@{ ExitCode = 0; StdOut = $script:rcaIndexLine; StdErr = '' }; ReadyNote = [ordered]@{}; Failure = $null } }
+            Mock -CommandName Wait-DemoControlGuestAnswer -MockWith { [pscustomobject]@{ Answered = $true; Seconds = 95; State = 'Running' } }
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession; final = $true; guestWaitSeconds = 600 }) -StateRoot $root
+            (Get-RcaResult).status | Should -Be 'Pass'
+            (Get-RcaResult).evidence.guestWaitSeconds | Should -Be 95
+            Should -Invoke -CommandName Wait-DemoControlGuestAnswer -Times 1 -Exactly -ParameterFilter { $GuestName -eq 'arcsql01' -and $Seconds -eq 600 }
+            # Without the field (a runbook from before it, and every other export), nothing waits.
+            $script:lines.Clear()
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession; final = $true }) -StateRoot $root
+            (Get-RcaResult).status | Should -Be 'Pass'
+            Should -Invoke -CommandName Wait-DemoControlGuestAnswer -Times 1 -Exactly
+        }
+
+        It 'waits for a guest that''s starting, or off with its automatic start on, and never starts one: <Case>' -ForEach @(
+            @{ Case = 'starting, then answering'; States = @('Off', 'Starting', 'Running', 'Running'); Action = 'Start'; AnswersAt = 4; Answered = $true; Probes = 2 }
+            @{ Case = 'running, never answering in the bound'; States = @('Running'); Action = 'Start'; AnswersAt = 99; Answered = $false; Probes = 7 }
+            @{ Case = 'off with no automatic start'; States = @('Off'); Action = 'Nothing'; AnswersAt = 99; Answered = $false; Probes = 0 }
+            @{ Case = 'saved'; States = @('Saved'); Action = 'Start'; AnswersAt = 99; Answered = $false; Probes = 0 }
+        ) {
+            $root = New-ControlRoot -Role 'ArcHost' -NoInstall
+            # GuestVm.ps1's functions, in this test's scope only, so the next Describe still finds them missing.
+            . (Join-Path -Path $repoRoot -ChildPath 'vm/hyperv-guest/GuestVm.ps1')
+            $script:turn = 0
+            $script:now = [DateTime]::new(2026, 12, 9, 16, 0, 0, [DateTimeKind]::Utc)
+            Mock -CommandName Get-DemoControlUtcNow -MockWith { $script:now }
+            Mock -CommandName Start-Sleep -MockWith { $script:now = $script:now.AddSeconds($Seconds) }
+            Mock -CommandName Get-VM -MockWith {
+                $script:turn++
+                [pscustomobject]@{ Name = 'arcsql01'; State = $States[[System.Math]::Min($script:turn, $States.Count) - 1]; AutomaticStartAction = $Action }
+            }
+            Mock -CommandName Start-VM -MockWith { throw 'An export never starts the guest.' }
+            Mock -CommandName Get-DemoGuestCredential -MockWith { [System.Management.Automation.PSCredential]::new('Administrator', [System.Security.SecureString]::new()) }
+            Mock -CommandName Test-DemoGuestOnline -MockWith { $script:turn -ge $AnswersAt }
+            $guest = @{ Name = 'arcsql01'; AdministratorName = 'Administrator' }
+
+            $result = Wait-DemoControlGuestAnswer -StateRoot $root -GuestName 'arcsql01' -Guest $guest -Seconds 60
+
+            $result.Answered | Should -Be $Answered
+            Should -Invoke -CommandName Test-DemoGuestOnline -Times $Probes -Exactly
+            $result.Seconds | Should -BeLessOrEqual 60
+            Should -Invoke -CommandName Start-VM -Times 0
+        }
     }
 }
 
