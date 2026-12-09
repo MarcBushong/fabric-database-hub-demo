@@ -10,7 +10,7 @@
 - **The app looked like Database Hub:** Fluent 2 cards in Fabric teal. On a shared screen, the two blurred together.
 - **Its hero was "Live now" from Database Hub,** which a real deployment can't show when Database Hub refuses the app's token (R924). What only the app knows was two or three clicks deep.
 - **What only the app knows:** what the demo injected and when (`Scenario Runs`, the ground truth), every session's telemetry past Database Hub's 7 days, and the Database Agent beat's documented response. Database Hub sees the symptoms; it can't know the cause the demo planted.
-- **Where the plan comes from:** `NB_DatabaseHub_Control`'s Run all passes the session's plan to `NB_DatabaseHub_LiveActivity` at the session's end, which records it in `scenario_runs` last: a `session:<id>` row (profile `session`, target `all`) and one `session:<id>:<NN>` row per beat on T1 to T3 (profile `incident:<scenario>`). T4's and T5's beats aren't recorded; their own metrics show them. So the history has a session's plan only after it ends.
+- **Where the plan comes from:** `NB_DatabaseHub_Control`'s Run all passes the session's plan to `NB_DatabaseHub_LiveActivity` at the session's end, which records it in `scenario_runs` last: a `session:<id>` row (profile `session`, target `all`) and one `session:<id>:<NN>` row per beat on T1 to T3 (profile `incident:<scenario>`). T4's and T5's beats aren't recorded; their own metrics show them (until 2026-12-09: [Wave 2's data contract](#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2) records them). So the history has a session's plan only after it ends.
 
 ## Decision
 
@@ -120,8 +120,8 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 - **`incident_windows`:** each T4 and T5 beat is a **Recorded request** row with its signal family and a verdict from the Azure Monitor metrics that the same save writes (`POSTGRES_METRICS`, `COSMOS_METRICS`), from the beat's start to 5 minutes after its end, since section 8 checks only T1 to T3's SQL telemetry:
   - `replica-lag`, family `replica_lag`: **Pass** when `T4-replica`'s `physical_replication_delay_in_seconds` reaches 60 s, without its catch-up after a restart.
   - `connection-surge`, family `connections`: T4's `active_connections` reach the 35 slots clients can use (F34).
-  - `cpu-pressure`, family `cpu`: T4's `cpu_percent` reaches 80 %.
-  - `ru-storm`, family `throttle`: T5's `NormalizedRUConsumption` reaches 100 % with `ThrottledRequests` above 0.
+  - `cpu-pressure`, family `cpu`: T4's `cpu_percent` reaches 80 % in 2 intervals in a row.
+  - `ru-storm`, family `throttle`: T5's `ThrottledRequests` (429s) above 0, with its `NormalizedRUConsumption` peak in the evidence.
   - **Warning** when the metrics cover the window and the signal didn't show; **Manual action required** when no capture covers it, as for T1 to T3 without telemetry.
   - T4's `idle-in-transaction`, `locking-blocking`, `io-pressure`, and `missing-index`: **Not supported**, because T4's captured metrics don't hold their signal. The Incident RCA's T4 capture shows them.
 - **For the scoreboard:** a T4 or T5 row is a fault like T1 to T3's. Its signal shows in its own metrics, as the measured episodes do today (`postgresEpisodes`, `cosmosEpisodes`), and in `rca_replica` for the replica's lag. A session saved before this change keeps showing T4's and T5's measured episodes without a time to signal.

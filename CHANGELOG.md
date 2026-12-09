@@ -6,6 +6,10 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 **Feature Enhancements 2** (the owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks"): the fixes found in testing, the improvements, and the Insights app's Wave 2, on a branch of their own, `feature-enhancements-2`.
 
+### Added
+
+- **T4's and T5's faults in the history** (W2-f, [ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): a session's history records T4's beats (the replica-lag beat and its other incidents) and each of T5's ru-storm waves in `scenario_runs`, with their planned times, as it records T1 to T3's, with T1 to T3's request IDs unchanged. Each one's `incident_windows` row takes its verdict from T4's and T5's Azure Monitor metrics in the same save: T4's read replica lag, its connections at the slots clients can use, its CPU, and T5's throttled requests (429s). T4's beats whose signal those metrics don't hold are **Not supported** there, and the Incident RCA's T4 capture shows them. Until the Insights app grades them, its scoreboard lists them as **Not supported**. Sessions saved earlier keep their history as it is.
+
 ### Changed
 
 - **Wave 2's data contract** ([ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): where the history keeps T4's and T5's faults, T2's migration readiness at every session, and the demo's own Azure costs, with their columns, before the code that writes them and the views that read them. Documentation only.

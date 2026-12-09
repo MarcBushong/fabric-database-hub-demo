@@ -10583,6 +10583,28 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** The views can't use T4's and T5's rows until the app grades them (S3): until then, the scoreboard lists them as **Not supported**, as it lists a T4 beat an older history recorded.
 
+#### (b) T4's and T5's faults in the history (W2-f)
+
+**Work summary.**
+
+- **`scenario_runs`:** `session_requests` keeps T4's and T5's beats from the session's plan, which `NB_DatabaseHub_Control` already sent with every beat on T1 to T5. T1 to T3's beats still follow `SELECTED_TARGETS`. Request IDs number every beat in the plan, as before, so T1 to T3's don't change, and T4's and T5's take the numbers that were already theirs.
+- **`incident_windows`:** section 8 checks only T1 to T3's SQL telemetry, so a T4 or T5 beat's Recorded request row takes its verdict from `monitor_beat_verdict`, which reads the Azure Monitor captures the same run parsed (`POSTGRES_CAPTURE`, `COSMOS_CAPTURE`), from the beat's start to `MONITOR_LAG_MINUTES` (5) after its end:
+  - `replica-lag`: `T4-replica`'s lag at `REPLICA_LAG_WARNING_SECONDS` (60), the replica's catch-up after a restart left out (`_pg_lag_catch_up`);
+  - `connection-surge`: T4's connections at the 35 slots clients can use (F34);
+  - `cpu-pressure`: T4's CPU at `EPISODE_CPU_PERCENT` (80) in 2 intervals in a row;
+  - `ru-storm`: T5's throttled requests (429s), with its normalized RU's peak in the evidence.
+  - **Pass**, a **Warning** when the metrics cover the window and the signal didn't show, **Manual action required** when no point covers it, and **Not supported** for T4's `idle-in-transaction`, `locking-blocking`, `io-pressure`, and `missing-index`, whose signal T4's captured metrics don't hold. The labels and units of the two new families, `replica_lag` and `throttle`, are in `SIGNAL_LABELS` and `SIGNAL_UNITS`.
+- **Upgrade:** `deploy.ps1` brings an activity notebook nobody edited up to date, as for every notebook change (`fabric/notebooks/published-versions.json` lists the new version). A session saved before keeps its history as it is, since a session is saved once.
+
+**Changed files.** `fabric/notebooks/NB_DatabaseHub_LiveActivity.ipynb`, `fabric/notebooks/published-versions.json`, `tests/unit/Fabric.Notebooks.Tests.ps1`, `docs/adr/0030-insights-app-mission-control.md` (its context's note, and the two signals' wording), `CHANGELOG.md`, and this report.
+
+**Validation.** Pester in strict mode with the Azure CLI guard, with Python 3.11 and pandas for the notebook's helpers: `Fabric.Notebooks`, `Fabric.ControlNotebook`, and `Fabric.History`, 291 passed. New and changed tests that fail without the change: the session's rows hold T4's and T5's beats with their numbers (5 rows, not 3); `monitor_beat_verdict` against parsed captures: the lag's Pass with its catch-up left out of the peak, a lag that's only catch-up, a point after the window's lag, no capture and no replica (Manual action required), the surge at 35, CPU once, twice in a row, and twice with a gap, a T4 beat it doesn't support, and T5's storm and calm; and `incident_window_rows` takes a T4 or T5 verdict from it.
+
+**Risks.**
+
+- **The Insights app** lists T4's and T5's rows as **Not supported** until its scoreboard grades them (S3's W2-f).
+- **Only a live session shows** the beats' rows and verdicts in a real history: T4's beats depend on its tier and on whether the session had its read replica, and T5's on its own end.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

@@ -909,6 +909,7 @@ plan = json.dumps({"version": 1, "sessionId": sid, "startUtc": "2026-11-14T14:00
     {"target": "T1", "scenario": "blocking-chain", "startUtc": "2026-11-14T14:04:00Z", "endUtc": "2026-11-14T14:14:00Z"},
     {"target": "T3", "scenario": "resource-governance", "startUtc": "2026-11-14T14:05:00Z", "endUtc": "2026-11-14T14:17:00Z"},
     {"target": "T4", "scenario": "replica-lag", "startUtc": "2026-11-14T14:59:00Z", "endUtc": "2026-11-14T15:08:00Z"},
+    {"target": "T5", "scenario": "ru-storm", "startUtc": "2026-11-14T15:10:00Z", "endUtc": "2026-11-14T15:18:00Z"},
     {"target": "T1", "scenario": "DROP TABLE", "startUtc": "2026-11-14T14:20:00Z", "endUtc": "2026-11-14T14:30:00Z"},
     {"target": "T2", "scenario": "cpu-pressure", "startUtc": "2026-11-14T14:30:00Z", "endUtc": "2026-11-14T14:20:00Z"}]})
 report = {}
@@ -935,13 +936,15 @@ print(json.dumps(report))
         $report = ($output | Select-Object -Last 1) | ConvertFrom-Json
         $report.none.rows | Should -Be 0
         @($report.none.exits) | Should -BeNullOrEmpty
-        # The session row, then its beats on T1 to T3 as incident windows; T4's beat shows in its own metrics, and a beat
-        # with a bad scenario or window is left out.
+        # The session row, then its beats on T1 to T3 as incident windows, and T4's (W2-f, 2026-12-09), with the number the
+        # plan gave it; a beat with a bad scenario or window is left out.
         $rows = @($report.session.rows)
-        $rows.Count | Should -Be 3
+        $rows.Count | Should -Be 5
         $rows[0] | Should -Be @('session:0123456789abcdef0123456789abcdef', 'all', 'session', 90, 'session')
         $rows[1] | Should -Be @('session:0123456789abcdef0123456789abcdef:00', 'T1', 'incident:blocking-chain', 10, 'session')
         $rows[2] | Should -Be @('session:0123456789abcdef0123456789abcdef:01', 'T3', 'incident:resource-governance', 12, 'session')
+        $rows[3] | Should -Be @('session:0123456789abcdef0123456789abcdef:02', 'T4', 'incident:replica-lag', 9, 'session')
+        $rows[4] | Should -Be @('session:0123456789abcdef0123456789abcdef:03', 'T5', 'incident:ru-storm', 8, 'session')
         $report.session.save | Should -BeTrue
         # A session already saved: nothing is recorded or saved, and the run ends there, with the exit value a control
         # notebook from before the Incident RCA reads. Its RCA evidence is written all the same (each document once), and the
@@ -1712,6 +1715,126 @@ print(json.dumps({"nov13": lag_finding(nov13), "late": lag_finding(late), "only"
         $result['only']['evidence'].ContainsKey('peakSeconds') | Should -BeFalse
         $result['fresh']['finding'] | Should -Be 'Read replica lag on pgreplica01-rrpigs peaked at 300.0 s at 2026-11-14 01:05 UTC (a Warning at 60 s or more).' -Because 'a gap whose next point is under half its length is lag, not catch-up'
         $result['fresh']['evidence']['catchUpPoints'] | Should -Be 0
+    }
+
+    It 'checks each T4 and T5 beat against their Azure Monitor metrics for incident_windows (W2-f, 2026-12-09)' {
+        # Section 8 reads only T1 to T3's SQL telemetry, so a T4 or T5 beat's verdict comes from the metrics the same run saves.
+        # Needs Python 3 with pandas: set DBHUB_TEST_PYTHON to its python.
+        $interpreter = $pandasPython
+        $PSNativeCommandUseErrorActionPreference = $false
+        if (-not $interpreter) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $null = & $interpreter -c 'import pandas' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Set-ItResult -Skipped -Because 'pandas is not installed for that Python (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $script = Join-Path -Path $TestDrive -ChildPath 'monitor-beats.py'
+        Set-Content -LiteralPath $script -Encoding utf8NoBOM -Value @'
+import contextlib, datetime as dt, io, json, sys, types
+sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
+cells = ["".join(cell["source"]) for cell in json.load(open(sys.argv[1], encoding="utf-8"))["cells"] if cell["cell_type"] == "code"]
+ns = {}
+exec(next(cell for cell in cells if cell.startswith("# Parameters cell")), ns)
+with contextlib.redirect_stdout(io.StringIO()):
+    for index, cell in enumerate(cells):
+        if cell.startswith("# Helpers, part"):
+            exec(compile(cell, "cell-%d" % index, "exec"), ns)
+utc = dt.timezone.utc
+
+def at(clock):
+    return "2026-12-09T%s:00Z" % clock
+
+def postgres(lag=(), cpu=(), connections=()):
+    series = []
+    for role, name, metric, points in (("replica", "pgreplica01-abc", "physical_replication_delay_in_seconds", lag),
+                                       ("primary", "pgflex01-abc", "cpu_percent", cpu), ("primary", "pgflex01-abc", "active_connections", connections)):
+        if points:
+            series.append({"role": role, "resourceName": name, "metric": metric, "aggregation": "Maximum", "unit": "",
+                           "points": [[at(clock), value] for clock, value in points]})
+    return ns["parse_postgres_metrics"](json.dumps({"version": 1, "capturedUtc": at("16:00"), "startUtc": at("14:00"), "endUtc": at("16:00"),
+        "windowMinutes": 120, "intervalMinutes": 1, "servers": [{"role": "primary", "resourceName": "pgflex01-abc", "sku": ""},
+        {"role": "replica", "resourceName": "pgreplica01-abc", "sku": ""}], "series": series}))[0]
+
+def cosmos(throttled, normalized):
+    series = [{"resourceName": "cosmos01-abc", "metric": "TotalRequests", "aggregation": "Count", "unit": "", "points": [[at(c), 100] for c, _ in throttled]},
+              {"resourceName": "cosmos01-abc", "metric": "ThrottledRequests", "aggregation": "Count", "unit": "", "statusCode": "429",
+               "points": [[at(c), v] for c, v in throttled if v]},
+              {"resourceName": "cosmos01-abc", "metric": "NormalizedRUConsumption", "aggregation": "Maximum", "unit": "", "points": [[at(c), v] for c, v in normalized]}]
+    return ns["parse_cosmos_metrics"](json.dumps({"version": 1, "capturedUtc": at("16:00"), "startUtc": at("14:00"), "endUtc": at("16:00"),
+        "windowMinutes": 120, "intervalMinutes": 1, "accounts": [{"target": "T5", "resourceName": "cosmos01-abc"}], "series": series}))[0]
+
+start, end = dt.datetime(2026, 12, 9, 15, 0, tzinfo=utc), dt.datetime(2026, 12, 9, 15, 9, tzinfo=utc)
+verdict = lambda target, scenario, pg=None, cs=None: ns["monitor_beat_verdict"](target, scenario, start, end, pg, cs)
+cases = {
+    # The beat's lag reached 219 s; the 2,900 s at 15:00 follows a gap since 14:11 and reaches half of it, so it's the replica's catch-up.
+    "lag": verdict("T4", "replica-lag", postgres(lag=[("14:10", 2), ("15:00", 2900), ("15:01", 30), ("15:06", 219), ("15:13", 3)])),
+    "lagOnlyCatchUp": verdict("T4", "replica-lag", postgres(lag=[("14:10", 2), ("15:00", 2900), ("15:01", 30), ("15:02", 20)])),
+    # After the beat's end plus 5 minutes, a point no longer counts.
+    "lagLate": verdict("T4", "replica-lag", postgres(lag=[("15:00", 4), ("15:14", 200)])),
+    "noCapture": verdict("T4", "replica-lag"),
+    "noReplica": verdict("T4", "replica-lag", postgres(cpu=[("15:00", 10)])),
+    "surge": verdict("T4", "connection-surge", postgres(connections=[("15:01", 12), ("15:03", 35)])),
+    # CPU needs 2 intervals in a row at 80 %.
+    "cpuOnce": verdict("T4", "cpu-pressure", postgres(cpu=[("15:01", 95), ("15:02", 40), ("15:04", 85)])),
+    "cpuTwice": verdict("T4", "cpu-pressure", postgres(cpu=[("15:01", 95), ("15:02", 88), ("15:03", 30)])),
+    "cpuGap": verdict("T4", "cpu-pressure", postgres(cpu=[("15:01", 95), ("15:04", 88)])),
+    "idle": verdict("T4", "idle-in-transaction", postgres(cpu=[("15:01", 10)])),
+    "storm": verdict("T5", "ru-storm", cs=cosmos([("15:00", 0), ("15:02", 37), ("15:03", 0)], [("15:00", 40), ("15:02", 100), ("15:03", 61)])),
+    "calm": verdict("T5", "ru-storm", cs=cosmos([("15:00", 0), ("15:02", 0)], [("15:00", 40), ("15:02", 99)])),
+}
+print(json.dumps({name: list(value) for name, value in cases.items()}, default=str))
+'@
+        $output = & $interpreter $script $nb.Path 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+        $result = ($output | Select-Object -Last 1) | ConvertFrom-Json -AsHashtable
+
+        # family, status, evidence, peak
+        $result['lag'][0] | Should -Be 'replica_lag'
+        $result['lag'][1] | Should -Be 'Pass'
+        $result['lag'][2]['seriesTarget'] | Should -Be 'T4-replica'
+        $result['lag'][2]['catchUpPoints'] | Should -Be 1
+        # ConvertFrom-Json reads ISO 8601 times as dates.
+        $utc = { param($Value) ([datetime]$Value).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ', [cultureinfo]::InvariantCulture) }
+        & $utc $result['lag'][2]['seenAtUtc'] | Should -Be '2026-12-09T15:06:00Z'
+        $result['lag'][3] | Should -Be 219 -Because 'the catch-up is never the beat''s peak'
+        $result['lagOnlyCatchUp'][1] | Should -Be 'Warning'
+        $result['lagOnlyCatchUp'][3] | Should -Be 30
+        $result['lagLate'][1] | Should -Be 'Warning'
+        & $utc $result['lagLate'][2]['toUtc'] | Should -Be '2026-12-09T15:14:00Z'
+        foreach ($case in 'noCapture', 'noReplica') {
+            $result[$case][1] | Should -Be 'Manual action required' -Because $case
+            $result[$case][2]['note'] | Should -Be 'No capture of T4-replica''s Azure Monitor metrics covers this window.' -Because $case
+            $result[$case][3] | Should -BeNullOrEmpty -Because $case
+        }
+        $result['surge'][0] | Should -Be 'connections'
+        $result['surge'][1] | Should -Be 'Pass'
+        $result['surge'][2]['level'] | Should -Be 35
+        $result['cpuOnce'][1] | Should -Be 'Warning'
+        $result['cpuOnce'][3] | Should -Be 95
+        $result['cpuTwice'][1] | Should -Be 'Pass'
+        & $utc $result['cpuTwice'][2]['seenAtUtc'] | Should -Be '2026-12-09T15:02:00Z'
+        $result['cpuGap'][1] | Should -Be 'Warning' -Because 'two high points with a missing interval between them aren''t in a row'
+        $result['idle'][0] | Should -Be 'activity'
+        $result['idle'][1] | Should -Be 'Not supported'
+        $result['idle'][2]['note'] | Should -Match 'Incident RCA'
+        $result['storm'][0] | Should -Be 'throttle'
+        $result['storm'][1] | Should -Be 'Pass'
+        $result['storm'][3] | Should -Be 37
+        $result['storm'][2]['peakNormalizedRuPercent'] | Should -Be 100
+        $result['calm'][1] | Should -Be 'Warning'
+        $result['calm'][3] | Should -Be 0
+    }
+
+    It 'takes a T4 or T5 window''s incident_windows verdict from monitor_beat_verdict, never section 8''s (W2-f)' {
+        $part3 = @($nb.Code | Where-Object { $_.Source.StartsWith('# Helpers, part 3') })[0].Source
+        $body = [regex]::Match($part3, '(?ms)^def incident_window_rows\(.*?(?=^\S)').Value
+        $body | Should -Match 'if target in \("T4", "T5"\):\s+beat_family, status, evidence, peak = monitor_beat_verdict\(target, scenario, start, end, postgres, cosmos\)'
+        $body | Should -Match 'postgres, cosmos = globals\(\)\.get\("POSTGRES_CAPTURE"\), globals\(\)\.get\("COSMOS_CAPTURE"\)'
+        $verdict = [regex]::Match($part3, '(?ms)^def monitor_beat_verdict\(.*?(?=^\S)').Value
+        $verdict | Should -Not -Match 'https://|requests\.|get_token|getSecret|write_delta|_spark\('
     }
 
     It 'turns the document Get-DemoPostgresHistoryParameter writes into postgresql rows and findings, and says so in one line without one (ADR 0025)' {
