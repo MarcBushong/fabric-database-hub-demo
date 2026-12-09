@@ -10708,3 +10708,13 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Live proof (Final tests).** End a session without its stop's export, for example `./scripts/stop-demo.ps1` while the session control can't take the stop, or a deallocation of both VMs, then a cold Run all. The control's job log says `archost01: its activity waits for the RCA export there to end` and then that it ended; the export's evidence has `guestWaitSeconds`; the earlier session's T2 document is saved under that session's ID (`RCA.EARLIER` **Info**, and its history's `RCA.EVIDENCE`); and T2's dispatch went out after the export ended.
 
 **Risks.** A cold start whose T2 guest takes long holds only T2's activity, at most for the VM wait; T2's beats then count from when its activity is set, as the start's `Times` step already says.
+
+#### (f) A PostgreSQL test that needs CREATE ROLE
+
+**Work summary.** `PostgresTests.TheRunnersCheckWantsAStepItCanCall` creates a role, which PostgreSQL refuses (42501) to a user with neither SUPERUSER nor CREATEROLE, so it failed against such a server, though its own summary said it needs a user that may create a role. It now reads `rolsuper OR rolcreaterole` for the current user first, and skips, saying why, unless one is true. A CREATEROLE user that isn't a superuser may `SET ROLE` only to a role it's a member of (PostgreSQL 16 and later give a role's creator ADMIN OPTION alone), so the test grants itself the probe role it created; a superuser's run is as before. Test-only: nothing the runner does changes, so the CHANGELOG has no line for it.
+
+**Changed files.** `workload-generator/tests/ContosoCare.Workload.Tests/PostgresTests.cs` and this report.
+
+**Validation.** A Release build with 0 warnings; with no `CONTOSOCARE_TEST_PG_SERVER` on this PC, the test skips as before. No PostgreSQL server was at hand, so neither a CREATEROLE user's run nor the new skip ran against one: the next run of the PostgreSQL tests against Azure's or the local container's server checks them.
+
+**Risks.** None for the demo.

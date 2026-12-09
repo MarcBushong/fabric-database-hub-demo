@@ -395,7 +395,8 @@ public sealed partial class PostgresTests
     /// The runner's check before a run (ADR 0031, decision 6) wants a step it can call, not one that only exists: setup
     /// creates the steps in their new schemas before it grants the runner's role USAGE on them, so a run in between is
     /// refused and tried again, never registered and failed at its first step. Against the same disposable server, whose
-    /// user may create a role (a superuser, as in the local container).
+    /// user may create a role: a superuser, as in the local container, or a role with CREATEROLE, such as an Azure
+    /// server's administrator. It's skipped for any other user, which PostgreSQL refuses CREATE ROLE (42501).
     /// </summary>
     [Fact]
     public async Task TheRunnersCheckWantsAStepItCanCall()
@@ -405,6 +406,11 @@ public sealed partial class PostgresTests
         var token = TestContext.Current.CancellationToken;
         var endpoint = PgEndpoint.Create(server, null, passwordFromEnvironment: true, managedIdentityClientId: null);
         await using var connection = await new PgConnectionOpener(endpoint, RunnerLog.Null).OpenAsync(SessionNames.ForControl("test-callable"), token, PgSessionLimits.Setup);
+        await using (var rights = connection.CreateCommand())
+        {
+            rights.CommandText = "SELECT rolsuper OR rolcreaterole FROM pg_catalog.pg_roles WHERE rolname = current_user";
+            Assert.SkipUnless(await rights.ExecuteScalarAsync(token) is true, $"{PgEndpoint.UserVariable}'s user can't create a role (it has neither SUPERUSER nor CREATEROLE), which this test needs.");
+        }
 
         async Task ExecuteAsync(string sql)
         {
@@ -413,7 +419,9 @@ public sealed partial class PostgresTests
             await command.ExecuteNonQueryAsync(token);
         }
 
-        await ExecuteAsync("DROP SCHEMA IF EXISTS zz_callable_probe CASCADE; CREATE SCHEMA zz_callable_probe; CREATE FUNCTION zz_callable_probe.usp_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'; DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'zz_callable_probe_role') THEN CREATE ROLE zz_callable_probe_role NOLOGIN; END IF; END $$;");
+        // A CREATEROLE user that isn't a superuser may SET ROLE only to a role it's a member of (PostgreSQL 16 and later give
+        // its creator ADMIN OPTION alone), so it grants itself the probe role.
+        await ExecuteAsync("DROP SCHEMA IF EXISTS zz_callable_probe CASCADE; CREATE SCHEMA zz_callable_probe; CREATE FUNCTION zz_callable_probe.usp_probe() RETURNS integer LANGUAGE sql AS 'SELECT 1'; DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'zz_callable_probe_role') THEN CREATE ROLE zz_callable_probe_role NOLOGIN; END IF; END $$; GRANT zz_callable_probe_role TO CURRENT_USER;");
         try
         {
             await ExecuteAsync("SET ROLE zz_callable_probe_role;");
