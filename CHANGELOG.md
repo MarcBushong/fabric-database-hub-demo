@@ -4,6 +4,14 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ## [Unreleased]
 
+**Feature Enhancements 2** (the owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks"): the fixes found in testing, the improvements, and the Insights app's Wave 2, on a branch of their own, `feature-enhancements-2`.
+
+### Changed
+
+- **Wave 2's data contract** ([ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): where the history keeps T4's and T5's faults, T2's migration readiness at every session, and the demo's own Azure costs, with their columns, before the code that writes them and the views that read them. Documentation only.
+
+## [2026-12-09] - December updates
+
 **December updates** (the owner's request of 2026-12-08: "perform all of the testing in a separate branch for everything"): what Dependabot and the corporate feeds left after 2026-12-05, each layer in a commit of its own, so the runner's major updates can be dropped alone.
 
 **How to update:** run `./scripts/deploy.ps1`: nothing to set, and no new permission, resource, or meter. It builds the workload runner again with its new packages and sends it to the VMs, and its Insights app step installs the new lock files.

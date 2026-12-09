@@ -102,6 +102,98 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 - **Decision (the coordinator):** the surge is graded and described by T4's **Connections**, `active_connections`, at 35 or more, the slots clients can use: a T4 measured episode (`postgresEpisodes`), a recorded surge's **Signal seen?** (`scoreConnectionSurge`), the business lens ("Reporting: connections at the server's limit for 10 min (active connections peak 39, at or above the 35 slots clients can use)"), the Estate page's **Connections, peak** tile and its chart's line at 35, and Mission Control's T4 card. Failed connections are shown, never graded, with what they leave out; nothing claims a refusal from them. A keyword matches only at a word's start, as in the notebook.
 - **Validation:** `src/lib/mission.test.ts`, `src/lib/insights.test.ts`, and `src/pages/pages.test.tsx` fail without it.
 
+## Amendment 2026-12-09: Wave 2's data contract (Feature Enhancements 2)
+
+- **Why:** Wave 2's views read history the demo doesn't save yet: T4's and T5's faults on the scoreboard (W2-f), T2's migration readiness at every session (item 10), and the demo's own Azure costs for the FinOps lens and the executive view (W2-e). This amendment fixes where each lands and its columns, so the views are built on a contract. Decision source: the owner's request of 2026-12-09 ("Go ahead and do all the suggestions you provided"), and the coordinator's decisions for item 10.
+- **What stays:** `NB_DatabaseHub_LiveActivity` writes every table, in the session's one save (`run_id` `session-<id>`; a session is saved once, and a save that a cancel cut off is completed table by table, R907), and `SM_DatabaseHub_History` reads them with Direct Lake. Each new table relates to `Date` through `report_date_utc` and to `Target` through `target`. A history step creates each new table empty when it's missing (`prepare_report_tables`), so the model can always frame it.
+- **The honest-detection boundary:** the faults are the answer key. They're kept in `scenario_runs`, as T1 to T3's are, and nothing that detects reads them: the RCA, the chat, and a view's detection work from the evidence alone (T4's from its Azure Monitor metrics and the Incident RCA's replica capture, `rca_replica`; T5's from its normalized RU and 429s), and grading against `scenario_runs` stays a separate, labeled step that shows misses too.
+
+### 1. T4's and T5's faults (W2-f): more rows in `scenario_runs`, no new column
+
+- **What changes:** the session's plan (`SESSION_PLAN`) already carries every beat on T1 to T5, as `NB_DatabaseHub_Control` rebuilds them from the session's status (`status_beats`). The activity notebook now records T4's and T5's beats in `scenario_runs` too; until now it kept only T1 to T3's.
+- **One row per beat,** as T1 to T3's:
+  - `request_id` `session:<id>:<NN>`: NN numbers all the session's beats by start, then target, as before, so T1 to T3's IDs don't change, and T4's and T5's take the numbers that were already theirs. A session saved before this change has gaps there, and no T4 or T5 row: it isn't saved again.
+  - `target` `T4` or `T5`. The replica-lag beat is T4's; its signal is on `T4-replica`.
+  - `profile` `incident:<scenario>`. On T4, as the showcase plans them on T4's tier (`scenarios/activity-profiles.json`): `connection-surge`, `cpu-pressure`, `idle-in-transaction`, `locking-blocking`, `io-pressure`, `missing-index`, and `replica-lag`, which runs only in a session with T4's read replica, on General Purpose, in even cycles. On T5: `ru-storm`, two waves per 30-minute cycle, each its own row, and only the waves that end, with their 2 minutes of recovery, before T5's own end.
+  - `window_start_utc` and `window_end_utc`: the beat's planned window, from when the runbook set the target's activity (`dispatchUtc`), as for T1 to T3. It's when the fault was injected, never when it was seen.
+  - The rest as T1 to T3's: `requested_at_utc` the session's start, `duration_minutes`, `message` (`Session <id8>'s showcase beat.`), `dispatch_mode` `session`, `status` `Pass`.
+- **`incident_windows`:** each T4 and T5 beat is a **Recorded request** row with its signal family and a verdict from the Azure Monitor metrics that the same save writes (`POSTGRES_METRICS`, `COSMOS_METRICS`), from the beat's start to 5 minutes after its end, since section 8 checks only T1 to T3's SQL telemetry:
+  - `replica-lag`, family `replica_lag`: **Pass** when `T4-replica`'s `physical_replication_delay_in_seconds` reaches 60 s, without its catch-up after a restart.
+  - `connection-surge`, family `connections`: T4's `active_connections` reach the 35 slots clients can use (F34).
+  - `cpu-pressure`, family `cpu`: T4's `cpu_percent` reaches 80 %.
+  - `ru-storm`, family `throttle`: T5's `NormalizedRUConsumption` reaches 100 % with `ThrottledRequests` above 0.
+  - **Warning** when the metrics cover the window and the signal didn't show; **Manual action required** when no capture covers it, as for T1 to T3 without telemetry.
+  - T4's `idle-in-transaction`, `locking-blocking`, `io-pressure`, and `missing-index`: **Not supported**, because T4's captured metrics don't hold their signal. The Incident RCA's T4 capture shows them.
+- **For the scoreboard:** a T4 or T5 row is a fault like T1 to T3's. Its signal shows in its own metrics, as the measured episodes do today (`postgresEpisodes`, `cosmosEpisodes`), and in `rca_replica` for the replica's lag. A session saved before this change keeps showing T4's and T5's measured episodes without a time to signal.
+
+### 2. T2's migration readiness at every session (item 10): `migration_readiness`
+
+- **Who reads it, and when:**
+  - **The session control,** at each session's stop (Stop now, the session's end, or an auto-stop), with T4's and T5's metrics. Its runbook reads T2's `Microsoft.AzureArcData/sqlServerInstances` resource, as `Get-DemoT2Migration` does, and keeps the verdict in the session's metrics secret (`t2Migration`). Run all passes it to the activity notebook (`MIGRATION_READINESS`).
+  - **`deploy.ps1`'s history snapshot** passes the verdict it already reads at each deploy, and **`stop-demo.ps1 -SaveHistory`** reads it with the person's sign-in, so a session from the PC has one too.
+  - **Permission:** the session control's custom role gets `Microsoft.AzureArcData/sqlServerInstances/read`, read-only, at the demo resource group, where its role is today; `deploy.ps1` updates the role when the deployer may. On a Contributor's environment, until an Owner runs `./scripts/grant-safety-stop.ps1` again, the session's read is refused: the app keeps today's at-deploy readiness, the run says so once, and a session never fails or warns for it.
+- **One row per read and Azure SQL target type:**
+
+  | Column | Type | What it holds |
+  |---|---|---|
+  | `run_id` | string | The history run that saved it (`session-<id>` for a session) |
+  | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>`, the same on each of its rows |
+  | `source` | string | `session` (the session control's stop), `stop` (`stop-demo.ps1 -SaveHistory`), or `deploy` |
+  | `session_id` | string | The session whose stop read it; empty for `deploy` |
+  | `read_at_utc` | timestamp | When Azure Resource Manager was read |
+  | `target` | string | `T2` |
+  | `resource_name` | string | The SQL Server instance resource, `arcsql01` |
+  | `assessment_enabled` | boolean | `properties.migration.assessment.enabled` |
+  | `assessed_at_utc` | timestamp | `assessmentUploadTime`: when Azure Arc last uploaded the assessment (each Sunday at 23:00 on the server's clock, and after each deploy's first run); null until one has |
+  | `target_type` | string | Azure's own names: `azureSqlDatabase`, `azureSqlManagedInstance`, or `azureSqlVirtualMachine`; empty on a read without readiness yet |
+  | `readiness` | string | Azure's `recommendationStatus`, as Azure gives it (letters and spaces, at most 32); empty on a read without readiness yet |
+  | `recommended_tier` | string | `targetSku.category.sqlServiceTier`, with spaces ("General Purpose"); empty when Azure names none |
+  | `recommended_vcores` | integer | `targetSku.computeSize`; null when Azure names none |
+  | `report_date_utc` | date | The UTC date of `read_at_utc` |
+
+- **Empty states:** a read without readiness yet is one row with `target_type` and `readiness` empty: "Azure hasn't assessed T2 yet", with the read's time. A read that failed writes no row. With no row at all (a history from before 2026-12-09, or a control that can't read it), the app shows `dbhub-app.json`'s verdict from the last deploy, labeled **Saved at deploy**, as today.
+- **The trend:** one point per read. The latest is the newest `read_at_utc`; reads between two uploads repeat the same verdict, so a change shows at the read after the upload that made it.
+
+### 3. The demo's Azure costs (W2-e): `azure_costs`, and `cost_estimates`
+
+- **Proposed, built after the coordinator's go:** who reads the costs, with which permission, and how a Contributor's environment degrades is the FinOps design's gate. The columns below are the contract the views build on.
+- **Source:** Azure Cost Management's [Query API](https://learn.microsoft.com/rest/api/cost-management/query/usage), `ActualCost`, daily, at the demo's own resource groups, grouped by resource ID and service name (its limit is two groupings). It never covers the Fabric capacity or licenses, which are outside the demo's resource groups; a `Microsoft.Fabric/capacities` resource in them is left out too.
+- **`azure_costs`, one row per day, resource, and service, at the latest read:**
+
+  | Column | Type | What it holds |
+  |---|---|---|
+  | `run_id` | string | The history run that saved it |
+  | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>` |
+  | `source` | string | `session` (the session control's stop) or `deploy` (`deploy.ps1`, with the deployer's sign-in) |
+  | `read_at_utc` | timestamp | When Cost Management was read |
+  | `usage_date` | date | The UTC day the cost accrued (`UsageDate`) |
+  | `resource_group` | string | Lowercase |
+  | `resource_name` | string | The resource's name, lowercase |
+  | `resource_type` | string | `<provider>/<type>`, lowercase, for example `microsoft.compute/virtualmachines` |
+  | `service_name` | string | Cost Management's `ServiceName`, for example "Virtual Machines" |
+  | `target` | string | What the resource serves: `T1` (`sqlvm01` and its disks and network interface), `T2` (`archost01`, its disks, and the Arc resources), `T3`, `T4`, `T4-replica`, `T5`, `ask` (Ask's relay), `shared` (the rest of the demo resource group: the network, Bastion, monitoring), `control` (the session control's group), or `golden` (the T2 golden snapshots' group) |
+  | `cost` | double | In the billing currency (`Cost`) |
+  | `currency` | string | The billing currency |
+  | `cost_usd` | double | `CostUSD` when Cost Management returns it; null otherwise |
+  | `report_date_utc` | date | `usage_date` |
+
+  - **Latest read only:** a read covers whole days, and its save replaces the rows of each resource group and day it read, never with an older read's. So a sum counts each cost once.
+  - **Latency:** Cost Management has a day's costs 8 to 24 hours later for Enterprise Agreement and Microsoft Customer Agreement subscriptions, and up to 72 hours for pay-as-you-go, and the current billing period's charges can change until its invoice closes ([understand Cost Management data](https://learn.microsoft.com/azure/cost-management-billing/costs/understand-cost-mgt-data)). A session's own costs land with the next read after that. A view says "as of" the read's time, and labels the last 3 days read as still changing.
+  - **By session:** the Query API is daily or monthly, never hourly, so a session's cost is its day's. A view gives a day's cost to the sessions that ran that day (`scenario_runs`, profile `session`), and says so; two sessions on one day share it.
+  - **Empty states:** no read yet; a read refused (the role, before an Owner's grant); an offer Cost Management doesn't support, or a subscription less than 48 hours old; or no cost yet. Each is said in words, never as a zero cost.
+- **`cost_estimates`, one row per estimate `deploy.ps1` made** (`Get-DemoCostEstimate`, at list price from the Azure Retail Prices API), for the lens's actual cost next to the repository's estimate: `run_id`, `estimated_at_utc`, `profile`, `region`, `currency` (USD), `prices_on` (the date of the prices), `session_hours`, `session_cost`, `hourly_running`, `idle_monthly`, `light_use_monthly`, `monthly_worst_case`, `defender_included` (boolean), and `report_date_utc`. It's labeled as an estimate at list price, never as a cost.
+
+### In the history model
+
+- **New tables:** **Migration Readiness** and **Azure Costs**, and **Cost Estimates** with the go. Their columns are the table's, in the model's own words (`Read At UTC`, `Target Type`, `Readiness`, `Usage Date`, `Service Name`, `Cost`, and so on), with `run_id` and `report_date_utc` hidden, as the other tables. **Target** gets four rows for the costs: `ask`, `shared`, `control`, and `golden`.
+- **Unchanged:** **Scenario Runs** and **Incident Windows** have the same columns; they only hold T4's and T5's rows now.
+- **An older lakehouse:** the model leaves out a table the lakehouse doesn't have yet, and says so, as for the RCA tables (`FABRIC.SEMANTICMODEL.RCA`), until the next history step creates it.
+
+### Validation, when built
+
+- **Unit tests that fail without each part:** T4's and T5's beats in `scenario_runs` with T1 to T3's IDs unchanged, and their `incident_windows` verdicts; the readiness read, its rows, and its empty states; the costs' rows, the latest-read replacement, the Fabric capacity left out, and the target mapping; the role's new actions and a Contributor's environment without them.
+- **The live proof:** a Run all session whose history has T4's and T5's beats in `scenario_runs`; a `migration_readiness` row from the session's stop; and, with the go, `azure_costs` rows from the session control's read, a day or more after the session.
+
 ## Sources
 
 Checked 2026-11-19.

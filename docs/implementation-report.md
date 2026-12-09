@@ -10564,3 +10564,21 @@ With (a) to (d) together, and nothing against Azure:
 - **The runner:** a Release build with 0 warnings, and its 1,185 tests passed or skipped, none failed.
 - **Pester, every suite** (104 files, 6,140 tests), in strict mode with the Azure CLI guard, and with Python 3.11 for the notebooks' helpers: 6,127 passed, 12 skipped, and 1 failed, the Teardown suite's child `pwsh` test, a known failure on this PC only. No test reached the Azure CLI.
 - **markdownlint** (154 files) and **gitleaks** (the branch's commits, and the working tree): no issue, and no leak. No PowerShell file changed.
+
+### Feature Enhancements 2, S2: the session control and its data (2026-12-09)
+
+The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S2's part: items 4, 9, 10, and 11a, and Wave 2's data (W2-f, T4's and T5's faults; W2-e, the FinOps cost data), on `feature-enhancements-2`, each layer in a commit of its own.
+
+#### (a) Wave 2's data contract
+
+**Work summary.** [ADR 0030's amendment of 2026-12-09](adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2) fixes, before any code, where Wave 2's data lands and its columns, so the Insights app's views (S3) are built on it:
+
+- **T4's and T5's faults (W2-f):** rows in `scenario_runs` as T1 to T3's beats, from the plan that `SESSION_PLAN` already carries, with their request IDs unchanged for T1 to T3, and a Recorded request row in `incident_windows` each, whose verdict comes from T4's and T5's Azure Monitor metrics in the same save (or Not supported for T4's beats whose signal those metrics don't hold).
+- **T2's migration readiness at every session (item 10):** a new table, `migration_readiness`, one row per read and Azure SQL target type, read by the session control at each session's stop (a new read-only action on its role), by `stop-demo.ps1 -SaveHistory`, and from `deploy.ps1`'s read at each deploy; the at-deploy verdict in `dbhub-app.json` stays the fallback.
+- **The demo's Azure costs (W2-e):** `azure_costs`, one row per day, resource, and service at the latest read, from Cost Management's Query API at the demo's own resource groups, never the Fabric capacity or licenses; and `cost_estimates`, `deploy.ps1`'s estimate at list price. Who reads them, and with which permission, is the FinOps design's gate, sent to the coordinator before it's built.
+
+**Changed files.** `docs/adr/0030-insights-app-mission-control.md`, `CHANGELOG.md` (the December updates' section dated 2026-12-09, as the branch's first landing, and Feature Enhancements 2's `[Unreleased]`), and this report.
+
+**Validation.** Documentation only: markdownlint and the repository's documentation tests (`Repo.Conventions`). The facts it relies on, checked 2026-12-09: the Query API's daily and monthly granularity and its two groupings ([Query - Usage](https://learn.microsoft.com/rest/api/cost-management/query/usage), api-version 2026-06-01), `Microsoft.CostManagement/query/read` ([permissions](https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance#microsoftcostmanagement)), and Cost Management's latency ([understand Cost Management data](https://learn.microsoft.com/azure/cost-management-billing/costs/understand-cost-mgt-data)).
+
+**Risks.** The views can't use T4's and T5's rows until the app grades them (S3): until then, the scoreboard lists them as **Not supported**, as it lists a T4 beat an older history recorded.
