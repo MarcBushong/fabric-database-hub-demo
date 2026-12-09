@@ -7056,6 +7056,9 @@ function Invoke-DbHubRcaExport {
     -EndCapture (a session's stop; O1, 2026-11-23) asks each runner to record the capture's end in its export's own Run
     Command (the request's endCapture): its observer ends the capture within a second, as a profile's end does, while the
     workload runs on until the VMs deallocate, so the final export's wait sees the capture end and takes it whole.
+    With -OutsideToUtc (a session's re-check or stop), each export also asks the runner to start no window of the
+    session's own before that time less the slack (the request's notBeforeUtc, rca export --not-before; 2026-12-09), so a
+    VM whose start's export with no session didn't run gives no first document that starts before the session.
     -HeldBy names, by VM, the earlier session that holds its capture that no export took, when it's known when that
     session's activity ended (-SessionWindow): what an export with no session lists there from within that activity is
     that session's capture, fetched or in Others like its own export's (review of 02d398a: a VM that still ran that
@@ -7155,6 +7158,18 @@ function Invoke-DbHubRcaExport {
     # Read in the script blocks below.
     $finalExport = [bool]$Final
     $endExport = [bool]$EndCapture
+    # This session's start less the slack, rounded up to the second (2026-12-09): with -OutsideToUtc, the runner starts no
+    # window of this session's before it (rca export --not-before), so a VM whose start's export with no session didn't run
+    # there gives no first document that starts before the session, which Invoke-DbHubRcaSessionExport would leave out.
+    $notBeforeText = ''
+    if ($SessionId -and $OutsideToUtc -is [datetime]) {
+        $cut = ([datetime]$OutsideToUtc).AddMinutes(-$script:DbHubRcaSlackMinutes)
+        $rest = $cut.Ticks % [timespan]::TicksPerSecond
+        if ($rest -gt 0) {
+            $cut = $cut.AddTicks([timespan]::TicksPerSecond - $rest)
+        }
+        $notBeforeText = $cut.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+    }
     $anyBusy = [bool]$AnyBusy
     $recheck = [bool]$WhileRunning
     $hostNotBefore = $HostNotBeforeUtc
@@ -7246,6 +7261,9 @@ function Invoke-DbHubRcaExport {
             # A session's stop (O1, 2026-11-23): the runner records the capture's end in the same Run Command, so its
             # observer ends the capture while the workload runs on, and the final export's wait sees it end.
             $request['endCapture'] = $true
+        }
+        if ($notBeforeText) {
+            $request['notBeforeUtc'] = $notBeforeText
         }
         if (-not (Send-DbHubRunCommand -Context $Context -VmName $State.Vm -Name $name -Script (Get-DbHubRcaScript -Settings $settings -Request $request) -TimeoutSeconds ($bounds.ExportSeconds + 120) -ConflictDelaySeconds 10)) {
             $State.Outcome = 'Failed'
@@ -8010,7 +8028,8 @@ function Invoke-DbHubRcaSessionExport {
     -OutsideToUtc is this session's start: once fetched, a document whose window starts before it is no capture of this
     session's, so it's not written (activity outside a Run all session that this session's export took, which no history
     takes), unless it's another session's, when it's that session's capture from before this one began, which goes to
-    Others. Another session's document whose window starts after it is this session's capture under that session's ID
+    Others. Since 2026-12-09 the runner starts no window of this session's before it less the slack (Invoke-DbHubRcaExport:
+    notBeforeUtc), so this session's own first document on a VM whose runner takes --not-before is never such a document. Another session's document whose window starts after it is this session's capture under that session's ID
     (an earlier session's export at this session's start took it), which nothing separates now: it's not written, and
     RCA.EXPORT is a Warning. -HeldBy is Invoke-DbHubRcaExport's.
     -EndCapture (a session's stop; O1, 2026-11-23) is Invoke-DbHubRcaExport's: each runner ends the capture first. A VM

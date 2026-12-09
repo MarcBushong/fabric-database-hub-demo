@@ -10757,6 +10757,29 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** None found: the start's path is unchanged, and the re-check and the stop use its passes only when they have something to acknowledge.
 
+#### (h) A session's window on a VM whose start's export didn't run
+
+**Work summary.**
+
+- **The limit** (limit (a) of #69's fix): a control session's export starts every target's window at the span's last export with no session (`SessionlessUtc`), which a start's export sets on a VM that ran before the session. When that export didn't run there (its Run Command failed), nothing set it, so the session's first document on that VM started at the span's start, before the session, and `Invoke-DbHubRcaSessionExport` left the whole document out (`-OutsideToUtc`), with the session's first minutes on that VM.
+- **The runner** (`rca export --not-before <UTC>`, `Exporter.Export(..., notBefore)`): no window of the session's own documents starts before that time either; each starts at the later of the mark and it. A span an earlier session holds keeps its windows, since its rows before this session are that session's, and `--session none` ignores it. A value that isn't ISO 8601 UTC ending in `Z` fails the export (exit code 1).
+- **The runbook** (`Invoke-DbHubRcaExport`): with `-OutsideToUtc` (a re-check's and the stop's exports), each export's request has `notBeforeUtc`: the session's start (`acceptedUtc`, whole seconds) less `DbHubRcaSlackMinutes` (2), rounded up to the second, exactly where the runbook stops counting a document as before the session. A start's exports of an earlier session's capture get none.
+- **The VM-side control script** (`Get-DemoControlRcaArgument`, the new `Get-DemoControlRcaRetry`): `notBeforeUtc` becomes `--not-before` for an export with a session (validated, and taken as a DateTime too, which PowerShell 7's `ConvertFrom-Json` makes of it), with `notBefore` in the evidence. The version check: a runner from before refuses the option before it exports anything, and the script runs the export again without each option it refused (`--end-capture` and `--not-before`, both in one retry when both are refused), with `notBeforeUnsupported` or `endCaptureUnsupported`. A script from before ignores the field, and the export runs as before.
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Cli/CommandLine.Rca.cs`, `Rca/Export/Exporter.cs`, `workload-generator/tests/ContosoCare.Workload.Tests/RcaExportTests.cs`; `vm/bootstrap/Invoke-DemoWorkloadControl.ps1`, `tests/unit/Vm.WorkloadSteps.Tests.ps1`; `automation/runbooks/DbHubControl.Common.ps1`, `tests/unit/Automation.Runbooks.Tests.ps1`; `rca/README.md`, `automation/README.md`, `docs/adr/0031-incident-rca.md` (the upgrade matrix), `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure.
+
+- **The runner:** `ASessionsExportStartsNoWindowBeforeItsNotBeforeWhenTheStartsExportDidntRunHere` (a span from 16:00 with no mark, a run from before the session, and `--not-before` 16:22:29: one document from 16:22:29, with no answer-key row) fails without the boundary, and `NotBeforeNeverCutsASpanAnEarlierSessionHolds` fails when the boundary applies to every span. The CLI test refuses a time without `Z`.
+- **The VM side:** the arguments with and without a session, the retry without `--not-before` that keeps `--end-capture`, both options dropped in one retry in T2's guest, and two malformed values refused without running the runner.
+- **The runbook:** a re-check's and the stop's exports carry 14:58:00Z for a session accepted at 15:00:00Z, no other Run Command does, and a start's exports of an earlier session's capture carry none. The test fails without the runbook's change.
+- **Checks:** the runner's whole suite, 1,165 passed and 30 skipped (no SQL Server or PostgreSQL here); Pester in strict mode with the Azure CLI guard, 972 passed with no Azure CLI call (`Repo.Conventions`, `Automation.Runbooks`, `Vm.WorkloadSteps`, `Vm.WorkloadControl.Sidecar`, `Vm.Loader`, `DbHubDemo.Workload`, `DbHubDemo.ActivityProfile`, `Rca.Contract`, `Repo.NeutralWording`, `Repo.FunctionNames`, and `Docs.Walkthrough`); PSScriptAnalyzer and markdownlint clean.
+
+**Risks.**
+
+- Rows a VM captured before the session that no export with no session took, on a span no session holds, are now left out of the session's documents, where before the runbook left out the whole first document with them. No history takes them either way.
+- An older runner or bootstrap bundle keeps the old behavior until `./scripts/deploy.ps1`; the export's evidence says which (`notBeforeUnsupported`).
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

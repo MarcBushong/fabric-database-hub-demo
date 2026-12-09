@@ -418,6 +418,58 @@ public sealed class RcaExportTests : IDisposable
     }
 
     [Fact]
+    public void ASessionsExportStartsNoWindowBeforeItsNotBeforeWhenTheStartsExportDidntRunHere()
+    {
+        // Limit (a) of #69's fix: a VM ran before the session, and the start's export with no session failed there, so the
+        // span has no mark. The session's first document there started at the span's start, before the session, and the
+        // runbook left it out whole. The runbook now passes the session's start less its slack (--not-before).
+        var store = Store(At(16, 0, 0), out var clock);
+        var span = store.Open(At(16, 0, 0));
+        span.Began("T1", At(16, 0, 0));
+        RecordRun(store, "20261120161000-t1-0d0e0f", At(16, 10, 0), At(16, 15, 0), "Completed", new Sql.RunEvent(At(16, 15, 0), "run-end", 63, "Completed"));
+        WriteSentinel(span, At(16, 0, 0), At(16, 40, 0));
+        Mark(span, clock, "T1", At(16, 40, 0), At(16, 40, 5));
+        clock.Set(At(16, 40, 10));
+        var notBefore = At(16, 22, 29);
+
+        var result = new Exporter(store, RunnerLog.Null, "1.0.0").Export(Session, final: false, TimeSpan.Zero, notBefore: notBefore);
+
+        var document = Assert.Single(result.Documents);
+        Assert.StartsWith("20261120T162229Z-", document.DocumentId, StringComparison.Ordinal);
+        var view = Decode(store, document);
+        Assert.Equal(notBefore, WindowStart(view));
+        Assert.Empty(view.AnswerKey());
+        Assert.All(view.Table("rca_resource"), r => Assert.True((DateTimeOffset)r["at_utc"]! >= notBefore));
+        Assert.DoesNotContain("arrived after their window", result.Message, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void NotBeforeNeverCutsASpanAnEarlierSessionHolds()
+    {
+        // A span bound to an earlier session keeps that session's windows: its rows before this session began are that
+        // session's, which this export takes under its ID, as before --not-before.
+        const string earlier = "0a1b2c3d4e5f60718293a4b5c6d7e8f9";
+        var store = Store(At(16, 0, 0), out var clock);
+        var span = store.Open(At(16, 0, 0));
+        span.Began("T1", At(16, 0, 0));
+        WriteSentinel(span, At(16, 0, 0), At(16, 10, 0));
+        Mark(span, clock, "T1", At(16, 10, 0), At(16, 10, 5));
+        clock.Set(At(16, 10, 10));
+        var exporter = new Exporter(store, RunnerLog.Null, "1.0.0");
+        Assert.Single(exporter.Export(earlier, final: false, TimeSpan.Zero).Documents);
+        WriteSentinel(span, At(16, 10, 0), At(16, 40, 0));
+        Mark(span, clock, "T1", At(16, 40, 0), At(16, 40, 5));
+        clock.Set(At(16, 40, 10));
+
+        var result = exporter.Export(Session, final: false, TimeSpan.Zero, notBefore: At(16, 22, 29));
+
+        var view = Decode(store, Assert.Single(result.Documents));
+        Assert.Equal(earlier, view.Root["sessionId"]!.GetValue<string>());
+        Assert.Equal(At(16, 10, 0), WindowStart(view));
+        Assert.Contains(At(16, 10, 0), ResourceTimes(view, "T1"));
+    }
+
+    [Fact]
     public void ATimeTheSentinelDidntSampleOrATargetWasntObservedIsAGapAndNotCaptured()
     {
         var store = Store(T1From, out var clock);
@@ -788,12 +840,15 @@ public sealed class RcaExportTests : IDisposable
     public void TheExportCommandPrintsOneIndexLineAndItsExitCodeSaysWhatHappened()
     {
         var (bad, badOutput, _) = CliHarness.Invoke("rca", "export", "--session", "not-a-session", "--rca-store", root);
+        var (badTime, badTimeOutput, _) = CliHarness.Invoke("rca", "export", "--session", Session, "--not-before", "2026-11-20T16:22:29", "--rca-store", root);
         var (none, noneOutput, _) = CliHarness.Invoke("rca", "export", "--session", "none", "--rca-store", root);
         var (missing, _, missingError) = CliHarness.Invoke("rca", "part", "--document", "20261120T165000Z-sqlvm01-0001", "--part", "1", "--rca-store", root);
         var noSession = CliHarness.ParseErrors("rca", "export");
 
         Assert.Equal(1, bad);
         Assert.Contains("\"status\":\"Fail\"", badOutput, StringComparison.Ordinal);
+        Assert.Equal(1, badTime);
+        Assert.Contains("--not-before must be a UTC time", badTimeOutput, StringComparison.Ordinal);
         Assert.Equal(2, none);
         Assert.Single(noneOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries));
         Assert.StartsWith("DBHUBDEMO-RCA-INDEX {\"kind\":\"ContosoCare.RcaExportIndex\",\"version\":1,\"documents\":[],\"status\":\"Not selected\"", noneOutput, StringComparison.Ordinal);

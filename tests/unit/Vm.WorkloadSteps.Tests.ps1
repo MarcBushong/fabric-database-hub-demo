@@ -1089,12 +1089,59 @@ Describe 'Invoke-DemoWorkloadControl.ps1' {
             Should -Invoke -CommandName Invoke-DemoControlT2Attempt -Times 1 -Exactly -ParameterFilter { -not $Activity -and ($Arguments -join ' ') -eq ('rca export --session {0} --final' -f $script:rcaSession) -and $LockSeconds -eq 30 }
         }
 
+        It 'starts a session''s windows at its start less the slack: --not-before, for a session''s export only (2026-12-09)' {
+            $root = New-ControlRoot
+            Mock -CommandName Invoke-DemoVmRunnerProcess -MockWith { [pscustomobject]@{ ExitCode = 0; StdOut = $script:rcaIndexLine; StdErr = '' } }
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession; final = $true; endCapture = $true; notBeforeUtc = '2026-11-20T16:22:30Z' }) -StateRoot $root
+            $result = Get-RcaResult
+            $result.status | Should -Be 'Pass'
+            $result.evidence.notBefore | Should -BeTrue
+            $result.evidence.PSObject.Properties['notBeforeUnsupported'] | Should -BeNullOrEmpty
+            Should -Invoke -CommandName Invoke-DemoVmRunnerProcess -Times 1 -Exactly -ParameterFilter { ($ArgumentList -join ' ') -eq ('rca export --session {0} --final --end-capture --not-before 2026-11-20T16:22:30Z' -f $script:rcaSession) }
+            # An export with no session takes no such time: it would cut nothing, and the runner ignores it there.
+            $script:lines.Clear()
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = ''; notBeforeUtc = '2026-11-20T16:22:30Z' }) -StateRoot $root
+            Should -Invoke -CommandName Invoke-DemoVmRunnerProcess -Times 1 -Exactly -ParameterFilter { ($ArgumentList -join ' ') -eq 'rca export --session none' }
+            (Get-RcaResult).evidence.PSObject.Properties['notBefore'] | Should -BeNullOrEmpty
+        }
+
+        It 'exports again without --not-before on a runner that predates it, and keeps --end-capture (2026-12-09)' {
+            $root = New-ControlRoot
+            Mock -CommandName Invoke-DemoVmRunnerProcess -ParameterFilter { $ArgumentList -contains '--not-before' } -MockWith { [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = "Unrecognized command or argument '--not-before'.`nUnrecognized command or argument '2026-11-20T16:22:30Z'." } }
+            Mock -CommandName Invoke-DemoVmRunnerProcess -ParameterFilter { $ArgumentList -notcontains '--not-before' } -MockWith { [pscustomobject]@{ ExitCode = 0; StdOut = $script:rcaIndexLine; StdErr = '' } }
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession; final = $true; endCapture = $true; notBeforeUtc = '2026-11-20T16:22:30Z' }) -StateRoot $root
+            $result = Get-RcaResult
+            $result.status | Should -Be 'Pass'
+            $result.evidence.notBeforeUnsupported | Should -BeTrue
+            $result.evidence.PSObject.Properties['notBefore'] | Should -BeNullOrEmpty
+            $result.evidence.endCapture | Should -BeTrue
+            $script:lines[1] | Should -BeExactly $script:rcaIndexLine
+            Should -Invoke -CommandName Invoke-DemoVmRunnerProcess -Times 2 -Exactly
+            Should -Invoke -CommandName Invoke-DemoVmRunnerProcess -Times 1 -Exactly -ParameterFilter { ($ArgumentList -join ' ') -eq ('rca export --session {0} --final --end-capture' -f $script:rcaSession) }
+        }
+
+        It 'drops both options in one retry for a runner that predates both, in T2''s guest too' {
+            $root = New-ControlRoot -Role 'ArcHost' -NoInstall
+            Mock -CommandName Invoke-DemoControlT2Attempt -ParameterFilter { $Arguments -contains '--not-before' } -MockWith { [pscustomobject]@{ Run = [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = "Unrecognized command or argument '--end-capture'.`nUnrecognized command or argument '--not-before'.`nUnrecognized command or argument '2026-11-20T16:22:30Z'." }; ReadyNote = [ordered]@{}; Failure = $null } }
+            Mock -CommandName Invoke-DemoControlT2Attempt -ParameterFilter { $Arguments -notcontains '--not-before' } -MockWith { [pscustomobject]@{ Run = [pscustomobject]@{ ExitCode = 0; StdOut = $script:rcaIndexLine; StdErr = '' }; ReadyNote = [ordered]@{}; Failure = $null } }
+            Mock -CommandName Invoke-DemoControlT2Recovery -MockWith { throw 'must not restart the guest' }
+            Invoke-DemoWorkloadControl -ActionName 'Rca' -Request (ConvertTo-Request @{ command = 'export'; sessionId = $script:rcaSession; final = $true; endCapture = $true; notBeforeUtc = '2026-11-20T16:22:30Z' }) -StateRoot $root
+            $result = Get-RcaResult
+            $result.status | Should -Be 'Pass'
+            $result.evidence.notBeforeUnsupported | Should -BeTrue
+            $result.evidence.endCaptureUnsupported | Should -BeTrue
+            Should -Invoke -CommandName Invoke-DemoControlT2Attempt -Times 2 -Exactly
+            Should -Invoke -CommandName Invoke-DemoControlT2Attempt -Times 1 -Exactly -ParameterFilter { ($Arguments -join ' ') -eq ('rca export --session {0} --final' -f $script:rcaSession) }
+        }
+
         It 'refuses a request outside the contract without running the runner' {
             $root = New-ControlRoot
             Mock -CommandName Invoke-DemoVmRunnerProcess -MockWith { throw 'must not run' }
             foreach ($request in @(
                     @{ command = 'export'; sessionId = '5F1C0E7A9B2D4C6E8F0A1B3C5D7E9F21' }
                     @{ command = 'export'; sessionId = 'none; whoami' }
+                    @{ command = 'export'; sessionId = $script:rcaSession; notBeforeUtc = '2026-11-20T16:22:30Z --final' }
+                    @{ command = 'export'; sessionId = $script:rcaSession; notBeforeUtc = 'not a time' }
                     @{ command = 'part'; documentId = '20261120T165000Z-sqlvm01-0001'; part = 0 }
                     @{ command = 'part'; documentId = '../20261120T165000Z-sqlvm01-0001'; part = 1 }
                     @{ command = 'part'; documentId = '20261120T165000Z-sqlvm01-0001'; part = '1 --session x' }

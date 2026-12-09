@@ -46,12 +46,13 @@ Actions:
   the readiness wait and the recovery above already cover.
 - StopGuest (archost01) { timeoutMinutes }: shuts the guest down cleanly (Stop-VM) and waits until it's
   off, so the host can be deallocated.
-- Rca (sqlvm01, and archost01 for T2's guest) { command, sessionId, final, endCapture, documentId, part, timeoutSeconds,
-  lockSeconds, guestWaitSeconds }: the Incident RCA's evidence export (ADR 0031): 'rca export' or 'rca part' with the runner on sqlvm01,
+- Rca (sqlvm01, and archost01 for T2's guest) { command, sessionId, final, endCapture, notBeforeUtc, documentId, part,
+  timeoutSeconds, lockSeconds, guestWaitSeconds }: the Incident RCA's evidence export (ADR 0031): 'rca export' or 'rca part' with the runner on sqlvm01,
   or in T2's guest over PowerShell Direct, which it never starts or restarts. With guestWaitSeconds (a session's start,
   2026-12-09), archost01 first waits at most that long for a guest that's starting to answer (Wait-DemoControlGuestAnswer). It prints the result line, then the
   runner's own line (rca/README.md, Transport), last, so the instance view's 4 KB keeps it whole. endCapture (a
-  session's stop, 2026-11-23) adds --end-capture, and a runner from before it gets the export without it. A Query Store
+  session's stop, 2026-11-23) adds --end-capture, and notBeforeUtc (a control session's export, 2026-12-09) adds
+  --not-before; a runner from before either gets the export without it. A Query Store
   sidecar's parts come through 'part' too (2026-11-23): a documentId that's a sidecar's takes only the runner's
   'DBHUBDEMO-RCAS 1 ...' line, and an evidence document's only 'DBHUBDEMO-RCA 1 ...'.
 - RcaSidecarExport (sqlvm01, and archost01 for T2's guest) { sessionId, final, page, timeoutSeconds, lockSeconds }: the
@@ -1830,11 +1831,12 @@ function Get-DemoControlRcaArgument {
     <#
     .SYNOPSIS
     The runner arguments of an Rca request (ADR 0031, rca/README.md, The runner's commands), from validated values only:
-    'rca export --session <id or none> [--final] [--end-capture]', or 'rca part --document <documentId> --part <index>',
-    an evidence document's part or a Query Store sidecar's (2026-11-23).
-    Throws on a request that isn't one of them. Returns Arguments, Command, DocumentId, Part, TimeoutSeconds, and, for an
-    export with endCapture (a session's stop, 2026-11-23), EndCapture and Fallback: the same arguments without
-    --end-capture, for a runner that predates it.
+    'rca export --session <id or none> [--final] [--end-capture] [--not-before <UTC>]', or 'rca part --document
+    <documentId> --part <index>', an evidence document's part or a Query Store sidecar's (2026-11-23).
+    Throws on a request that isn't one of them. Returns Arguments, Command, DocumentId, Part, TimeoutSeconds, EndCapture
+    (an export with endCapture, a session's stop, 2026-11-23), and NotBefore (a control session's export with
+    notBeforeUtc, 2026-12-09: the session's start less the runbook's slack, yyyy-MM-ddTHH:mm:ssZ, or empty). A runner that
+    predates an option refuses it, and Invoke-DemoControlRca runs the export again without it.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1846,7 +1848,7 @@ function Get-DemoControlRcaArgument {
     $command = if ($Request.Contains('command')) { [string]$Request['command'] } else { '' }
     $timeout = 600
     $endCapture = $false
-    $fallback = @()
+    $notBefore = ''
     if ($command -ceq 'export') {
         $session = if ($Request.Contains('sessionId') -and $null -ne $Request['sessionId']) { [string]$Request['sessionId'] } else { '' }
         if ($session -and $session -cnotmatch $script:ControlRcaSessionPattern) {
@@ -1861,8 +1863,22 @@ function Get-DemoControlRcaArgument {
         }
         if ($Request.Contains('endCapture') -and $Request['endCapture'] -is [bool] -and $Request['endCapture']) {
             $endCapture = $true
-            $fallback = $arguments
             $arguments += '--end-capture'
+        }
+        if ($Request.Contains('notBeforeUtc') -and $null -ne $Request['notBeforeUtc'] -and $session -cne 'none') {
+            # A JSON parser may have made the time a DateTime already (PowerShell 7's ConvertFrom-Json does).
+            $value = $Request['notBeforeUtc']
+            if ($value -is [datetime]) {
+                $value = $(if ($value.Kind -eq [System.DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($value, [System.DateTimeKind]::Utc) } else { $value.ToUniversalTime() }).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+            }
+            elseif ($value -is [System.DateTimeOffset]) {
+                $value = $value.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture)
+            }
+            if ([string]$value -cnotmatch '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$') {
+                throw 'The request''s notBeforeUtc must be a UTC time, yyyy-MM-ddTHH:mm:ssZ.'
+            }
+            $notBefore = [string]$value
+            $arguments += @('--not-before', $notBefore)
         }
         $documentId = ''
         $part = 0
@@ -1890,7 +1906,55 @@ function Get-DemoControlRcaArgument {
     if ($Request.Contains('timeoutSeconds') -and $null -ne $Request['timeoutSeconds'] -and [int]$Request['timeoutSeconds'] -ge 30) {
         $timeout = [System.Math]::Min(900, [int]$Request['timeoutSeconds'])
     }
-    return [pscustomobject]@{ Arguments = $arguments; Command = $command; DocumentId = $documentId; Part = $part; TimeoutSeconds = $timeout; EndCapture = $endCapture; Fallback = $fallback }
+    return [pscustomobject]@{ Arguments = $arguments; Command = $command; DocumentId = $documentId; Part = $part; TimeoutSeconds = $timeout; EndCapture = $endCapture; NotBefore = $notBefore }
+}
+
+function Get-DemoControlRcaRetry {
+    <#
+    .SYNOPSIS
+    An Rca export's arguments without the options its runner refused (System.CommandLine's "Unrecognized command or
+    argument", before it runs anything): --end-capture (2026-11-23) and --not-before with its value (2026-12-09), each
+    noted in -Evidence (endCaptureUnsupported, notBeforeUnsupported). $null when the runner refused none of them, so
+    nothing is run again.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Run,
+
+        [Parameter(Mandatory = $true)]
+        [AllowEmptyCollection()]
+        [string[]] $Arguments,
+
+        [Parameter(Mandatory = $true)]
+        [System.Collections.IDictionary] $Evidence
+    )
+
+    if ([int]$Run.ExitCode -eq 0) {
+        return $null
+    }
+    $text = [string]$Run.StdErr + [string]$Run.StdOut
+    $kept = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $dropped = $false
+    for ($i = 0; $i -lt $Arguments.Count; $i++) {
+        $argument = $Arguments[$i]
+        if ($argument -ceq '--end-capture' -and $text -match 'Unrecognized command or argument ''--end-capture''') {
+            $Evidence['endCaptureUnsupported'] = $true
+            $dropped = $true
+            continue
+        }
+        if ($argument -ceq '--not-before' -and $text -match 'Unrecognized command or argument ''--not-before''') {
+            $Evidence['notBeforeUnsupported'] = $true
+            $dropped = $true
+            $i++
+            continue
+        }
+        $kept.Add($argument)
+    }
+    if (-not $dropped) {
+        return $null
+    }
+    return , $kept.ToArray()
 }
 
 function Get-DemoControlRcaLine {
@@ -2014,10 +2078,14 @@ function Invoke-DemoControlRca {
     there was nothing to export, Not supported for a runner older than the export, Fail otherwise), then the runner's own
     line, checked against the contract (Get-DemoControlRcaLine), last, so the 4 KB of output that the instance view keeps
     always holds it whole (https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed).
-    A session's stop asks for the capture's end (endCapture, 2026-11-23: --end-capture). A runner from before it refuses
-    the option before it exports anything, so the export runs again without it, as before, and the evidence says so
-    (endCaptureUnsupported): its observer goes on capturing until the VM stops, and the runner's index says what's left.
-    When the runner got the option, the evidence has endCapture, so the runbook can tell a control script that predates it.
+    A session's stop asks for the capture's end (endCapture, 2026-11-23: --end-capture), and a control session's export
+    for its start less the runbook's slack (notBeforeUtc, 2026-12-09: --not-before), so no window of the session's starts
+    before it, even on a VM whose start's export with no session didn't run. A runner from before an option refuses it
+    before it exports anything, so the export runs again without it, as before (Get-DemoControlRcaRetry), and the evidence
+    says so (endCaptureUnsupported, notBeforeUnsupported): without the first, its observer goes on capturing until the VM
+    stops, and the runner's index says what's left; without the second, the session's first document there can start
+    before the session, which the runbook leaves out. When the runner got an option, the evidence has endCapture or
+    notBefore, so the runbook can tell a control script that predates it.
     #>
     [CmdletBinding()]
     param(
@@ -2041,18 +2109,22 @@ function Invoke-DemoControlRca {
     }
     $label = 'runner rca {0}' -f $rca.Command
     $evidence = [ordered]@{ host = $role; command = $rca.Command }
-    # The runner's refusal of an option it doesn't know (System.CommandLine's parse error), before it runs anything.
-    $olderThanEnd = { param([object] $Run) [int]$Run.ExitCode -ne 0 -and ([string]$Run.StdErr + [string]$Run.StdOut) -match 'Unrecognized command or argument ''--end-capture''' }
     if ($role -eq 'SqlVm') {
         $install = Read-DemoVmJsonFile -Path (Get-DemoVmWorkloadPath -Root $StateRoot).InstallRecord
         if ($null -eq $install) {
             Write-DemoControlResult -ActionName 'Rca' -Status 'Not selected' -Message 'The workload runner is not installed on T1 yet, so it has captured nothing to export.' -Evidence $evidence
             return
         }
-        $run = Invoke-DemoVmRunnerProcess -DotNetExe ([string]$install['dotnetExe']) -RunnerDll ([string]$install['runnerDll']) -ArgumentList $rca.Arguments -TimeoutSeconds $rca.TimeoutSeconds
-        if ($rca.EndCapture -and (& $olderThanEnd $run)) {
-            $evidence['endCaptureUnsupported'] = $true
-            $run = Invoke-DemoVmRunnerProcess -DotNetExe ([string]$install['dotnetExe']) -RunnerDll ([string]$install['runnerDll']) -ArgumentList $rca.Fallback -TimeoutSeconds $rca.TimeoutSeconds
+        $arguments = $rca.Arguments
+        $run = Invoke-DemoVmRunnerProcess -DotNetExe ([string]$install['dotnetExe']) -RunnerDll ([string]$install['runnerDll']) -ArgumentList $arguments -TimeoutSeconds $rca.TimeoutSeconds
+        # The same export again without each option a runner from before it refused (each retry drops at least one of two).
+        for ($retry = 0; $retry -lt 2; $retry++) {
+            $next = Get-DemoControlRcaRetry -Run $run -Arguments $arguments -Evidence $evidence
+            if ($null -eq $next) {
+                break
+            }
+            $arguments = $next
+            $run = Invoke-DemoVmRunnerProcess -DotNetExe ([string]$install['dotnetExe']) -RunnerDll ([string]$install['runnerDll']) -ArgumentList $arguments -TimeoutSeconds $rca.TimeoutSeconds
         }
     }
     elseif ($role -eq 'ArcHost') {
@@ -2077,10 +2149,15 @@ function Invoke-DemoControlRca {
             }
         }
         try {
-            $attempt = Invoke-DemoControlT2Attempt -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Arguments $rca.Arguments -TimeoutSeconds $rca.TimeoutSeconds -Activity $false -LockSeconds $lockSeconds
-            if ($rca.EndCapture -and (& $olderThanEnd $attempt.Run)) {
-                $evidence['endCaptureUnsupported'] = $true
-                $attempt = Invoke-DemoControlT2Attempt -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Arguments $rca.Fallback -TimeoutSeconds $rca.TimeoutSeconds -Activity $false -LockSeconds $lockSeconds
+            $arguments = $rca.Arguments
+            $attempt = Invoke-DemoControlT2Attempt -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Arguments $arguments -TimeoutSeconds $rca.TimeoutSeconds -Activity $false -LockSeconds $lockSeconds
+            for ($retry = 0; $retry -lt 2; $retry++) {
+                $next = Get-DemoControlRcaRetry -Run $attempt.Run -Arguments $arguments -Evidence $evidence
+                if ($null -eq $next) {
+                    break
+                }
+                $arguments = $next
+                $attempt = Invoke-DemoControlT2Attempt -StateRoot $StateRoot -GuestName $guestName -Guest $guest -Arguments $arguments -TimeoutSeconds $rca.TimeoutSeconds -Activity $false -LockSeconds $lockSeconds
             }
         }
         catch {
@@ -2102,6 +2179,10 @@ function Invoke-DemoControlRca {
     if ($rca.EndCapture -and -not $evidence.Contains('endCaptureUnsupported')) {
         # The runner got --end-capture, so the runbook can tell this from a control script that predates it, which sends none.
         $evidence['endCapture'] = $true
+    }
+    if ($rca.NotBefore -and -not $evidence.Contains('notBeforeUnsupported')) {
+        # The runner got --not-before (2026-12-09), likewise.
+        $evidence['notBefore'] = $true
     }
     $evidence['exitCode'] = [int]$run.ExitCode
     $line = Get-DemoControlRcaLine -Text $run.StdOut -Command $rca.Command -DocumentId $rca.DocumentId -Part $rca.Part

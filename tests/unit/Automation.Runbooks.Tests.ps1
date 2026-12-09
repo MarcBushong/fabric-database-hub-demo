@@ -4151,6 +4151,28 @@ Describe 'The Incident RCA''s evidence (ADR 0031): the export through managed Ru
             $earlier = @($script:rcaCommands | Where-Object { $_.Request.command -eq 'export' -and $_.Request.sessionId -eq $session })
             @($earlier | ForEach-Object { '{0}:{1}' -f $_.Vm, $_.Request.final } | Sort-Object) | Should -Be @('archost01:True', 'sqlvm01:True')
             @($script:rcaCommands | Where-Object { $null -ne $_.Request.PSObject.Properties['endCapture'] }) | Should -BeNullOrEmpty
+            # Nor does a start give a session's start less the slack (2026-12-09): an earlier session's windows are its own.
+            @($script:rcaCommands | Where-Object { $null -ne $_.Request.PSObject.Properties['notBeforeUtc'] }) | Should -BeNullOrEmpty
+        }
+
+        It 'gives the runner the session''s start less the slack in a re-check''s and the stop''s exports only (--not-before, 2026-12-09)' {
+            # acceptedUtc is whole seconds (ConvertTo-DbHubTimeText), so a document that starts then is never before it less the slack.
+            $session = $script:fixtureSession
+            $running = [ordered]@{ schemaVersion = 1; sessionId = $session; phase = 'running'; acceptedUtc = '2026-10-27T15:00:00Z'; updatedUtc = '2026-10-27T15:00:00Z'; runEndUtc = '2026-10-27T16:30:00Z'; steps = @(); rca = (ConvertTo-DbHubRcaState -State $null -SessionId $session) }
+            $script:automationVariables['DbHubSessionStatus'] = ConvertTo-Json -InputObject $running -Depth 8 -Compress
+            $script:clock = [datetime]::new(2026, 10, 27, 15, 30, 0, [System.DateTimeKind]::Utc)
+            $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+            # The test reads the request with ConvertFrom-Json, which makes an ISO 8601 time a DateTime.
+            $text = { param($Value) if ($Value -is [datetime]) { $(if ($Value.Kind -eq [System.DateTimeKind]::Unspecified) { [datetime]::SpecifyKind($Value, [System.DateTimeKind]::Utc) } else { $Value.ToUniversalTime() }).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [System.Globalization.CultureInfo]::InvariantCulture) } else { [string]$Value } }
+            Set-FixtureRunner
+            $null = Update-DbHubSessionRca -Context (New-TestContext -NowUtc $script:clock) -Tags @{ DbHubSessionId = $session }
+            @($script:rcaCommands | Where-Object { $_.Request.command -eq 'export' } | ForEach-Object { '{0}:{1}' -f $_.Vm, (& $text $_.Request.notBeforeUtc) } | Sort-Object) | Should -Be @('archost01:2026-10-27T14:58:00Z', 'sqlvm01:2026-10-27T14:58:00Z')
+            @($script:rcaCommands | Where-Object { $_.Request.command -ne 'export' -and $null -ne $_.Request.PSObject.Properties['notBeforeUtc'] }) | Should -BeNullOrEmpty
+
+            $script:rcaCommands.Clear()
+            $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $session }) -Context (New-TestContext -NowUtc $script:clock)
+            $result.status | Should -Be 'Stopped'
+            @($script:rcaCommands | Where-Object { $_.Request.command -eq 'export' } | ForEach-Object { '{0}:{1}' -f $_.Vm, (& $text $_.Request.notBeforeUtc) } | Sort-Object) | Should -Be @('archost01:2026-10-27T14:58:00Z', 'sqlvm01:2026-10-27T14:58:00Z')
         }
 
         It 'names a VM whose observer still captured when the stop''s export ended: its leftVms, RCA.PENDING, and RCA.EXPORT''s Warning say so' {

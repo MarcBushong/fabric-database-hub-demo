@@ -88,7 +88,14 @@ internal sealed class Exporter(EvidenceStore store, RunnerLog log, string produc
     private const string NothingCaptured = "Nothing to export: the RCA observer hasn't captured anything on this host.";
 
     /// <param name="endCapture">A session's stop: record the capture's end first (implies <paramref name="final"/>).</param>
-    public ExportResult Export(string? sessionId, bool final, TimeSpan finalWait, bool endCapture = false)
+    /// <param name="notBefore">
+    /// A control session's export (rca export --not-before, 2026-12-09): no window of the session's own starts before it,
+    /// the session's start less the runbook's slack, even when this VM's start had no export with no session to set the
+    /// span's mark (the start's export failed there), so what was captured before the session isn't its, and its first
+    /// document here isn't dropped as captured before it began. Each window starts at the later of the mark and this time.
+    /// A span an earlier session holds isn't cut by it.
+    /// </param>
+    public ExportResult Export(string? sessionId, bool final, TimeSpan finalWait, bool endCapture = false, DateTimeOffset? notBefore = null)
     {
         final |= endCapture;
         if (!endCapture && !Directory.Exists(store.Root))
@@ -138,7 +145,7 @@ internal sealed class Exporter(EvidenceStore store, RunnerLog log, string produc
 
             try
             {
-                if (ExportSpan(span, sessionId, final, now, ledger, sessionless) is not { } exported)
+                if (ExportSpan(span, sessionId, final, now, ledger, sessionless, notBefore) is not { } exported)
                 {
                     continue;
                 }
@@ -190,6 +197,8 @@ internal sealed class Exporter(EvidenceStore store, RunnerLog log, string produc
         return new ExportResult(documents, status, Message(summary, [.. lead, .. failures, .. notes], warnings));
     }
 
+    private static DateTimeOffset? Later(DateTimeOffset? a, DateTimeOffset? b) => a is null ? b : b is null ? a : a > b ? a : b;
+
     /// <summary>Prints part <paramref name="index"/> of a stored document, or null when the document or part doesn't exist.</summary>
     public string? Part(string documentId, int index)
     {
@@ -226,14 +235,18 @@ internal sealed class Exporter(EvidenceStore store, RunnerLog log, string produc
     /// is marked exported, so the next export takes the same window again.
     /// </summary>
     /// <param name="sessionless">What sessionless documents took of this export's budget so far.</param>
-    private SpanExported? ExportSpan(SpanInfo span, string? sessionId, bool final, DateTimeOffset now, SessionLedger ledger, int sessionless)
+    /// <param name="notBefore">A control session's earliest window start (Export's), besides the span's mark.</param>
+    private SpanExported? ExportSpan(SpanInfo span, string? sessionId, bool final, DateTimeOffset now, SessionLedger ledger, int sessionless, DateTimeOffset? notBefore = null)
     {
         var session = span.Export.Bound ? span.Export.SessionId : sessionId;
         // A control session's export starts every target's window at the span's last export with no session at the
         // earliest (the start's, on a VM that ran before it): what was captured before it isn't the session's. Without
         // that, a target whose watermark lags (T3's resource stats, read every 30 minutes) started the document before the
         // session began, and the runbook left the whole document out, the session's other targets with it (fc, 2026-11-23).
-        var boundary = sessionId is null ? null : span.Export.SessionlessUtc;
+        // And at the session's start less the runbook's slack, when the runbook gives it (--not-before, 2026-12-09), for the
+        // session's own documents: a start whose export with no session failed here left no mark, and the same document was
+        // left out. A span an earlier session holds keeps its own windows: its rows before this session are that session's.
+        var boundary = sessionId is null ? null : Later(span.Export.SessionlessUtc, string.Equals(session, sessionId, StringComparison.Ordinal) ? notBefore : null);
         var plan = Read(span, now, boundary);
         if (sessionId is null)
         {

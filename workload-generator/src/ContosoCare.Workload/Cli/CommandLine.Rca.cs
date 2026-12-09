@@ -35,11 +35,13 @@ internal static partial class CommandLine
         var final = new Option<bool>("--final") { Description = "The session's end: wait for the observer to end its capture (at most --wait-seconds), and mark the documents final." };
         var wait = new Option<int>("--wait-seconds") { Description = "With --final, how long to wait for the observer to end its capture (0 to 300).", DefaultValueFactory = _ => 60 };
         var endCapture = new Option<bool>("--end-capture") { Description = "A session's stop, which stops nothing on the VM: first record the capture's end, under the store's lock, so the observer lane of 'profile run' ends its capture within a second, as a profile's end does, while the workload runs on until the VM stops; only a profile set after it is captured again. Implies --final, whose wait then sees the capture end." };
+        var notBefore = new Option<string?>("--not-before") { Description = "A control session's export: start no target's window before this UTC time (ISO 8601, ending in Z), the session's start less the runbook's slack, so what was captured before the session began isn't its, even when the start's export with no session didn't run on this VM. Ignored with --session none." };
         var exportStore = RcaStoreOption();
         export.Options.Add(session);
         export.Options.Add(final);
         export.Options.Add(wait);
         export.Options.Add(endCapture);
+        export.Options.Add(notBefore);
         export.Options.Add(exportStore);
         export.SetAction((parseResult, cancellationToken) =>
         {
@@ -52,13 +54,25 @@ internal static partial class CommandLine
                 return Task.FromResult(ExitCodes.Failure);
             }
 
+            DateTimeOffset? notBeforeUtc = null;
+            if (parseResult.GetValue(notBefore) is { Length: > 0 } notBeforeText)
+            {
+                if (!notBeforeText.EndsWith('Z') || !DateTimeOffset.TryParse(notBeforeText, CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal | DateTimeStyles.AdjustToUniversal, out var parsed))
+                {
+                    output.WriteLine(new ExportResult([], "Fail", "--not-before must be a UTC time in ISO 8601, ending in Z.").IndexLine());
+                    return Task.FromResult(ExitCodes.Failure);
+                }
+
+                notBeforeUtc = parsed;
+            }
+
             try
             {
                 var store = new EvidenceStore(parseResult.GetValue(exportStore) ?? EvidenceStore.DefaultRoot, TimeProvider.System, secure: parseResult.GetValue(exportStore) is null);
 
                 // Every export seals the spans' new sidecar rows at its commit point; what it prints stays as it was.
                 var sidecar = new SidecarRuntime(store, Program.GetVersion(), log);
-                var result = new Exporter(store, log, Program.GetVersion(), () => sidecar.Sealer.SealAll()).Export(text == "none" ? null : text, parseResult.GetValue(final), TimeSpan.FromSeconds(Math.Clamp(parseResult.GetValue(wait), 0, 300)), parseResult.GetValue(endCapture));
+                var result = new Exporter(store, log, Program.GetVersion(), () => sidecar.Sealer.SealAll()).Export(text == "none" ? null : text, parseResult.GetValue(final), TimeSpan.FromSeconds(Math.Clamp(parseResult.GetValue(wait), 0, 300)), parseResult.GetValue(endCapture), notBeforeUtc);
                 output.WriteLine(result.IndexLine());
                 return Task.FromResult(result.Status == "Fail" ? ExitCodes.Failure : result.Documents.Count > 0 ? ExitCodes.Success : ExitCodes.ManualActionRequired);
             }
