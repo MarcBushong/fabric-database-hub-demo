@@ -1049,6 +1049,57 @@ public sealed class RcaExportTests : IDisposable
     }
 
     [Fact]
+    public void AWatermarkWhoseWriteIsRefusedWaitsForTheNextTickWithoutFailingIt()
+    {
+        // Live, 2026-12-08 (dbhubdu): an observer tick on T2 failed with "Access to the path is denied", .NET's message for a
+        // replace that Windows refused because another handle had span.json open, once the replace's 3 seconds of tries ran
+        // out. A watermark's write tries once and waits for the next tick; only a minute of refusals fails a tick.
+        var store = Store(T1From, out var clock);
+        var span = store.Open(T1From);
+        span.Began("T2", T1From);
+        var path = Path.Combine(span.Directory, "span.json");
+        var blocker = Refuse(path);
+
+        clock.Advance(TimeSpan.FromSeconds(6));
+        span.Watermark("T2", clock.Now);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        span.Watermark("T2", clock.Now);
+        clock.Advance(TimeSpan.FromSeconds(52));
+        span.Watermark("T2", clock.Now);
+        Assert.Null(Read().Targets["T2"].WatermarkUtc);
+
+        clock.Advance(TimeSpan.FromSeconds(7));
+        Assert.True(Record.Exception(() => span.Watermark("T2", clock.Now)) is IOException or UnauthorizedAccessException);
+        clock.Advance(TimeSpan.FromSeconds(1));
+        span.Watermark("T2", clock.Now);
+
+        blocker.Dispose();
+        clock.Advance(TimeSpan.FromSeconds(1));
+        span.Watermark("T2", clock.Now);
+        Assert.Equal(clock.Now, Read().Targets["T2"].WatermarkUtc);
+
+        SpanFile Read() => EvidenceStore.ReadJson(path, RcaStoreJsonContext.Default.SpanFile)!;
+
+        // What refuses the write: on Windows a reader's handle on span.json, as live; elsewhere, where a replace never
+        // waits for readers, a folder where the write's temporary file goes.
+        static IDisposable Refuse(string path)
+        {
+            if (OperatingSystem.IsWindows())
+            {
+                return new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite | FileShare.Delete);
+            }
+
+            var folder = Directory.CreateDirectory(path + ".tmp");
+            return new Removal(() => folder.Delete());
+        }
+    }
+
+    private sealed class Removal(Action remove) : IDisposable
+    {
+        public void Dispose() => remove();
+    }
+
+    [Fact]
     public async Task AfterTheCapturesEndOnlyTheRunsThatEndedByThenHoldTheAnswerKeyPending()
     {
         var store = Store(T1From, out _);

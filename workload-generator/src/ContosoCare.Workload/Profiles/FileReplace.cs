@@ -35,8 +35,13 @@ internal static class FileReplace
         }
     }
 
-    public static void Replace(string temporary, string path, Action<string, string> replace)
+    /// <param name="temporary">The temporary file, written next to <paramref name="path"/>.</param>
+    /// <param name="path">The file it replaces.</param>
+    /// <param name="replace">The replace itself, <see cref="Move"/> outside tests.</param>
+    /// <param name="delays">The waits between tries, <see cref="RetryDelays"/> by default; empty for one try.</param>
+    public static void Replace(string temporary, string path, Action<string, string> replace, IReadOnlyList<TimeSpan>? delays = null)
     {
+        delays ??= RetryDelays;
         for (var attempt = 0; ; attempt++)
         {
             try
@@ -44,9 +49,9 @@ internal static class FileReplace
                 replace(temporary, path);
                 return;
             }
-            catch (Exception ex) when (attempt < RetryDelays.Count && IsInUse(ex))
+            catch (Exception ex) when (attempt < delays.Count && IsInUse(ex))
             {
-                Thread.Sleep(RetryDelays[attempt]);
+                Thread.Sleep(delays[attempt]);
             }
         }
     }

@@ -11,11 +11,15 @@ internal sealed class SpanWriter : ICaptureSpan
 {
     private static readonly TimeSpan PersistEvery = TimeSpan.FromSeconds(5);
 
+    /// <summary>How long a watermark's write of span.json may keep failing before the observer's tick says so.</summary>
+    internal static readonly TimeSpan WatermarkDeferLimit = TimeSpan.FromMinutes(1);
+
     private readonly EvidenceStore store;
     private readonly SpanFile span;
     private readonly Lock gate = new();
     private readonly Dictionary<string, TargetFile> files = new(StringComparer.Ordinal);
     private DateTimeOffset lastPersist = DateTimeOffset.MinValue;
+    private DateTimeOffset? watermarkDeferredSince;
     private bool closed;
     private bool closeWritten;
 
@@ -60,7 +64,7 @@ internal sealed class SpanWriter : ICaptureSpan
                 state.WatermarkUtc = complete;
             }
 
-            Persist(force: false);
+            PersistWatermark();
         }
     }
 
@@ -165,7 +169,7 @@ internal sealed class SpanWriter : ICaptureSpan
     }
 
     /// <summary>Writes span.json now, or at most every 5 seconds for a watermark. Call under the lock.</summary>
-    internal void Persist(bool force)
+    internal void Persist(bool force, bool retry = true)
     {
         var now = store.Time.GetUtcNow();
         if (!force && now - lastPersist < PersistEvery)
@@ -173,8 +177,42 @@ internal sealed class SpanWriter : ICaptureSpan
             return;
         }
 
-        EvidenceStore.WriteJson(Path.Combine(Directory, "span.json"), span, RcaStoreJsonContext.Default.SpanFile);
+        EvidenceStore.WriteJson(Path.Combine(Directory, "span.json"), span, RcaStoreJsonContext.Default.SpanFile, retry);
         lastPersist = now;
+    }
+
+    /// <summary>
+    /// A watermark's write of span.json, at most every 5 seconds: one try, with no wait, and a write that fails is tried
+    /// again at the next tick, the watermark kept meanwhile. Windows refuses to replace a file that another handle has
+    /// open, whatever its share mode: an export reading span.json, or a scanner. Live, 2026-12-08 (dbhubdu): the replace's
+    /// 3 seconds of tries ran out while a CPU-bound incident loaded T2's guest and that session's export ran there, and the observer's
+    /// tick failed with "Access to the path is denied", .NET's message for a refused replace. Only a write that keeps failing
+    /// for <see cref="WatermarkDeferLimit"/> throws, at most once a minute, so the lane still says so. Call under the lock.
+    /// </summary>
+    private void PersistWatermark()
+    {
+        var now = store.Time.GetUtcNow();
+        if (now - lastPersist < PersistEvery)
+        {
+            return;
+        }
+
+        try
+        {
+            Persist(force: true, retry: false);
+            watermarkDeferredSince = null;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            watermarkDeferredSince ??= now;
+            if (now - watermarkDeferredSince.Value < WatermarkDeferLimit)
+            {
+                return;
+            }
+
+            watermarkDeferredSince = now;
+            throw;
+        }
     }
 
     private SpanTarget Target(string target)

@@ -462,11 +462,12 @@ internal sealed class EvidenceStore : ICaptureStore
         }
     }
 
-    internal static void WriteJson<T>(string path, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type)
+    /// <summary>Writes a JSON file whole through a temporary file; with <paramref name="retry"/> false, its replace is tried once, with no wait.</summary>
+    internal static void WriteJson<T>(string path, T value, System.Text.Json.Serialization.Metadata.JsonTypeInfo<T> type, bool retry = true)
     {
         var temporary = path + ".tmp";
         File.WriteAllText(temporary, JsonSerializer.Serialize(value, type), new UTF8Encoding(false));
-        FileReplace.Replace(temporary, path, FileReplace.Move);
+        FileReplace.Replace(temporary, path, FileReplace.Move, retry ? null : []);
     }
 
     private string? DocumentPath(string documentId) =>

@@ -10582,3 +10582,23 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** Documentation only: markdownlint and the repository's documentation tests (`Repo.Conventions`). The facts it relies on, checked 2026-12-09: the Query API's daily and monthly granularity and its two groupings ([Query - Usage](https://learn.microsoft.com/rest/api/cost-management/query/usage), api-version 2026-06-01), `Microsoft.CostManagement/query/read` ([permissions](https://learn.microsoft.com/azure/role-based-access-control/permissions/management-and-governance#microsoftcostmanagement)), and Cost Management's latency ([understand Cost Management data](https://learn.microsoft.com/azure/cost-management-billing/costs/understand-cost-mgt-data)).
 
 **Risks.** The views can't use T4's and T5's rows until the app grades them (S3): until then, the scoreboard lists them as **Not supported**, as it lists a T4 beat an older history recorded.
+
+### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
+
+**Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.
+
+#### (a) An RCA observer tick that a reader of `span.json` failed
+
+**Work summary.**
+
+- **What happened** (dbhubdu, 2026-12-08, Final tests): at 21:47:25 UTC, about 50 s into `demo-control.ps1 -Target T2 -Scenario incident:capacity-max -Duration 10`, T2's observer logged `rca.tick-failed` with "UnauthorizedAccessException: Access to the path is denied." The observer carried on.
+- **Which path:** the message names no path. That's .NET's message for a refused `File.Move` with overwrite: on .NET 10.0.16, a replace onto a file that another handle holds open, even with `FileShare.ReadWrite | FileShare.Delete`, throws exactly "Access to the path is denied.", while a refused `FileStream` open names its path. The only replace in an observer's tick is the open span's `span.json`, which `SpanWriter` writes with the target's watermark at most every 5 s (`EvidenceStore.WriteJson`, through `FileReplace`, about 3 s of tries).
+- **Why:** Windows refuses that replace while any other handle has `span.json` open, whatever its share mode. That session's re-check export ran at 21:46 UTC, in T2's guest too, and its commands read `span.json` (`EvidenceStore.Spans`; its `rca.sidecar-sealed` is in the same window of the guest's log as the failure) while capacity-max loaded the guest's 2 vCPUs, so the replace's 3 s of tries ran out. A scanner's read, such as Microsoft Defender's real-time protection, refuses it the same way; the evidence can't tell the two apart, and the fix covers both.
+- **The fix:** a watermark's write tries once, with no wait. When it fails, the watermark stays in memory and the next tick writes it, a second later. Only a minute of failures throws, at most once a minute, so the lane's `rca.tick-failed` still says when it lasts. The writes of a target's begin and end and of the span's close keep their 3 s of tries, and the lane's own retries.
+- **What the failure cost:** the failed tick skipped that tick's Query Store read and paused T2's loop for 5 s. The 2-minute hole that made the stop's whole T2 window "not captured" came from the cadence, not from this: see (b).
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Rca/Store/SpanWriter.cs`, `Rca/Store/EvidenceStore.cs`, `Profiles/FileReplace.cs`, `workload-generator/tests/ContosoCare.Workload.Tests/RcaExportTests.cs`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. A Release build with 0 warnings. The new test, `AWatermarkWhoseWriteIsRefusedWaitsForTheNextTickWithoutFailingIt`, holds `span.json` open as a reader does (on Windows; elsewhere a folder refuses the temporary file): it failed without the fix, after the old 3.5 s of tries, and passes with it. The observer's, the export's, the lane's, and the profile store's tests: 102 passed.
+
+**Risks.** A watermark that can't be written for a while makes an export of the open span end its window at the last one written, as a slow block already does ([Limits](../rca/README.md#limits)); the next export starts there, so nothing is lost or doubled.
