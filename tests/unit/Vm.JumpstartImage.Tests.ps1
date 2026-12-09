@@ -478,10 +478,10 @@ Describe 'The first boot' {
     }
 
     It 'never resets the Arc identity this demo onboarded: <Case> (live, 2026-11-23, dbhubfa)' -ForEach @(
-        @{ Case = 'the marker names this guest''s VM ID'; MarkerVmId = 'b1c2d3e4-0000-4000-8000-000000000001'; Keep = 'arcsql01' }
-        @{ Case = 'the marker is an earlier build''s, so the image''s identity is reset as before'; MarkerVmId = 'b1c2d3e4-0000-4000-8000-000000000002'; Keep = '' }
+        @{ Case = 'the marker names this guest''s VM ID'; MarkerVmId = 'aaaaaaaa-0000-0000-0000-000000000001'; Keep = 'arcsql01' }
+        @{ Case = 'the marker is an earlier build''s, so the image''s identity is reset as before'; MarkerVmId = 'aaaaaaaa-0000-0000-0000-000000000002'; Keep = '' }
     ) {
-        Mock -CommandName Get-VM -MockWith { [pscustomobject]@{ Name = 'arcsql01'; State = 'Running'; VMId = 'b1c2d3e4-0000-4000-8000-000000000001' } }
+        Mock -CommandName Get-VM -MockWith { [pscustomobject]@{ Name = 'arcsql01'; State = 'Running'; VMId = 'aaaaaaaa-0000-0000-0000-000000000001' } }
         Write-DemoVmJsonFile -Path $script:context.ArcMarkerPath -InputObject ([ordered]@{ schemaVersion = 1; machineName = 'arcsql01'; status = 'Connected'; resourceId = '/subscriptions/x/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/arcsql01'; guestVmId = $MarkerVmId })
         $script:cleanupResult = [pscustomobject]@{ disabled = @(); uninstall = $null; folder = 'C:\Jumpstart'; folderRemoved = $false; arcReset = $(if ($Keep) { 'kept' } else { 'reset' }) }
 
