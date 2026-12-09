@@ -16,7 +16,7 @@ import { useQuery } from "@/data/use-query";
 import { coveragePrompt, libraryPrompts, type AgentSurface, type LibraryContext } from "@/lib/agent-prompts";
 import { formatDateTimeUtc, formatNumber, percent } from "@/lib/format";
 import { lagInsight, readinessInsight } from "@/lib/insights";
-import { statusMeta, STATUSES } from "@/lib/status";
+import { STATUS_CHART_COLORS, statusMeta, STATUSES } from "@/lib/status";
 import { PageHeader } from "@/shell/PageHeader";
 import { ChartView } from "@/visuals/ChartView";
 import { areaRings } from "@/visuals/layout";
@@ -33,14 +33,7 @@ const COLUMNS: GridColumn<CheckRow>[] = [
     { key: "docUrl", label: "Docs", kind: "url", width: "70px" },
 ];
 
-const STATUS_COLORS: Record<string, string> = {
-    Fail: "var(--status-fail)",
-    "Manual action required": "var(--status-manual)",
-    Warning: "var(--status-warning)",
-    Pass: "var(--status-pass)",
-    "Not supported": "var(--colorNeutralStroke1)",
-    "Not selected": "var(--colorNeutralStroke2)",
-};
+const STATUS_COLORS: Record<string, string> = STATUS_CHART_COLORS;
 
 export default function ReadinessPage() {
     const { filters, meta, runtime } = useApp();

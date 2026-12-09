@@ -10779,3 +10779,28 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 - A long window lists more: each regression is a finding, where only the costliest was.
 - A regression whose change came more than an interval before an incident's minutes is no longer that incident's cause in `explain_queries`, as in `explain_incident`; a plan that stayed slow and raised a CPU incident much later is credited only through the incident's own window.
 - Whether a return goes back to its query's usual plan is still judged against the hour before the minutes asked about, so in a long window a plan's earlier returns are judged against that same hour.
+
+#### (b) Item 8: accessibility
+
+**Why.** Two accessibility gaps the December tests found:
+
+- **Charts under Windows forced colors** (contrast themes): the browser keeps a chart's own colors, the app's theme's, while the card under it takes the system's palette. On a light palette, high contrast's bars were 1.87:1 and its axis labels 1.00:1; a dark theme on a light palette, or a light one on a dark palette, was under 3:1 too. The rule that gave high contrast's hovered band and line cursor the system's `CanvasText` covered only those two.
+- **Readiness's "Checks by area":** Not supported and Not selected were drawn in Fluent's divider strokes (`colorNeutralStroke1` and `colorNeutralStroke2`), at 1.29:1 to 2.33:1 at rest, under WCAG 1.4.11's 3:1.
+
+**Work summary.**
+
+- **The plot keeps its theme** (`fabric/app/src/visuals/chart-view.css`): under `forced-colors: active`, `.chart-plot` is unforced (`forced-color-adjust: none`) on the theme's `colorNeutralBackground1`, a surface the app's chart, target, and status tokens are held to in each theme; its focus ring, on the card around it, is a `CanvasText` outline with no shadow. The incident replay's plot (`.replay svg`, `src/styles/app.css`) gets the same. The forced-colors rule that gave the hovered band and the line cursor `CanvasText` is gone: on the plot's own surface, `CanvasText` could be 1:1.
+- **Two neutral marks** (`--mark-neutral` and `--mark-neutral-2`, `src/theme/fluent.ts`): the theme's tertiary text, and a softer warm gray (#8A7D70 in light, 3.25:1 or more; #958879 in dark, 3.41:1 or more; #A0A0A0 in high contrast, 8.03:1), on every surface and state, 0.10 or more apart in OKLab. `STATUS_CHART_COLORS` (`src/lib/status.ts`) gives each status's chart color, Not supported and Not selected on those marks; Readiness's "Checks by area" uses it, and the Incidents page's "Before" bars, which had the same divider stroke, take the softer mark.
+- **Docs:** ADR 0030's look and its validation, the app's README, and the CHANGELOG.
+
+**Changed files.** `fabric/app/src/visuals/chart-view.css`, `src/styles/app.css`, `src/theme/fluent.ts`, `src/lib/status.ts`, `src/pages/ReadinessPage.tsx`, `src/pages/IncidentsPage.tsx`, and `src/lib/app.test.ts`; `fabric/app/README.md`; `docs/adr/0030-insights-app-mission-control.md`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `app.test.ts`: under forced colors, the plot and the replay's are unforced on `colorNeutralBackground1`, which is among each theme's surfaces, with the axis labels and markers at 4.5:1 and the cursor at 3:1 on it, and a `CanvasText` focus ring with no shadow; no forced-colors rule restyles a chart's cursor; each status's chart color reaches 3:1 on every surface and state in light, dark, and high contrast, with Not supported and Not selected 0.1 or more apart; and no page's chart takes a divider stroke for a series. On the old sources, the 3 changed and new cases fail; on the new, `app.test.ts`, `insights.test.ts`, and the visuals' tests pass (86).
+- Not looked at in a browser here: the live proof is a look in Edge under a Windows contrast theme, light and dark palettes, with the app in each of its themes.
+
+**Risks.**
+
+- Under forced colors, a chart's plot is a block of the app's theme inside a card in the system's colors, by design; its legend and table stay in the system's colors, and a legend's color swatches, which the browser forces to `Canvas` as before, stay blank there.
+- The sparkline in a KPI tile, which carries no information of its own, and the stage's SVGs (Mission Control's map, the Root cause spark) keep their own forced-colors behavior.

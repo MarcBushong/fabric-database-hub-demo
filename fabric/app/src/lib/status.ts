@@ -63,6 +63,20 @@ export function statusColor(meta: StatusMeta): string {
     return `var(${STATUS_CLASS[meta.token] ? meta.token : "--status-muted"})`;
 }
 
+/**
+ * Each status's color in a chart, where two inactive statuses sit side by side in a stacked bar: Not supported and Not
+ * selected take the theme's two neutral marks, each at 3:1 or more on every surface and apart from each other (FE2 item 8:
+ * Fluent's divider strokes drew them at 1.29:1 to 2.33:1 on Readiness's "Checks by area").
+ */
+export const STATUS_CHART_COLORS: Readonly<Record<StatusName, string>> = {
+    Fail: "var(--status-fail)",
+    "Manual action required": "var(--status-manual)",
+    Warning: "var(--status-warning)",
+    Pass: "var(--status-pass)",
+    "Not supported": "var(--mark-neutral)",
+    "Not selected": "var(--mark-neutral-2)",
+};
+
 const TONE: Record<StatusName, string> = {
     Fail: "fail",
     "Manual action required": "manual",

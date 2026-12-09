@@ -365,7 +365,7 @@ export default function IncidentsPage() {
                                 prompt: "Which wait category stands out in these minutes, when, and what does it point to?",
                             }}
                         >
-                            <ChartView hideHeader height={240} spec={{ kind: "bar", title: "Waits before and during", rows: spotChartRows, x: "category", y: ["Before", "During"], unit: "s" }} colors={{ Before: "var(--colorNeutralStroke1)", During: TARGETS[selected.target].color }} />
+                            <ChartView hideHeader height={240} spec={{ kind: "bar", title: "Waits before and during", rows: spotChartRows, x: "category", y: ["Before", "During"], unit: "s" }} colors={{ Before: "var(--mark-neutral-2)", During: TARGETS[selected.target].color }} />
                         </VisualCard>
                     ) : null}
 

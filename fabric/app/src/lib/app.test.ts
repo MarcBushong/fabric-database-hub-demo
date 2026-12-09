@@ -17,6 +17,7 @@ import { parameterCellText } from "@/lib/manage-client";
 import { profileLabel, SCENARIOS } from "@/lib/scenarios";
 import { weekOverWeek } from "@/lib/trends";
 import { DEFAULT_VIEW, mergeView, openView, parseHash, replaceAddress, toHash } from "@/lib/view-state";
+import { STATUS_CHART_COLORS } from "@/lib/status";
 import { closestPair, VISIONS } from "@/test/color-vision";
 import { APP_TOKENS, applyAppTokens, contrastRatio, FABRIC_BRAND, FLUENT_THEMES, loadThemeChoice, luminance, resolveTheme, type ThemeId } from "@/theme/fluent";
 import { APP_BRAND, EARTH_ACCENTS, MICROSOFT_BRAND, TERRACOTTA_BRAND } from "@/theme/identity";
@@ -174,15 +175,62 @@ describe("themes", () => {
         expect(band?.body, "the band's fill").toMatch(/(?:^|[;\s])fill:\s*none\s*;/);
         const stroke = band?.body.match(/(?:^|[;\s])stroke:\s*var\(--(\w+)\)/)?.[1] ?? "missing";
         expect(contrastRatio(hc[stroke] ?? `no ${stroke}`, hc.colorNeutralBackground1), `the band's outline, ${stroke}`).toBeGreaterThanOrEqual(3);
-        expect(band?.media, "the band's outline").toEqual([]);
-        // Under forced colors, the browser leaves the chart's colors as they are while the card under it takes the system's
-        // Canvas, white with a light palette, where the white outline was 1:1 (the browser check): it takes CanvasText there,
-        // in a rule after the one above, so it wins. A line chart's cursor, white too, takes it with it (1.04:1 before).
-        const forcedBand = rules.find((r) => r.selectors.includes('[data-theme="contrast"] .chart-cursor-band rect') && r.media.length > 0);
-        expect(forcedBand?.media, "the band's outline under forced colors").toEqual(["@media (forced-colors: active)"]);
-        expect(forcedBand?.body, "the band's outline under forced colors").toMatch(/(?:^|[;\s])stroke:\s*CanvasText\s*;/);
-        expect(forcedBand ? rules.indexOf(forcedBand) : -1, "after the outline's own rule").toBeGreaterThan(band ? rules.indexOf(band) : Infinity);
-        expect(forcedBand?.selectors, "a line chart's cursor under forced colors").toContain('[data-theme="contrast"] .chart-cursor line');
+                expect(band?.media, "the band's outline").toEqual([]);
+        // Under forced colors, a chart's plot keeps its own theme's surface (visuals/chart-view.css, FE2 item 8), so the outline
+        // and a line chart's cursor keep the theme's stroke there too, where CanvasText, the system's, could sit on the theme's
+        // own surface at 1:1; no rule restyles them there any more.
+        const forcedCursor = rules.filter((r) => r.media.length > 0 && r.selectors.some((s) => s.includes(".chart-cursor")));
+        expect(forcedCursor.map((r) => r.selectors.join(", ")), "a chart's cursor restyled under forced colors").toEqual([]);
+    });
+
+    it("under Windows forced colors, keeps each chart's plot on its own theme's surface, unforced, with a focus ring the system's palette shows (FE2 item 8)", () => {
+        // The browser keeps a chart's own colors there, the app's theme's, while the card under it takes the system's palette:
+        // on a light palette, high contrast's bars were 1.87:1 and its axis labels 1.00:1, and a dark theme on a light palette,
+        // or a light one on a dark palette, was under 3:1 too.
+        const read = (...parts: string[]) => cssRules(readFileSync(join(process.cwd(), "src", ...parts), "utf8"));
+        const value = (body: string | undefined, property: string) => body?.match(new RegExp(`(?:^|[;\\s])${property}:\\s*([^;]+);`))?.[1]?.trim() ?? "missing";
+        const FORCED = "@media (forced-colors: active)";
+        const chartRules = read("visuals", "chart-view.css");
+        for (const [selector, rules] of [
+            [".chart-plot", chartRules],
+            [".replay svg", read("styles", "app.css")],
+        ] as const) {
+            const plot = rules.find((r) => r.selectors.includes(selector) && r.media.join() === FORCED);
+            expect(value(plot?.body, "forced-color-adjust"), selector).toBe("none");
+            expect(value(plot?.body, "background"), selector).toBe("var(--colorNeutralBackground1)");
+        }
+        // That surface is one the app's chart, target, and status tokens are held to in each theme (3:1 for a mark, 4.5:1 for
+        // text, above), and the plot's own Fluent inks reach it too: its axis labels, its markers, and its cursor.
+        for (const id of ["light", "dark", "contrast"] as const) {
+            const theme = FLUENT_THEMES[id] as unknown as Record<string, string>;
+            const surface = theme.colorNeutralBackground1;
+            expect(APP_TOKENS[id].surfaces, `${id}: the plot's surface`).toContain(surface);
+            for (const ink of ["colorNeutralForeground3", "colorNeutralForeground1"]) expect(contrastRatio(theme[ink], surface), `${id}: ${ink}`).toBeGreaterThanOrEqual(4.5);
+            expect(contrastRatio(theme.colorNeutralStrokeAccessible, surface), `${id}: the cursor`).toBeGreaterThanOrEqual(3);
+        }
+        // Its focus ring sits on the card around it, in the system's palette: CanvasText, and no theme-colored shadow.
+        const focus = chartRules.find((r) => r.selectors.includes(".chart-plot:focus-visible") && r.media.join() === FORCED);
+        expect([value(focus?.body, "box-shadow"), value(focus?.body, "outline")]).toEqual(["none", "2px solid CanvasText"]);
+    });
+
+    it("draws a chart's neutral marks at 3:1 or more, never in Fluent's divider strokes: Readiness's Not supported and Not selected apart (FE2 item 8)", () => {
+        // Readiness's "Checks by area" drew Not supported and Not selected in Fluent's divider strokes, 1.29:1 to 2.33:1 at rest.
+        const name = (value: string) => value.match(/^var\((--[\w-]+)\)$/)?.[1] ?? `not a token: ${value}`;
+        for (const id of ["light", "dark", "contrast"] as const) {
+            const tokens: Record<string, string> = { ...APP_TOKENS[id].text, ...APP_TOKENS[id].graphic };
+            for (const [status, value] of Object.entries(STATUS_CHART_COLORS)) {
+                const color = tokens[name(value)];
+                expect(color, `${id}: ${status}'s ${value}`).toBeTruthy();
+                for (const surface of [...APP_TOKENS[id].surfaces, ...APP_TOKENS[id].states]) expect(contrastRatio(color, surface), `${id}: ${status} on ${surface}`).toBeGreaterThanOrEqual(3);
+            }
+            const inactive = { "Not supported": tokens[name(STATUS_CHART_COLORS["Not supported"])], "Not selected": tokens[name(STATUS_CHART_COLORS["Not selected"])] };
+            expect(closestPair(inactive, "normal").distance, `${id}: Not supported and Not selected apart`).toBeGreaterThanOrEqual(0.1);
+        }
+        // No chart's series takes a divider stroke.
+        for (const file of readdirSync(join(process.cwd(), "src", "pages")).filter((f) => f.endsWith(".tsx"))) {
+            const text = readFileSync(join(process.cwd(), "src", "pages", file), "utf8");
+            expect(text.match(/colors=\{\{[^}]*var\(--colorNeutralStroke[12]\)/g), file).toBeNull();
+        }
     });
 
     it("under Windows forced colors, gives a hovered filter item's target mark HighlightText, the system's pair for the Highlight Fluent paints the item in, and a pressed one the pressed item's own words' color", () => {

@@ -179,6 +179,17 @@ const copilotMark = (from: string) => `linear-gradient(135deg, ${from} 0%, ${EAR
 /** A hovered or pressed row or subtle button (Fluent's subtle fills), then a hovered or pressed button or menu item. */
 const statesOf = (t: Theme) => [...new Set([t.colorSubtleBackgroundHover, t.colorSubtleBackgroundPressed, t.colorNeutralBackground1Hover, t.colorNeutralBackground1Pressed])];
 
+/**
+ * Two neutral marks for a chart, where Fluent's divider strokes (1.12:1 to 2.78:1 on the app's surfaces) once drew bars and
+ * legends (FE2 item 8): the theme's own tertiary text, and a softer warm gray, each at 3:1 or more on every surface and
+ * state, and apart from each other (0.10 or more in OKLab): lighter in light, darker in dark, and gray in high contrast.
+ */
+const NEUTRAL_MARKS: Record<ThemeId, Record<"--mark-neutral" | "--mark-neutral-2", string>> = {
+    light: { "--mark-neutral": light.colorNeutralForeground3, "--mark-neutral-2": "#8A7D70" },
+    dark: { "--mark-neutral": dark.colorNeutralForeground3, "--mark-neutral-2": "#958879" },
+    contrast: { "--mark-neutral": "#FFFFFF", "--mark-neutral-2": "#A0A0A0" },
+};
+
 export const APP_TOKENS: Record<ThemeId, AppTokens> = {
     light: {
         surfaces: [light.colorNeutralBackground1, light.colorNeutralBackground2, light.colorNeutralBackground3],
@@ -191,7 +202,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--status-muted": light.colorNeutralForeground3,
             "--chart-band-ink": EARTH_STATUS.light.fail,
         },
-        graphic: accentTokens(EARTH_ACCENTS.light),
+        graphic: { ...accentTokens(EARTH_ACCENTS.light), ...NEUTRAL_MARKS.light },
         decor: {
             "--chart-band": `rgba(${rgbOf(EARTH_STATUS_FAMILIES.light.danger.foreground3)}, 0.1)`,
             "--copilot-mark": copilotMark(APP_BRAND[80]),
@@ -209,7 +220,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--status-muted": dark.colorNeutralForeground3,
             "--chart-band-ink": EARTH_STATUS.dark.fail,
         },
-        graphic: accentTokens(EARTH_ACCENTS.dark),
+        graphic: { ...accentTokens(EARTH_ACCENTS.dark), ...NEUTRAL_MARKS.dark },
         decor: {
             // Faint enough that its label keeps 4.5:1 with the band over a card: at 0.14 it fell to 4.2:1 (the review of 2b0e46b0).
             "--chart-band": `rgba(${rgbOf(EARTH_STATUS.dark.fail)}, 0.08)`,
@@ -245,6 +256,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--chart-6": "#FFFFFF",
             "--chart-7": "#C0C0FF",
             "--chart-8": "#FF8C8C",
+            ...NEUTRAL_MARKS.contrast,
         },
         // High contrast keeps the look it had: Copilot's purple-to-blue mark with a white glyph.
         decor: {

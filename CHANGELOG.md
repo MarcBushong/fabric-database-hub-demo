@@ -28,6 +28,8 @@ All notable changes to this project are recorded here. The format follows [Keep 
   - **The several-incidents step names the rules that ran for each incident's signal,** and, without a root cause, which of them found its cause, where it said only that the answer ran the rules for the first one's signal.
   - **A `queryId` that hid a cause:** the reason now says what `explain_queries` finds without it, its root cause or the rules that found a cause of some of the incidents.
   - **QS-TOP-CPU's cause comes with its advice** (CPU-SARGABLE and CPU-MISSING-INDEX; PG-CPU on T4) beside a regression that raised none of the incidents, as it does without one.
+- **Charts under Windows forced colors** (contrast themes; [ADR 0030](docs/adr/0030-insights-app-mission-control.md#the-look-earth-tones)): the browser keeps a chart's own colors while the card under it follows the system's palette, so on a light palette high contrast's bars were 1.87:1 and its axis labels 1.00:1, and a dark theme on a light palette, or a light one on a dark palette, was under 3:1 too. Each chart's plot, and the incident replay's, now keeps its own theme's surface there, with a focus ring in the system's colors.
+- **Readiness's "Checks by area"** drew Not supported and Not selected in Fluent's divider strokes, at 1.29:1 to 2.33:1: they take two neutral marks at 3:1 or more, apart from each other, in each theme, as does the Incidents page's "Before" bars, which had the same stroke.
 
 ## [2026-12-09] - December updates
 

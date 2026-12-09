@@ -1336,6 +1336,15 @@ button.kpi-main:hover {
     stroke: var(--colorNeutralStroke2);
 }
 
+/* Under Windows forced colors, the incident replay's plot keeps its own theme's surface, unforced, as a chart's plot does
+   (visuals/chart-view.css, FE2 item 8): its labels and marks are the theme's, and the card around it the system's. */
+@media (forced-colors: active) {
+    .replay svg {
+        forced-color-adjust: none;
+        background: var(--colorNeutralBackground1);
+    }
+}
+
 .replay-controls {
     display: flex;
     align-items: center;
@@ -1986,21 +1995,11 @@ button.kpi-main:hover {
 }
 
 /* A bar chart's hovered category: the cyan band would sit under high contrast's bright bars, so it's a dashed outline,
-   as a line chart's cursor is. Outside the group above, so it holds under Windows forced colors too, where the app's high
-   contrast charts keep their colors and a cyan band would sit under T2's cyan bars. */
+   as a line chart's cursor is. Outside the group above, so it holds under Windows forced colors too, where a chart's plot
+   keeps its own theme's surface and colors (visuals/chart-view.css), and a cyan band would sit under T2's cyan bars. */
 [data-theme="contrast"] .chart-cursor-band rect {
     fill: none;
     stroke: var(--colorNeutralStrokeAccessible);
     stroke-width: 1.5;
     stroke-dasharray: 3 3;
-}
-
-/* Under Windows forced colors, the browser leaves a chart's own colors as they are, but the card under it takes the
-   system's Canvas, which a light palette makes white, where high contrast's white outline was 1:1, and its line chart's
-   cursor too. They take CanvasText there, the system's pair for Canvas; after the outline's rule above, so it wins. */
-@media (forced-colors: active) {
-    [data-theme="contrast"] .chart-cursor-band rect,
-    [data-theme="contrast"] .chart-cursor line {
-        stroke: CanvasText;
-    }
 }
