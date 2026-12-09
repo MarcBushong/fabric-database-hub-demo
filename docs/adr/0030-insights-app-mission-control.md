@@ -156,17 +156,23 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 - **Empty states:** a read without readiness yet is one row with `target_type` and `readiness` empty: "Azure hasn't assessed T2 yet", with the read's time. A read that failed writes no row. With no row at all (a history from before 2026-12-09, or a control that can't read it), the app shows `dbhub-app.json`'s verdict from the last deploy, labeled **Saved at deploy**, as today.
 - **The trend:** one point per read. The latest is the newest `read_at_utc`; reads between two uploads repeat the same verdict, so a change shows at the read after the upload that made it.
 
-### 3. The demo's Azure costs (W2-e): `azure_costs`, and `cost_estimates`
+### 3. The demo's Azure costs (W2-e): `azure_costs`, `cost_reads`, and `cost_estimates`
 
-- **Proposed, built after the coordinator's go:** who reads the costs, with which permission, and how a Contributor's environment degrades is the FinOps design's gate. The columns below are the contract the views build on.
-- **Source:** Azure Cost Management's [Query API](https://learn.microsoft.com/rest/api/cost-management/query/usage), `ActualCost`, daily, at the demo's own resource groups, grouped by resource ID and service name (its limit is two groupings). It never covers the Fabric capacity or licenses, which are outside the demo's resource groups; a `Microsoft.Fabric/capacities` resource in them is left out too.
+- **Approved 2026-12-09** (the FinOps design's gate), with three conditions that hold for every part:
+  - **The stop's cost read never delays the stop's billable work:** the session control reads after the VMs' deallocation, T4's stop, and the replica's delete, and the whole read, its paging and retries included, stops after about 90 seconds. A read that ran out of time is recorded as one that was refused, and the stop goes on.
+  - **No subscription or tenant ID** in `azure_costs`, `cost_reads`, `cost_estimates`, or any printed line: Cost Management's `ResourceId` grouping returns full IDs, so only the resource group, name, type, service, and target are kept, and Azure's error text is never printed or saved. Ask's tools can send query results to the viewer's Copilot, and the notebook prints its output.
+  - **The currency the query returns stays beside each cost.** The lens labels its figures "actual cost, as Cost Management reports it", and never converts currencies or adds different ones together.
+- **Who reads, and where:**
+  - **The session control,** at each session's stop, reads the demo resource group, its role's scope, with one read-only action on its role, `Microsoft.CostManagement/query/read`, which an Owner's `./scripts/grant-safety-stop.ps1` adds, as it adds item 10's read. Until then its reads are refused, and the costs come from the scripts' reads.
+  - **`deploy.ps1`'s history snapshot and `stop-demo.ps1 -SaveHistory`** read the demo's resource groups, the demo's, `rg-<prefix>-control`, and `rg-<prefix>-golden` when they exist, with the person's own sign-in.
+- **Source:** Azure Cost Management's [Query API](https://learn.microsoft.com/rest/api/cost-management/query/usage), `ActualCost`, daily, from midnight UTC 31 days before the read's day until the read, at each resource group, grouped by resource ID and service name (its limit is two groupings). It never covers the Fabric capacity or licenses, which are outside the demo's resource groups; a `Microsoft.Fabric/capacities` resource in them is left out too.
 - **`azure_costs`, one row per day, resource, and service, at the latest read:**
 
   | Column | Type | What it holds |
   |---|---|---|
   | `run_id` | string | The history run that saved it |
-  | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>` |
-  | `source` | string | `session` (the session control's stop) or `deploy` (`deploy.ps1`, with the deployer's sign-in) |
+  | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>`, as in `cost_reads` |
+  | `source` | string | `session` (the session control's stop), `stop` (`stop-demo.ps1 -SaveHistory`), or `deploy` (`deploy.ps1`), each with its reader's sign-in |
   | `read_at_utc` | timestamp | When Cost Management was read |
   | `usage_date` | date | The UTC day the cost accrued (`UsageDate`) |
   | `resource_group` | string | Lowercase |
@@ -174,27 +180,47 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
   | `resource_type` | string | `<provider>/<type>`, lowercase, for example `microsoft.compute/virtualmachines` |
   | `service_name` | string | Cost Management's `ServiceName`, for example "Virtual Machines" |
   | `target` | string | What the resource serves: `T1` (`sqlvm01` and its disks and network interface), `T2` (`archost01`, its disks, and the Arc resources), `T3`, `T4`, `T4-replica`, `T5`, `ask` (Ask's relay), `shared` (the rest of the demo resource group: the network, Bastion, monitoring), `control` (the session control's group), or `golden` (the T2 golden snapshots' group) |
-  | `cost` | double | In the billing currency (`Cost`) |
-  | `currency` | string | The billing currency |
+  | `cost` | double | In the currency the query returned (`Cost`) |
+  | `currency` | string | That currency |
   | `cost_usd` | double | `CostUSD` when Cost Management returns it; null otherwise |
   | `report_date_utc` | date | `usage_date` |
 
-  - **Latest read only:** a read covers whole days, and its save replaces the rows of each resource group and day it read, never with an older read's. So a sum counts each cost once.
+- **`cost_reads`, one row per read and resource group,** so a view tells a day that wasn't read from a day with no cost, and says why a read has no rows:
+
+  | Column | Type | What it holds |
+  |---|---|---|
+  | `run_id` | string | The history run that saved it |
+  | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>` |
+  | `source` | string | `session`, `stop`, or `deploy`, as in `azure_costs` |
+  | `read_at_utc` | timestamp | When Cost Management was read |
+  | `resource_group` | string | The resource group it asked for, lowercase |
+  | `read_from_date` | date | The first UTC day it covered: 31 days before the read's day |
+  | `read_to_date` | date | The last UTC day it covered: the read's own day, up to `read_at_utc` |
+  | `outcome` | string | `Read` (its rows are in `azure_costs`; none means no cost in its window), `NotGranted` (refused: the session control's role before an Owner's grant), `TimedOut` (the stop's 90 seconds ran out; recorded as a refused read is), `Unsupported` (Cost Management says it has no data for this subscription or offer yet, as for a subscription less than 48 hours old), or `Failed` |
+  | `cost_rows` | integer | How many `azure_costs` rows it saved; 0 for a read with no cost, and for any other outcome |
+  | `report_date_utc` | date | The UTC date of `read_at_utc` |
+
+  - **Latest read only:** a read covers whole days. Its save replaces a resource group's `azure_costs` rows for each day of its window, unless a newer read of that resource group (a later `read_at_utc`) covered the day already, so a sum counts each cost once, from the latest read of its day. Every read keeps its `cost_reads` row.
+  - **Not read, or no cost:** a resource group's day is read when it falls in the window of one of its `Read` rows in `cost_reads`; a read day with no `azure_costs` row had no cost. A day outside every `Read` window wasn't read, and a view says so, never as a zero cost.
   - **Latency:** Cost Management has a day's costs 8 to 24 hours later for Enterprise Agreement and Microsoft Customer Agreement subscriptions, and up to 72 hours for pay-as-you-go, and the current billing period's charges can change until its invoice closes ([understand Cost Management data](https://learn.microsoft.com/azure/cost-management-billing/costs/understand-cost-mgt-data)). A session's own costs land with the next read after that. A view says "as of" the read's time, and labels the last 3 days read as still changing.
   - **By session:** the Query API is daily or monthly, never hourly, so a session's cost is its day's. A view gives a day's cost to the sessions that ran that day (`scenario_runs`, profile `session`), and says so; two sessions on one day share it.
-  - **Empty states:** no read yet; a read refused (the role, before an Owner's grant); an offer Cost Management doesn't support, or a subscription less than 48 hours old; or no cost yet. Each is said in words, never as a zero cost.
+  - **Empty states:** no read yet (no `cost_reads` row); a read refused (`NotGranted` or `TimedOut`); an offer or a subscription Cost Management has no data for (`Unsupported`); a read that failed (`Failed`); or no cost yet (`Read`, with no rows). Each is said in words, never as a zero cost.
 - **`cost_estimates`, one row per estimate `deploy.ps1` made** (`Get-DemoCostEstimate`, at list price from the Azure Retail Prices API), for the lens's actual cost next to the repository's estimate: `run_id`, `estimated_at_utc`, `profile`, `region`, `currency` (USD), `prices_on` (the date of the prices), `session_hours`, `session_cost`, `hourly_running`, `idle_monthly`, `light_use_monthly`, `monthly_worst_case`, `defender_included` (boolean), and `report_date_utc`. It's labeled as an estimate at list price, never as a cost.
+- **The model's names** (the lake column in title case, `_utc` as UTC, `_id` as ID, and `target` as Target Key; `run_id` and `report_date_utc` hidden, as in the other tables):
+  - **Azure Costs:** Usage Date, Read ID, Read At UTC, Source, Resource Group, Resource Name, Resource Type, Service Name, Target Key, Cost, Currency, and Cost USD.
+  - **Cost Reads:** Read ID, Source, Read At UTC, Resource Group, Read From Date, Read To Date, Outcome, and Cost Rows.
+  - **Cost Estimates:** Estimated At UTC, Profile, Region, Currency, Prices On, Session Hours, Session Cost, Hourly Running, Idle Monthly, Light Use Monthly, Monthly Worst Case, and Defender Included.
 
 ### In the history model
 
-- **New tables:** **Migration Readiness** and **Azure Costs**, and **Cost Estimates** with the go. Their columns are the table's, in the model's own words (`Read At UTC`, `Target Type`, `Readiness`, `Usage Date`, `Service Name`, `Cost`, and so on), with `run_id` and `report_date_utc` hidden, as the other tables. **Target** gets four rows for the costs: `ask`, `shared`, `control`, and `golden`.
+- **New tables:** **Migration Readiness**, **Azure Costs**, **Cost Reads**, and **Cost Estimates**. Their columns are the table's, in the model's own words (`Read At UTC`, `Target Type`, `Readiness`, `Usage Date`, `Service Name`, `Cost`, and so on), with `run_id` and `report_date_utc` hidden, as the other tables. **Target** gets four rows for the costs: `ask`, `shared`, `control`, and `golden`.
 - **Unchanged:** **Scenario Runs** and **Incident Windows** have the same columns; they only hold T4's and T5's rows now.
 - **An older lakehouse:** the model leaves out a table the lakehouse doesn't have yet, and says so, as for the RCA tables (`FABRIC.SEMANTICMODEL.RCA`), until the next history step creates it.
 
 ### Validation, when built
 
-- **Unit tests that fail without each part:** T4's and T5's beats in `scenario_runs` with T1 to T3's IDs unchanged, and their `incident_windows` verdicts; the readiness read, its rows, and its empty states; the costs' rows, the latest-read replacement, the Fabric capacity left out, and the target mapping; the role's new actions and a Contributor's environment without them.
-- **The live proof:** a Run all session whose history has T4's and T5's beats in `scenario_runs`; a `migration_readiness` row from the session's stop; and, with the go, `azure_costs` rows from the session control's read, a day or more after the session.
+- **Unit tests that fail without each part:** T4's and T5's beats in `scenario_runs` with T1 to T3's IDs unchanged, and their `incident_windows` verdicts; the readiness read, its rows, and its empty states; the costs' rows and reads, the latest-read replacement, the Fabric capacity left out, no ID kept or printed, the currency kept, the stop's 90 seconds, and the target mapping; the role's new actions and a Contributor's environment without them.
+- **The live proof:** a Run all session whose history has T4's and T5's beats in `scenario_runs`; a `migration_readiness` row from the session's stop; and `cost_reads` and `azure_costs` rows from the session control's read, a day or more after the session.
 
 ## Sources
 

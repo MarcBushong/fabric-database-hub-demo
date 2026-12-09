@@ -13,7 +13,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 
 ### Changed
 
-- **Wave 2's data contract** ([ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): where the history keeps T4's and T5's faults, T2's migration readiness at every session, and the demo's own Azure costs, with their columns, before the code that writes them and the views that read them. Documentation only.
+- **Wave 2's data contract** ([ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): where the history keeps T4's and T5's faults, T2's migration readiness at every session, and the demo's own Azure costs, with their columns, before the code that writes them and the views that read them. The costs' part, approved with three conditions (the stop's read never delays its billable work, no subscription or tenant ID kept or printed, and each cost with its own currency), records each read and resource group in `cost_reads`, its window and its outcome, so a view tells a day that wasn't read from a day with no cost. Documentation only.
 
 ### Fixed
 
