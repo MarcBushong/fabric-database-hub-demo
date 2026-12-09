@@ -395,6 +395,12 @@ p.copilot-fine {
     color: var(--colorBrandForegroundLink);
 }
 
+/* Where a link in an answer goes (ADR 0032): its host after its label. */
+.cp-md .cp-link-host {
+    color: var(--colorNeutralForeground3);
+    font-size: 0.9em;
+}
+
 .cp-md blockquote {
     margin: 8px 0;
     padding-left: 10px;

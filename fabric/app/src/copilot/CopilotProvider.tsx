@@ -8,7 +8,7 @@ import { liveOffNow, onLiveOffChange, useLiveOff } from "@/data/live-estate";
 import { QueryClientContext } from "@/data/use-query";
 import type { ChatController, ChatState, CopilotPlan, RelayStatus, SignInMode } from "./chat-types";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
-import { clearConversation, contextPrompt, endedWithoutAnswer, loadAskSettings, loadConversation, recap, reduceConversation, retryPrompt, saveConversation, toMarkdown, type AskSettings, type ConversationAction } from "./conversation";
+import { clearConversation, contextPrompt, endedWithoutAnswer, loadAskSettings, loadConversation, recap, recapPrompt, reduceConversation, retryPrompt, saveConversation, toMarkdown, type AskSettings, type ConversationAction } from "./conversation";
 import type { EstateView } from "./estate";
 import { clearSession, deviceStartOf, fromPoll, GITHUB_DEVICE_PAGE, loadSession, renewSession, saveSession, SESSION_KEY, sessionState, waitForDeviceToken, type DeviceCode, type GitHubSession } from "./github-session";
 import type { RcaCheck } from "./investigations";
@@ -82,6 +82,8 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
     const conversationNo = useRef(0);
     /** Copilot's text since its last query, by message: what suggest_followups checks before it ends a turn (R925). */
     const answerText = useRef(new Map<string, number>());
+    /** The recap a new session's first question carries when the conversation had earlier turns (ADR 0032); never the system message. */
+    const pendingRecap = useRef<string | null>(null);
     const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
     const signInRun = useRef<{ cancelled: boolean } | null>(null);
     const turnsRef = useRef(turns);
@@ -216,6 +218,7 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
         connection.current?.close();
         connection.current = null;
         connectionToken.current = null;
+        pendingRecap.current = null;
     }, []);
 
     useEffect(() => () => disconnect(), [disconnect]);
@@ -407,10 +410,10 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                     onEstate: (call) => dispatchHere({ type: "estate", call }),
                     investigations: rca && queryClient ? createInvestigations(queryClient, { onDax: (run) => dispatchHere({ type: "dax", run }) }) : undefined,
                 });
+                // The earlier turns go into the new session's first question, labeled as a transcript, never into its
+                // system message: text Copilot quoted from a tool never gains a system message's weight (ADR 0032).
                 const earlier = recap(turnsRef.current.slice(0, -2));
-                const systemMessage =
-                    buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar }) +
-                    (earlier ? `\n\n# Earlier in this conversation (the previous session ended; continue from it)\n${earlier}` : "");
+                const systemMessage = buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar });
                 const conn = new ChatConnection(relay.chatUrl(), handleEvent);
                 try {
                     await conn.open({ token: accessToken, systemMessage, tools: toolSpecs({ estate: settings.estate && !live, rca }) });
@@ -428,6 +431,7 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                 runner.current = run;
                 connection.current = conn;
                 connectionToken.current = accessToken;
+                pendingRecap.current = earlier || null;
                 return conn;
             } finally {
                 // New chat cleared it already, and a start of the new conversation may have set it again.
@@ -465,7 +469,10 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                         conn = await ensureConnection(accessToken, no);
                     }
                     if (stale()) return;
-                    if (!conn.ask(prompt)) throw new RelayError("The conversation's connection isn't open. Ask again.", 0, "closed");
+                    // A new session's first question carries the conversation's recap, labeled (ADR 0032).
+                    const earlier = pendingRecap.current;
+                    pendingRecap.current = null;
+                    if (!conn.ask(earlier ? recapPrompt(earlier, prompt) : prompt)) throw new RelayError("The conversation's connection isn't open. Ask again.", 0, "closed");
                 } catch (err) {
                     if (stale()) return;
                     dispatch({ type: "error", message: describeAskError(err) });

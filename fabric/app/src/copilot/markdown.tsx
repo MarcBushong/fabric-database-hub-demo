@@ -4,7 +4,7 @@
 
 import { Fragment, type ReactNode } from "react";
 
-import { parseBlocks } from "./markdown-blocks";
+import { linkView, parseBlocks } from "./markdown-blocks";
 
 const INLINE = /(`[^`]+`)|(\*\*[^*]+\*\*)|(\*[^*\s][^*]*\*|_[^_\s][^_]*_)|(\[[^\]]+\]\((https:\/\/[^)\s]+)\))/;
 
@@ -25,11 +25,14 @@ function renderInline(text: string, keyPrefix = "i"): ReactNode[] {
         else if (m[2]) out.push(<strong key={key}>{renderInline(token.slice(2, -2), key)}</strong>);
         else if (m[3]) out.push(<em key={key}>{renderInline(token.slice(1, -1), key)}</em>);
         else if (m[4] && m[5]) {
-            const label = token.slice(1, token.indexOf("]("));
+            const { text: shown, host } = linkView(token.slice(1, token.indexOf("](")), m[5]);
             out.push(
-                <a key={key} href={m[5]} target="_blank" rel="noopener noreferrer">
-                    {label}
-                </a>,
+                <Fragment key={key}>
+                    <a href={m[5]} target="_blank" rel="noopener noreferrer" title={m[5]}>
+                        {shown}
+                    </a>
+                    {host ? <span className="cp-link-host"> ({host})</span> : null}
+                </Fragment>,
             );
         }
         rest = rest.slice(m.index + token.length);

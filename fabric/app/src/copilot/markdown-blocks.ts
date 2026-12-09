@@ -1,5 +1,24 @@
 // Splits a Copilot answer's Markdown into blocks for the dock's renderer (markdown.tsx). Pure, so it's tested on its own.
 
+/**
+ * A link label that reads like one of the app's own buttons, or an approval: the dock shows the link's address instead,
+ * so an answer can't pose as the proposal card's buttons (ADR 0032).
+ */
+export const BUTTON_LIKE_LABEL = /\b(review and confirm|confirm(ed|s)?|approve[ds]?|approval|send|stop now|run all|sign in|allow|grant)\b/i;
+
+/** What a link in an answer shows: its label, or its address when the label reads like a button; and its host, after it. */
+export function linkView(label: string, href: string): { text: string; host: string } {
+    let host = "";
+    try {
+        host = new URL(href).host;
+    } catch {
+        host = "";
+    }
+    const text = BUTTON_LIKE_LABEL.test(label) ? href : label;
+    // Said once: a label that's the address, or names its host, needs no host after it.
+    return { text, host: host && !text.toLowerCase().includes(host.toLowerCase()) ? host : "" };
+}
+
 export type Block =
     | { kind: "heading"; level: number; text: string }
     | { kind: "paragraph"; text: string }
