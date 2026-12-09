@@ -320,11 +320,35 @@ public sealed class RcaObserverTests
         Assert.Contains("stopped its detail capture", warning.Text, StringComparison.Ordinal);
         Assert.Contains(sink.Notes, n => n.Kind == NoteKind.Gap && n.Text.Contains("halved its cadence", StringComparison.Ordinal));
 
-        // The sentinel goes on, every 120 s and then every 240 s; detail stopped after the third slow sample.
+        // The sentinel goes on every 60 s, its longest wait, whatever the factor; detail stopped after the third slow sample.
         var stoppedAt = warning.At;
         Assert.DoesNotContain(connector.Calls.Skip(connector.Calls.FindIndex(c => c.BlockId == "RCA-SQL-01") + 2), c => c.BlockId is "RCA-SQL-01" or "RCA-SQL-02");
-        Assert.Equal([T1From, T1From.AddMinutes(2)], sink.Table("rca_resource").Select(r => r.At).Distinct().Order());
+        Assert.Equal([T1From, T1From.AddMinutes(1), T1From.AddMinutes(2), T1From.AddMinutes(3), T1From.AddMinutes(4)], sink.Table("rca_resource").Select(r => r.At).Distinct().Order());
         Assert.Contains(sink.Table("rca_resource"), r => r.At > stoppedAt);
+        Assert.Contains(sink.Notes, n => n.Text.Contains("the sentinel every 60 s, its longest", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task SlowDetailSamplesNeverSpaceTheSentinelPastCoveragesHole()
+    {
+        // Live, 2026-12-08 (dbhubdu): during capacity-max on T2, RCA-SQL-02 took 4.5 s and then 2.5 s, the factor reached 4, and
+        // the sentinel waited 120 s, so RCA Coverage counted a hole and the stop's whole 12-minute window on T2 read "not
+        // captured". Detail capture still slows down; the sentinel never waits more than 60 s.
+        var clock = new ManualTime(T1From);
+        var connector = new ScriptedConnector((block, _) => block switch
+        {
+            "RCA-SQL-09" => [Row(("captured_at_utc", clock.Now.UtcDateTime), ("counter_name", "Processes blocked"), ("instance_name", string.Empty), ("cntr_value", 2L))],
+            _ => [],
+        }) { DelayOf = block => block == "RCA-SQL-02" ? TimeSpan.FromMilliseconds(40) : TimeSpan.Zero };
+        var sink = new MemorySink();
+        var observer = new SqlTargetObserver("T2", DemoTarget.T2, connector, Options() with { SlowSample = TimeSpan.FromMilliseconds(20) }, RunnerLog.Null);
+
+        await DriveAsync([observer], sink, clock, T1From, T1From.AddMinutes(6), TestContext.Current.CancellationToken);
+
+        Assert.Contains(sink.Notes, n => n.Text.StartsWith("RCA-SQL-02 took", StringComparison.Ordinal) && n.Text.EndsWith("so the observer halved its cadence there: detail capture 4 times less often, the sentinel every 60 s, its longest.", StringComparison.Ordinal));
+        var samples = sink.Rows.Where(r => r.Sentinel && r.Target == "T2").Select(r => r.At).Distinct().Order().ToList();
+        Assert.True(samples.Count >= 6);
+        Assert.All(samples.Zip(samples.Skip(1)), pair => Assert.True(pair.Second - pair.First <= Rca.Export.Reducer.SentinelHole, $"The sentinel waited {(pair.Second - pair.First).TotalSeconds} s from {pair.First:HH:mm:ss}."));
     }
 
     [Fact]

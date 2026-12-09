@@ -74,7 +74,7 @@ internal sealed partial class SqlTargetObserver(string target, DemoTarget gate, 
         if (now >= nextSentinel)
         {
             await SentinelAsync(now, cancellationToken).ConfigureAwait(false);
-            nextSentinel = now + Every(Options.Sentinel);
+            nextSentinel = now + SentinelEvery;
         }
 
         if (blocking.Current is not null && !Cadence.DetailStopped && now >= nextDetail)

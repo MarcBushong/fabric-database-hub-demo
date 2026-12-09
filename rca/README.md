@@ -33,7 +33,7 @@ The product is blind: the rules, the investigation tools, the RCA view, and the 
 
 ## Capture triggers
 
-The sentinel runs on every target every 30 s for the whole session. A signal over its threshold starts an **episode** of detail capture; the episode ends when the signal stays below for the stated time. Each start and end is an `rca_events` row of kind `capture` (`event_name` `escalated` or `relaxed`, `code` the episode's ID `<target>-<yyyyMMddTHHmmssZ>`, `detail` the signal and its value).
+The sentinel runs on every target every 30 s for the whole session. While slow samples halve the observer's cadence, it runs every 60 s at the longest, so slowing down never leaves 95 s without a sentinel sample, which RCA Coverage counts as a hole; detail capture alone slows further. A signal over its threshold starts an **episode** of detail capture; the episode ends when the signal stays below for the stated time. Each start and end is an `rca_events` row of kind `capture` (`event_name` `escalated` or `relaxed`, `code` the episode's ID `<target>-<yyyyMMddTHHmmssZ>`, `detail` the signal and its value).
 
 | Signal (sentinel) | Starts an episode when | Detail capture | Ends after | Phase |
 |---|---|---|---|---|

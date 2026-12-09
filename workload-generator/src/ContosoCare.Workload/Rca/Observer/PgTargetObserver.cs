@@ -60,7 +60,7 @@ internal sealed class PgPrimaryObserver(ICaptureConnector connector, ObserverOpt
         if (now >= nextSentinel)
         {
             await SentinelAsync(now, cancellationToken).ConfigureAwait(false);
-            nextSentinel = now + Every(Options.Sentinel);
+            nextSentinel = now + SentinelEvery;
         }
 
         var detail = !Cadence.DetailStopped;
@@ -487,7 +487,7 @@ internal sealed class PgReplicaObserver(ICaptureConnector connector, ObserverOpt
         if (now >= nextSentinel)
         {
             await SentinelAsync(now, cancellationToken).ConfigureAwait(false);
-            nextSentinel = now + Every(Options.Sentinel);
+            nextSentinel = now + SentinelEvery;
         }
 
         var detail = !Cadence.DetailStopped;

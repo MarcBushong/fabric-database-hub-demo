@@ -250,6 +250,9 @@ internal sealed class ScriptedConnector(Func<string, int[]?, IReadOnlyList<Captu
     /// <summary>How long each statement takes.</summary>
     public TimeSpan Delay { get; set; }
 
+    /// <summary>When set, how long a block's statement takes instead of <see cref="Delay"/>.</summary>
+    public Func<string, TimeSpan>? DelayOf { get; set; }
+
     public string Description => "scripted";
 
     private Func<string, int[]?, IReadOnlyList<CaptureValues>> Answer { get; } = answer;
@@ -286,9 +289,10 @@ internal sealed class ScriptedConnector(Func<string, int[]?, IReadOnlyList<Captu
                 }
             }
 
-            if (owner.Delay > TimeSpan.Zero)
+            var delay = owner.DelayOf?.Invoke(blockId) ?? owner.Delay;
+            if (delay > TimeSpan.Zero)
             {
-                await Task.Delay(owner.Delay, cancellationToken);
+                await Task.Delay(delay, cancellationToken);
             }
 
             if (owner.Failure?.Invoke(blockId) is { } failure)

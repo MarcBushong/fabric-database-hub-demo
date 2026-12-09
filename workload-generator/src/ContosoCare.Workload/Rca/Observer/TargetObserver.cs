@@ -10,6 +10,15 @@ internal sealed record ObserverOptions
     /// <summary>The sentinel's cadence, for the whole session.</summary>
     public TimeSpan Sentinel { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>
+    /// The longest the sentinel waits, however slow samples are: under the 95 s without a sentinel sample that RCA Coverage
+    /// counts as a hole (Reducer.SentinelHole), so slowing down never makes a target's window "not captured". Detail
+    /// capture still slows down to 8 times, and stops after three slow samples in a row (live, 2026-12-08: two slow
+    /// RCA-SQL-02 samples during a CPU-bound incident on T2 put the sentinel at 120 s, and the stop's 12-minute window on T2 read
+    /// "not captured" for one 2-minute stretch).
+    /// </summary>
+    public TimeSpan SentinelLongest { get; init; } = TimeSpan.FromSeconds(60);
+
     /// <summary>Blocking detail (RCA-SQL-01, 02; RCA-PG-01, 02, 11) and T4's connection detail (RCA-PG-10).</summary>
     public TimeSpan BlockingDetail { get; init; } = TimeSpan.FromSeconds(10);
 
@@ -447,6 +456,17 @@ internal abstract class TargetObserver(string target, DemoTarget gate, ICaptureC
 
     protected TimeSpan Every(TimeSpan interval) => Cadence.Scale(interval);
 
+    /// <summary>The sentinel's interval: its cadence times the self-throttling's factor, at most <see cref="ObserverOptions.SentinelLongest"/>.</summary>
+    protected TimeSpan SentinelEvery
+    {
+        get
+        {
+            var every = Every(Options.Sentinel);
+            var longest = Options.SentinelLongest > Options.Sentinel ? Options.SentinelLongest : Options.Sentinel;
+            return every > longest ? longest : every;
+        }
+    }
+
     protected static string Seconds(TimeSpan interval) => interval.TotalSeconds.ToString("0", CultureInfo.InvariantCulture);
 
     /// <summary>A quiet time as an episode's end says it: <c>60 s</c>, or <c>5 minutes</c>.</summary>
@@ -463,13 +483,17 @@ internal abstract class TargetObserver(string target, DemoTarget gate, ICaptureC
         switch (Cadence.Record(elapsed))
         {
             case CadenceChange.Slowed:
-                GapOnce(now, "slowed:" + Cadence.Factor.ToString(CultureInfo.InvariantCulture), string.Create(CultureInfo.InvariantCulture, $"{blockId} took {elapsed.TotalSeconds:0.0} s on {Target}, so the observer halved its cadence there: the sentinel every {Every(Options.Sentinel).TotalSeconds:0} s."));
+                // Past the sentinel's longest wait, only detail capture slows down further, and the note says so.
+                var sentinel = Every(Options.Sentinel) > SentinelEvery
+                    ? string.Create(CultureInfo.InvariantCulture, $"detail capture {Cadence.Factor} times less often, the sentinel every {SentinelEvery.TotalSeconds:0} s, its longest")
+                    : string.Create(CultureInfo.InvariantCulture, $"the sentinel every {SentinelEvery.TotalSeconds:0} s");
+                GapOnce(now, "slowed:" + Cadence.Factor.ToString(CultureInfo.InvariantCulture), string.Create(CultureInfo.InvariantCulture, $"{blockId} took {elapsed.TotalSeconds:0.0} s on {Target}, so the observer halved its cadence there: {sentinel}."));
                 break;
             case CadenceChange.DetailStopped:
-                Warn(now, string.Create(CultureInfo.InvariantCulture, $"Three samples in a row took over {Options.SlowSample.TotalSeconds:0} s on {Target}, so the observer stopped its detail capture there for the rest of the session; the sentinel goes on every {Every(Options.Sentinel).TotalSeconds:0} s."));
+                Warn(now, string.Create(CultureInfo.InvariantCulture, $"Three samples in a row took over {Options.SlowSample.TotalSeconds:0} s on {Target}, so the observer stopped its detail capture there for the rest of the session; the sentinel goes on every {SentinelEvery.TotalSeconds:0} s."));
                 break;
             case CadenceChange.Recovered:
-                Gap(now, string.Create(CultureInfo.InvariantCulture, $"Samples on {Target} are quick again: the sentinel every {Every(Options.Sentinel).TotalSeconds:0} s."));
+                Gap(now, string.Create(CultureInfo.InvariantCulture, $"Samples on {Target} are quick again: the sentinel every {SentinelEvery.TotalSeconds:0} s."));
                 break;
         }
     }

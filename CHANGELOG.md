@@ -13,6 +13,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Fixed
 
 - **An RCA observer tick no longer fails when another process reads the capture's `span.json`** (found live 2026-12-08, on T2 during capacity-max): Windows refuses to replace a file that another handle has open, and the replace's 3 seconds of tries ran out while that session's export read the file in a loaded guest, so the tick failed with "Access to the path is denied". A watermark's write now tries once and waits for the next tick, a second later, keeping the watermark meanwhile; only a minute of refusals fails a tick, so a lasting problem still shows in the runner's log.
+- **A slow sample no longer makes a target's whole export window "not captured"** (found live 2026-12-08): during capacity-max on T2, two slow `RCA-SQL-02` samples halved the observer's cadence twice, the sentinel waited 120 s, and RCA Coverage, which counts 95 s without a sentinel sample as a hole, marked the stop's whole 12-minute window on T2 "not captured". The sentinel now waits 60 s at the longest, whatever the cadence; detail capture alone slows further, and the observer's notes say so ("detail capture 4 times less often, the sentinel every 60 s, its longest").
 
 ## [2026-12-09] - December updates
 

@@ -10602,3 +10602,18 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** Nothing ran against Azure. A Release build with 0 warnings. The new test, `AWatermarkWhoseWriteIsRefusedWaitsForTheNextTickWithoutFailingIt`, holds `span.json` open as a reader does (on Windows; elsewhere a folder refuses the temporary file): it failed without the fix, after the old 3.5 s of tries, and passes with it. The observer's, the export's, the lane's, and the profile store's tests: 102 passed.
 
 **Risks.** A watermark that can't be written for a while makes an export of the open span end its window at the last one written, as a slow block already does ([Limits](../rca/README.md#limits)); the next export starts there, so nothing is lost or doubled.
+
+#### (b) A slow sample that made T2's whole window "not captured"
+
+**Work summary.**
+
+- **What happened** (the same session): the stop's `RCA.CAPTURE.T2` was a **Warning**, "not captured from 21:44 to 21:56 UTC: The sentinel didn't sample from 21:47:11 to 21:49:11 UTC", with the observer's notes: `RCA-SQL-02` took 4.5 s at 21:46:41 (the sentinel every 60 s), then 2.5 s at 21:47:01 (every 120 s).
+- **Why:** the observer's self-throttling (ADR 0031) doubles one factor for every slow sample, detail or sentinel, and the sentinel waited 30 s times it: 120 s at a factor of 4. RCA Coverage counts a stretch of more than 95 s without a sentinel sample as a hole (`Reducer.SentinelHole`), and a hole makes the target's whole export window "not captured". The sentinel's sample at 21:47:11 set its next one at 21:49:11, so the tick that failed at 21:47:25 ((a)) didn't move it: the hole was the cadence's.
+- **The fix:** the sentinel waits 60 s at the longest, whatever the factor (`ObserverOptions.SentinelLongest`), on SQL Server's targets and on T4 and its replica. Detail capture still slows down to 8 times, and stops after three slow samples in a row, as before. The sentinel's statements are counters, a few milliseconds each, so one a minute on a loaded target is little. The notes say what slowed: "detail capture 4 times less often, the sentinel every 60 s, its longest".
+- **What still shows:** a slow sample is still a gap note ("halved its cadence"), so `RCA.CAPTURE.T2` stays a **Warning** "captured ..., with gaps" under capacity-max, as at 21:25 that day; it's no longer "not captured" for it.
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Rca/Observer/TargetObserver.cs`, `SqlTargetObserver.cs`, and `PgTargetObserver.cs`; `workload-generator/tests/ContosoCare.Workload.Tests/RcaObserverTests.cs` and `RcaTestKit.cs` (a block's own delay); `docs/adr/0031-incident-rca.md`, `rca/README.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. The new test, `SlowDetailSamplesNeverSpaceTheSentinelPastCoveragesHole`, makes only `RCA-SQL-02` slow on T2, as live, and checks that no two sentinel samples are more than `Reducer.SentinelHole` apart; `ThreeSlowSamplesInARowStopDetailCaptureWithAWarning` now expects the sentinel every 60 s after detail stops. Both failed without the fix and pass with it. The observer's, the export's, the lane's, and the profile store's tests: 102 passed.
+
+**Risks.** On a target whose own sentinel is slow, the observer now samples it every 60 s rather than every 240 s: a few counters' reads a minute, on one connection.
