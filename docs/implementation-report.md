@@ -10743,3 +10743,39 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** A Release build with 0 warnings; with no `CONTOSOCARE_TEST_PG_SERVER` on this PC, the test skips as before. No PostgreSQL server was at hand, so neither a CREATEROLE user's run nor the new skip ran against one: the next run of the PostgreSQL tests against Azure's or the local container's server checks them.
 
 **Risks.** None for the demo.
+
+### Feature Enhancements 2, S3: the Insights app (2026-12-09)
+
+The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.
+
+#### (a) Item 7: clearer root-cause answers
+
+**Why.** R1's four follow-ups after #73 ([the review of f1b76895](#the-review-of-f1b76895-four-lows-2026-11-30) and [R1's live check of 63f4f9bb](#r1s-live-check-of-63f4f9bb-a-regression-the-cause-only-of-incidents-its-change-came-before-2026-11-30)):
+
+1. A whole-window `explain_queries` judged each plan's latest change only: in a whole session's minutes, plan 58's return of cycle 3 replaced its change of cycle 2, so the answer didn't credit cycle 2's regression as cycle 2's CPU incident's cause, as `explain_incident` does, and the return took cycle 2's force by hand for its response.
+2. The `queryId` reason didn't say what `explain_queries` finds without it.
+3. Beside a regression that wasn't the cause, QS-TOP-CPU's cause came with no recommendation: CPU-SARGABLE and CPU-MISSING-INDEX were added only without a regression.
+4. The several-incidents step said the answer "ran the rules for the first one's signal", though QS-PLAN-REGRESSION checks each incident by its own.
+
+**Work summary.**
+
+- **Every change that can be compared** (`planChangeOf`, `fabric/app/src/rca/queries.ts`): of a plan's changes in the read, every one that can be compared is kept, and the earliest when none can be, where a later one replaced an earlier one. Each kept change's own rows end where the next one's begin, so cycle 2's change counts its 7,500 executions to 14:55:31, not cycle 3's.
+- **Each regression judged** (`analyzeQueries`): each regression is a QS-PLAN-REGRESSION finding, critical when it's the root cause; its response (QS-PLAN-FORCED), automatic tuning's steps, and "The CPU rose" are its own, from its change to its plan's next change, and "The CPU rose" is said only of a CPU incident it raised. A regression raised an incident only when its change came no later than the incident's onset, as before, and no earlier than `explain_incident` reads that incident's plan changes from (an interval before the sample before its start, `SAMPLE_BEFORE_MS`), so a long window credits each incident with what `explain_incident` credits it with. The root cause is a regression that caused each incident, or, with none in the minutes, the costliest; among changes as costly, a plan's latest leads, as when it was the only one kept. The "Compare plan" next step is said once per plan pair.
+- **The step** (`incidentsStep`, `fabric/app/src/rca/explain-queries.ts`): for each incident, the rules the answer ran for its signal (`byIncident`: QS-PLAN-REGRESSION for each CPU, connections, or wait-class incident where Query Store records plans; QS-TOP-CPU and QS-WAITS for the first one's signal), and, without a root cause, which of them found its cause; "none" when no rule here checked it.
+- **The `queryId` reason** (`noCauseWords`): "...explain_queries without queryId reads all of these minutes' queries, where QS-PLAN-REGRESSION finds their root cause, the cause of each of them", or the rules that find the cause of some of them.
+- **QS-TOP-CPU's advice:** with its cause, of the minutes or of one or more of their incidents, as without a regression; never beside a regression that is the cause.
+- **Docs:** `rca/README.md`'s claims (a plan's changes, which incident a regression is the cause of, the step, and the advice), pinned in `Rca.Contract`, and the CHANGELOG.
+
+**Changed files.** `fabric/app/src/rca/queries.ts`, `queries.test.ts`, `explain-queries.ts`, and `explain-queries.test.ts`; `rca/README.md`; `tests/unit/Rca.Contract.Tests.ps1`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `explain-queries.test.ts`, a whole session's minutes from 14:30 to 15:30 with cycle 2's CPU incident, the blocking chain, cycle 3's CPU incident, and its log rate: plan 58's two changes, each a warning with its own run, rise, tuning, and response (cycle 2's force by hand, cycle 3's automatic plan correction); the step credits QS-PLAN-REGRESSION with each CPU incident's cause; one "Compare plan" step; and `explain_incident`'s minutes for cycle 2's incident still give its change as the cause. The step's new wording in the existing cases; the `queryId` reasons with what the rules find without it; QS-TOP-CPU's advice beside a regression that raised nothing, and none beside one that is the cause.
+- `queries.test.ts`: cycle 2's change isn't the cause of a CPU incident from 15:19 in the minutes from 14:30, where QS-TOP-CPU is, and is still its own incident's. The fixture's "medium with neither" case used a CPU incident at 17:30, after its minutes and outside `explain_incident`'s reach of the change; it now uses one at 17:09, more than 5 minutes after the new plan's first execution, as the case means.
+- On the old sources, 8 of the new and changed cases fail; on the new, the two files' 56 pass, and all 22 RCA test files' 370. `Rca.Contract` in strict mode with the Azure CLI guard: 87 passed, and no unit test reached the Azure CLI; on the old README, its changed pin fails. ESLint finds nothing in the changed files.
+
+**Risks.**
+
+- A long window lists more: each regression is a finding, where only the costliest was.
+- A regression whose change came more than an interval before an incident's minutes is no longer that incident's cause in `explain_queries`, as in `explain_incident`; a plan that stayed slow and raised a CPU incident much later is credited only through the incident's own window.
+- Whether a return goes back to its query's usual plan is still judged against the hour before the minutes asked about, so in a long window a plan's earlier returns are judged against that same hour.

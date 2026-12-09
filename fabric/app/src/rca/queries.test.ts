@@ -52,8 +52,9 @@ describe("Query Store's rules: T3's plan regression (t3-plan-regression)", () =>
         const withoutTuning = { ...fixtureSidecar("t3"), events: fixtureSidecar("t3").events.filter((e) => e.kind !== "tuning") };
         expect(t3(withoutTuning).rootCause?.confidence).toBe("high");
         expect(t3(withoutTuning).rootCause?.statement).toContain("The CPU rose at 17:04:00 UTC, as the new plan first ran.");
-        expect(t3(withoutTuning, cpuAt("20T17:30:00")).rootCause?.confidence).toBe("medium");
-        expect(t3(fixtureSidecar("t3"), cpuAt("20T17:30:00")).rootCause?.statement).toContain("Automatic tuning recommended forcing the earlier plan for the same query.");
+        // A CPU incident from 17:09, more than 5 minutes after the new plan's first execution: no rise is claimed.
+        expect(t3(withoutTuning, cpuAt("20T17:09:00")).rootCause?.confidence).toBe("medium");
+        expect(t3(fixtureSidecar("t3"), cpuAt("20T17:09:00")).rootCause?.statement).toContain("Automatic tuning recommended forcing the earlier plan for the same query.");
     });
 
     it("says new only when the plan was compiled in the minutes, and otherwise only that the query hadn't run it in the hour before", () => {
@@ -344,6 +345,19 @@ describe("Query Store's rules: the showcase's own plan regression (R1)", () => {
         expect(severityOf(unknown)).toBe("warning");
         // With no incident in the minutes, the return is still their cause.
         expect(analyze(unrecorded, "15:19:00", "15:22:30").rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
+    });
+
+    // FE2 item 7: a window's regression counted as the cause of any CPU incident whose onset it came before, however long before.
+    // explain_incident reads an incident's plan changes from an interval before its minutes, and a whole window's answer agrees.
+    it("makes a regression the cause only of an incident whose plan changes explain_incident reads it in: cycle 2's change and a CPU incident from 15:19", () => {
+        const window = analyze(cycle2(), "14:30:00", "15:30:00", cpu("15:19:00", "15:24:00"));
+        expect(window.details.planChanges.find((c) => c.newPlan.planId === B)).toMatchObject({ kind: "new", regression: true });
+        expect(window.rootCause?.ruleIds).toEqual(["QS-TOP-CPU"]);
+        expect(severityOf(window)).toBe("warning");
+        expect(window.recommendations.map((r) => r.id)).not.toContain("CPU-FORCE-PLAN");
+        expect(window.byIncident).toEqual([{ checked: ["QS-PLAN-REGRESSION", "QS-TOP-CPU"], found: [] }]);
+        // Its own CPU incident, in the same minutes, has it for its cause.
+        expect(analyze(cycle2(), "14:30:00", "15:30:00", cpu("14:33:30", "14:56:00")).rootCause?.ruleIds).toEqual(["QS-PLAN-REGRESSION", "QS-PLAN-FORCED"]);
     });
 
     // The review of ef670638, Medium: plan 7 at 1.0 ms all hour, plan 9 at 0.3 ms from 14:44:30 to 14:45:20, across the

@@ -7,9 +7,10 @@
 //                           back then after another of its plans ran, at 3 times or more the per-execution CPU (on
 //                           PostgreSQL, time) of its query's other plans before it, from their own rows: 2 whole
 //                           intervals, or at least 100 of their executions; never a return to the plan that ran most of
-//                           its query's executions in the hour before. The root cause with no incident in the minutes, of
-//                           a CPU or connections incident, or of a wait class's when its query waited most in that
-//                           class's category, each only when its change came no later than the incident's onset; with
+//                           its query's executions in the hour before. Each of a plan's changes it can compare is judged.
+//                           The root cause with no incident in the minutes, of a CPU or connections incident, or of a wait
+//                           class's when its query waited most in that class's category, each only when its change came
+//                           no later than the incident's onset and no earlier than an interval before its minutes; with
 //                           several incidents in the minutes, only when it's the cause of each; otherwise a finding, a
 //                           warning. So are the others' causes: each names every incident
 //   QS-PLAN-FORCED          a plan forced (manually, or by automatic plan correction), with its figures after: a finding
@@ -55,6 +56,11 @@ export const REGRESSION_TIMES = 3;
 export const CHANGE_TIMES = 2;
 /** How many top queries a view lists. */
 export const TOP_QUERIES = 5;
+/**
+ * An incident's minutes start a sample before its first one at its level, as explain_incident reads them (explain-queries.ts's
+ * incidentMinutes), and its plan changes an interval before that: a regression raised an incident only from there (FE2 item 7).
+ */
+export const SAMPLE_BEFORE_MS = 60_000;
 
 /**
  * How long each target's Query Store keeps its data, past which only this history has those minutes: 14 days on T1 to T3
@@ -273,6 +279,12 @@ export interface QueryStoreAnalysis {
      * (the review of 4b35ee1c): the one case in which explain_queries says that a cause it found doesn't cover them.
      */
     causeOfSome: string[];
+    /**
+     * Each incident in the minutes, in the order given (`incidents`, or `incident` alone): the rules here that checked it by its
+     * own signal, and, without a root cause, those that found its cause (FE2 item 7: explain_queries' several-incidents step
+     * said only that it ran the rules for the first one's signal, though QS-PLAN-REGRESSION checks each by its own).
+     */
+    byIncident: Array<{ checked: string[]; found: string[] }>;
 }
 
 /** The incident a rule reads Query Store for: its signal's family, its minutes, and when the signal rose. */
@@ -596,11 +608,14 @@ function sizeOf(change: Omit<PlanChange, "wholeIntervals" | "executions" | "comp
  * whose last execution ended no later than SWITCH_SECONDS after it; for a plan that came back, their rows between its last
  * execution and its return, with the same seconds at each end. A return counts only with such a before (the review of
  * ef670638): a plan that ran again with no other plan's rows between, as after a recompile to the same plan or a pause, or
- * beside another plan through each interval, at any rate, didn't come back. Of a plan's changes, in time order, a later one
- * replaces an earlier one only when it can be compared, so a later return that can't be compared never hides an earlier
- * change. `own` is sorted by interval; `others` are the query's other plans' rows; rows before `earliest` don't count.
+ * beside another plan through each interval, at any rate, didn't come back. Of a plan's changes, every one that can be
+ * compared is kept, in time order, and when none can be, the earliest: so a later return that can't be compared never hides
+ * an earlier change, and a later change never hides an earlier one that can be compared (FE2 item 7: a whole session's
+ * window judged plan 58's return of cycle 3 alone, and lost cycle 2's regression of the same plan). Each kept change's own
+ * rows end where the next one's begin. `own` is sorted by interval; `others` are the query's other plans' rows; rows before
+ * `earliest` don't count.
  */
-function planChangeOf(own: readonly QueryStat[], others: readonly QueryStat[], reach: Date, to: Date, earliest: number): PlanChange | null {
+function planChangeOf(own: readonly QueryStat[], others: readonly QueryStat[], reach: Date, to: Date, earliest: number): PlanChange[] {
     const within = (d: Date) => d.getTime() >= reach.getTime() && d.getTime() <= to.getTime();
     const counted = others.filter((s) => s.executions > 0 && s.intervalStart.getTime() >= earliest);
     const changes: PlanChange[] = [];
@@ -651,8 +666,11 @@ function planChangeOf(own: readonly QueryStat[], others: readonly QueryStat[], r
             ),
         );
     }
-    // In time order, a later change replaces an earlier one only when it can be compared (the review of ef670638).
-    return [...changes].sort((a, b) => a.at.getTime() - b.at.getTime()).reduce<PlanChange | null>((kept, c) => (!kept || c.compared ? c : kept), null);
+    // Every change that can be compared, in time order, or the earliest when none can be (the review of ef670638; FE2 item 7).
+    const inOrder = [...changes].sort((a, b) => a.at.getTime() - b.at.getTime());
+    const compared = inOrder.filter((c) => c.compared);
+    const kept = compared.length ? compared : inOrder.slice(0, 1);
+    return kept.map((c, k) => (k + 1 < kept.length ? { ...c, since: c.since.filter((s) => !kept[k + 1].since.includes(s)) } : c));
 }
 
 /**
@@ -678,39 +696,40 @@ function planChanges(w: Windowed, plans: Map<string, QueryPlan>, from: Date, to:
         const hourExecutions = figuresOf(hour).executions;
         for (const planId of [...new Set(rows.filter((s) => overlaps(s, from, to)).map((s) => s.planId))]) {
             const own = rows.filter((s) => s.planId === planId).sort(byStart);
-            const change = planChangeOf(own, rows.filter((s) => s.planId !== planId), reach, to, earliest);
-            if (!change) continue;
-            const plan = plans.get(`${queryId}|${planId}`);
-            const newView = planView(planId, figuresOf(change.since.filter((s) => s.intervalEnd.getTime() > reach.getTime())), plan, change.since);
-            const before = [...new Set(change.before.map((s) => s.planId))].map((id) => {
-                const theirs = change.before.filter((s) => s.planId === id);
-                const intervals = sameIntervals(theirs);
-                return { ...planView(id, figuresOf(theirs), plans.get(`${queryId}|${id}`), theirs), from: iso(new Date(intervals[0])), to: iso(new Date(Math.max(...theirs.map((s) => s.intervalEnd.getTime())))), intervals: intervals.length };
-            });
-            const beforeMeasure = measureOf(perExecutionOf(figuresOf(change.before)), measure);
-            const nowMeasure = measureOf(newView.perExecution, measure);
-            const times = change.compared && beforeMeasure && nowMeasure !== undefined ? nowMeasure / beforeMeasure : null;
-            const predominantBefore = change.kind === "came-back" && hourExecutions > 0 && 2 * figuresOf(hour.filter((s) => s.planId === planId)).executions > hourExecutions;
-            const mixedInterval = change.mixed[0];
-            const view: PlanChangeView = {
-                queryId,
-                ...describedBy([...own, ...(plan ? [plan] : [])]),
-                kind: change.kind,
-                newPlan: { ...newView, compiledInWindow: !!plan?.compiled && plan.compiled.getTime() >= reach.getTime() && plan.compiled.getTime() <= to.getTime() },
-                ...(change.lastBefore ? { lastBeforeUtc: iso(change.lastBefore) } : {}),
-                before,
-                edges: change.edges.map(({ row, side }) =>
-                    clean({ planId: row.planId, start: iso(row.intervalStart), end: iso(row.intervalEnd), executions: row.executions, side, firstExecutionUtc: row.firstExecution ? iso(row.firstExecution) : undefined, lastExecutionUtc: row.lastExecution ? iso(row.lastExecution) : undefined }),
-                ),
-                beforeSize: { wholeIntervals: change.wholeIntervals, executions: change.executions, compared: change.compared },
-                predominantBefore,
-                mixed: mixedInterval ? { start: iso(mixedInterval.intervalStart), end: iso(mixedInterval.intervalEnd), otherExecutions: sum(change.mixed, (s) => s.executions) ?? 0 } : null,
-                measure,
-                times,
-                regression: times !== null && times >= REGRESSION_TIMES && !predominantBefore,
-            };
-            if (change.atRecorded) changedAt.set(view, change.at);
-            out.push(view);
+            // The latest first, so that among changes as costly, the one a plan had last leads, as when it was the only one kept.
+            for (const change of planChangeOf(own, rows.filter((s) => s.planId !== planId), reach, to, earliest).reverse()) {
+                const plan = plans.get(`${queryId}|${planId}`);
+                const newView = planView(planId, figuresOf(change.since.filter((s) => s.intervalEnd.getTime() > reach.getTime())), plan, change.since);
+                const before = [...new Set(change.before.map((s) => s.planId))].map((id) => {
+                    const theirs = change.before.filter((s) => s.planId === id);
+                    const intervals = sameIntervals(theirs);
+                    return { ...planView(id, figuresOf(theirs), plans.get(`${queryId}|${id}`), theirs), from: iso(new Date(intervals[0])), to: iso(new Date(Math.max(...theirs.map((s) => s.intervalEnd.getTime())))), intervals: intervals.length };
+                });
+                const beforeMeasure = measureOf(perExecutionOf(figuresOf(change.before)), measure);
+                const nowMeasure = measureOf(newView.perExecution, measure);
+                const times = change.compared && beforeMeasure && nowMeasure !== undefined ? nowMeasure / beforeMeasure : null;
+                const predominantBefore = change.kind === "came-back" && hourExecutions > 0 && 2 * figuresOf(hour.filter((s) => s.planId === planId)).executions > hourExecutions;
+                const mixedInterval = change.mixed[0];
+                const view: PlanChangeView = {
+                    queryId,
+                    ...describedBy([...own, ...(plan ? [plan] : [])]),
+                    kind: change.kind,
+                    newPlan: { ...newView, compiledInWindow: !!plan?.compiled && plan.compiled.getTime() >= reach.getTime() && plan.compiled.getTime() <= to.getTime() },
+                    ...(change.lastBefore ? { lastBeforeUtc: iso(change.lastBefore) } : {}),
+                    before,
+                    edges: change.edges.map(({ row, side }) =>
+                        clean({ planId: row.planId, start: iso(row.intervalStart), end: iso(row.intervalEnd), executions: row.executions, side, firstExecutionUtc: row.firstExecution ? iso(row.firstExecution) : undefined, lastExecutionUtc: row.lastExecution ? iso(row.lastExecution) : undefined }),
+                    ),
+                    beforeSize: { wholeIntervals: change.wholeIntervals, executions: change.executions, compared: change.compared },
+                    predominantBefore,
+                    mixed: mixedInterval ? { start: iso(mixedInterval.intervalStart), end: iso(mixedInterval.intervalEnd), otherExecutions: sum(change.mixed, (s) => s.executions) ?? 0 } : null,
+                    measure,
+                    times,
+                    regression: times !== null && times >= REGRESSION_TIMES && !predominantBefore,
+                };
+                if (change.atRecorded) changedAt.set(view, change.at);
+                out.push(view);
+            }
         }
     }
     return out.sort((a, b) => (b.times ?? 0) - (a.times ?? 0));
@@ -988,12 +1007,12 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
 
     /** How a plan was forced, in words. */
     const forcedHow = (f: ForcingView) => (f.forcingType === "AUTO" ? "by automatic plan correction" : f.forcingType === "MANUAL" ? "by hand (sys.sp_query_store_force_plan)" : "");
-    /** A forcing as measured: when and how, automatic tuning's steps, a compile since, and the forced plan's figures after it; with a regression's plan, when that plan last ran. */
-    const forcingWords = (forced: ForcingView, regressed?: PlanView): string => {
+    /** A forcing as measured: when and how, automatic tuning's steps (its query's, or a regression's own), a compile since, and the forced plan's figures after it; with a regression's plan, when that plan last ran. */
+    const forcingWords = (forced: ForcingView, regressed?: PlanView, ownSteps: readonly TuningView[] = tuning.filter((t) => t.queryId === forced.queryId)): string => {
         const word = measure === "cpu" ? "of CPU" : "of time";
         const at = new Date(forced.at);
         const since = forced.from ? new Date(forced.from) : at;
-        const steps = tuning.filter((t) => t.queryId === forced.queryId).map((t) => `${t.state ?? "changed"} at ${hhmmss(new Date(t.at))} UTC`);
+        const steps = ownSteps.map((t) => `${t.state ?? "changed"} at ${hhmmss(new Date(t.at))} UTC`);
         const afterRows = w.stats.filter((s) => s.queryId === forced.queryId && s.intervalStart.getTime() >= since.getTime());
         const alone = afterRows.length > 0 && afterRows.every((s) => s.planId === forced.planId);
         const lastRead = afterRows.filter((s) => s.capturedAt.getTime() < s.intervalEnd.getTime()).map((s) => s.capturedAt.getTime());
@@ -1026,31 +1045,37 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     // Every incident in the minutes: a root cause names each of them, or it's a finding (R1's final check of 51701f98: in
     // the minutes of cycle 3's CPU incident's last sample and its log-rate incident, the CPU's cause was the minutes').
     const incidents = input.incidents?.length ? input.incidents : input.incident ? [input.incident] : [];
-    // QS-PLAN-REGRESSION's regression, and when its change came, as Query Store recorded it (changedAt).
-    const regression = changes.find((c) => c.regression);
-    const regressionAt = regression ? changedAt.get(regression) : undefined;
+    // QS-PLAN-REGRESSION's regressions, the costliest first: every change of each plan that can be compared, so a whole
+    // session's minutes hold cycle 2's change to plan 58 and cycle 3's return to it, each with its own incidents (FE2 item 7).
+    const regressions = changes.filter((c) => c.regression);
     // A regression raised an incident only when its change, the new plan's first execution or its return (an execution's
-    // end, as Query Store recorded it), came no later than the incident's onset (QueryIncident.onsetBy: its first sample at
-    // its level, or the end of the bin that sample averages from its start). One after it, inside the incident or after its
-    // end, didn't raise it, and one whose time Query Store didn't record isn't known to have (R1's live check of 63f4f9bb:
-    // plan 203's return at 22:27:14, after T3's CPU incident's last sample at 22:23:45, was named as a cause of it). Then
-    // by its family: a CPU or connections incident, as QS-TOP-CPU's, or a wait class's when its query waited most in that
-    // class's category.
-    const regressionCausedBy = (i: QueryIncident) => {
-        if (!regression || !regressionAt || regressionAt.getTime() > (i.onsetBy ?? i.start).getTime()) return false;
+    // end, as Query Store recorded it, changedAt), came no later than the incident's onset (QueryIncident.onsetBy: its first
+    // sample at its level, or the end of the bin that sample averages from its start), and no earlier than explain_incident
+    // reads the incident's plan changes from: an interval before the sample before its start (explain-queries.ts's
+    // incidentMinutes). One after the onset, inside the incident or after its end, didn't raise it, and one whose time Query
+    // Store didn't record isn't known to have (R1's live check of 63f4f9bb: plan 203's return at 22:27:14, after T3's CPU
+    // incident's last sample at 22:23:45, was named as a cause of it); nor did one before what explain_incident reads (FE2
+    // item 7: cycle 2's change to plan 58 at 14:33 and cycle 3's CPU incident from 15:19). Then by its family: a CPU or
+    // connections incident, as QS-TOP-CPU's, or a wait class's when its query waited most in that class's category.
+    const causedBy = (r: PlanChangeView, i: QueryIncident) => {
+        const changed = changedAt.get(r);
+        if (!changed || changed.getTime() > (i.onsetBy ?? i.start).getTime() || changed.getTime() < i.start.getTime() - SAMPLE_BEFORE_MS - w.minutes * MIN) return false;
         const category = WAIT_CATEGORIES[i.family]?.category;
-        return i.family === "cpu" || i.family === "connections" || (!!category && waitedMost(i.family === family ? waiters : waitersOf(category), regression.queryId));
+        return i.family === "cpu" || i.family === "connections" || (!!category && waitedMost(i.family === family ? waiters : waitersOf(category), r.queryId));
     };
+    const raisedBy = (i: QueryIncident) => regressions.some((r) => causedBy(r, i));
     // A regression is the root cause with no incident in the minutes (explain_queries' window with no episode on the target),
-    // and otherwise only when it's the cause of each of them. Of any other incident, one it came after, a wait class's it
-    // waited less in, a blocking chain's, or a deadlock's, it's a finding alone (the review of ef670638: T3's log-rate
-    // incident took the lookup's return to its scan for its cause, though the lookup only reads; the re-check of 17b36ed1: a
-    // third of three waiters, with any wait, counted).
-    const regressionCauses = incidents.every(regressionCausedBy);
+    // the costliest; and otherwise only when it's the cause of each of them. Of any other incident, one it came after, a wait
+    // class's it waited less in, a blocking chain's, or a deadlock's, it's a finding alone (the review of ef670638: T3's
+    // log-rate incident took the lookup's return to its scan for its cause, though the lookup only reads; the re-check of
+    // 17b36ed1: a third of three waiters, with any wait, counted).
+    const causing = incidents.length ? regressions.find((r) => incidents.every((i) => causedBy(r, i))) : regressions[0];
 
-    // QS-PLAN-REGRESSION, with its forcing (QS-PLAN-FORCED) in its cause when the capture saw one.
-    let regressionForcing: ForcingView | undefined;
-    if (regression) {
+    // QS-PLAN-REGRESSION, each with its forcing (QS-PLAN-FORCED) when the capture saw one, in its cause when it's the cause.
+    // Its response and automatic tuning's steps are those from its change to its plan's next change (FE2 item 7: in a whole
+    // session's minutes, cycle 3's return took cycle 2's force by hand for its response).
+    const responses = new Set<ForcingView>();
+    for (const regression of regressions) {
         const n = regression.newPlan;
         const b = regression.before.reduce<{ executions: number; total: number; from: string; to: string; intervals: number } | null>((acc, p) => {
             const value = (measureOf(p.perExecution, regression.measure) ?? 0) * p.executions;
@@ -1065,11 +1090,18 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         const inMixed = mixedRow ? w.inWindow.filter((s) => s.intervalStart.getTime() === new Date(mixedRow.start).getTime()) : [];
         const mixedTotal = sum(inMixed, (s) => measureOf(s, regression.measure)) ?? 0;
         const newInMixed = sum(inMixed.filter((s) => s.planId === n.planId && s.queryId === regression.queryId), (s) => measureOf(s, regression.measure)) ?? 0;
-        const tunedSame = tuning.some((t) => t.queryId === regression.queryId && (t.planId === n.planId || regression.before.some((p) => p.planId === t.planId)));
-        const rose = !!input.incident && input.incident.family === "cpu" && !!first && input.incident.start.getTime() >= first.getTime() - MIN && input.incident.start.getTime() <= first.getTime() + 5 * MIN;
-        const confidence: Confidence = tunedSame || rose ? "high" : "medium";
+        // From its change to its plan's next change: what's its own (FE2 item 7). A change whose time Query Store didn't record runs from the start.
+        const changed = changedAt.get(regression)?.getTime() ?? -Infinity;
+        const next = Math.min(Infinity, ...changes.filter((c) => c.queryId === regression.queryId && c.newPlan.planId === n.planId && (changedAt.get(c)?.getTime() ?? -Infinity) > changed).map((c) => changedAt.get(c)!.getTime()));
+        const inRun = (at: string) => new Date(at).getTime() >= changed && new Date(at).getTime() < next;
+        const steps = tuning.filter((t) => t.queryId === regression.queryId && inRun(t.at));
+        const tunedSame = steps.some((t) => t.planId === n.planId || regression.before.some((p) => p.planId === t.planId));
+        // The CPU's rise as it changed: the first CPU incident it raised whose first sample came within a minute before its
+        // first execution (or return) and 5 minutes after it.
+        const roseWith = incidents.find((i) => i.family === "cpu" && !!first && causedBy(regression, i) && i.start.getTime() >= first.getTime() - MIN && i.start.getTime() <= first.getTime() + 5 * MIN);
+        const confidence: Confidence = tunedSame || roseWith ? "high" : "medium";
         const cameBack = regression.kind === "came-back";
-        const why = [rose && input.incident ? `the CPU rose at ${hhmmss(input.incident.start)} UTC, as ${cameBack ? `plan ${n.planId} came back` : "the new plan first ran"}` : "", tunedSame ? "automatic tuning recommended forcing the earlier plan for the same query" : ""].filter(Boolean);
+        const why = [roseWith ? `the CPU rose at ${hhmmss(roseWith.start)} UTC, as ${cameBack ? `plan ${n.planId} came back` : "the new plan first ran"}` : "", tunedSame ? "automatic tuning recommended forcing the earlier plan for the same query" : ""].filter(Boolean);
         const beforeNames = regression.before.map((p) => `plan ${p.planId}`).join(" and ");
         const which = regression.newPlan.compiledInWindow ? `a new plan: plan ${n.planId}, compiled at ${hhmmss(new Date(n.compiledUtc!))} UTC,` : `a plan it hadn't run in the hour before: plan ${n.planId}${n.compiledUtc ? `, compiled at ${hhmmss(new Date(n.compiledUtc))} UTC, before these minutes,` : ""}`;
         // A plan that came back is named so, never new (2026-11-24, R1).
@@ -1091,18 +1123,18 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             (shapes.length ? ` ${shapes.join(" ")}` : "");
         const evidence = [ref(first ?? from, `query ${regression.queryId}, plan ${n.planId}: ${count(n.executions)} executions, ${ms(nowPer)} ${word} each`), ...regression.before.map((p) => ref(new Date(p.from), `query ${regression.queryId}, plan ${p.planId}: ${count(p.executions)} executions, ${ms(measureOf(p.perExecution, regression.measure) ?? 0)} ${word} each`))];
         if (n.compiledUtc) evidence.push(ref(new Date(n.compiledUtc), `plan ${n.planId} compiled${n.summary ? `: ${n.summary}` : ""}`, "RCA Query Plans"));
-        const isCause = regressionCauses;
+        const isCause = regression === causing;
         if (isCause) rootCause = { statement, confidence, ruleIds: ["QS-PLAN-REGRESSION"], evidence };
-        else if (incidents.some(regressionCausedBy)) causeOfSome.push("QS-PLAN-REGRESSION");
         const title = cameBack
             ? `Plan ${n.planId} of query ${regression.queryId} came back: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} ${beforeNames}'s before it`
             : `Plan ${n.planId} of query ${regression.queryId}: ${ms(nowPer)} ${word} an execution, ${timesWords(regression.times ?? 0)} its earlier plan's`;
         // Critical as a cause; a finding beside another incident's cause is a warning (the re-check of 17b36ed1).
         findings.push({ ruleId: "QS-PLAN-REGRESSION", target, title, detail: statement, severity: isCause ? "critical" : "warning", evidence });
-        regressionForcing = forcings.find((f) => f.kind === "forced" && f.queryId === regression.queryId && f.planId !== n.planId);
-        if (regressionForcing) {
-            const text = forcingWords(regressionForcing, n);
-            findings.push(forcedFinding(regressionForcing, text));
+        const response = forcings.find((f) => f.kind === "forced" && f.queryId === regression.queryId && f.planId !== n.planId && !responses.has(f) && inRun(f.at));
+        if (response) {
+            responses.add(response);
+            const text = forcingWords(response, n, steps);
+            findings.push(forcedFinding(response, text));
             if (isCause && rootCause) {
                 rootCause.statement += ` The response, as measured: ${text}`;
                 rootCause.ruleIds.push("QS-PLAN-FORCED");
@@ -1111,12 +1143,16 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         // Its advice goes with it as a cause: forcing the earlier plan doesn't answer an incident it didn't cause.
         if (isCause) recommendations.push(...recommend("CPU-FORCE-PLAN", ...(target === "T3" && !forcings.some((f) => f.forcingType === "AUTO") ? ["CPU-AUTO-CORRECT"] : []), ...(n.summary && /isn't used|missing index/i.test(n.summary) ? ["CPU-MISSING-INDEX"] : [])));
     }
+    if (!causing && incidents.some(raisedBy)) causeOfSome.push("QS-PLAN-REGRESSION");
     // QS-PLAN-FORCED of its own (2026-11-24, R1): every other plan forced in the minutes or the interval after them, by hand
     // or by automatic plan correction, with its figures after, whether or not a regression is found.
-    for (const forced of forcings.filter((f) => f.kind === "forced" && f !== regressionForcing && f.queryId && f.planId)) findings.push(forcedFinding(forced, forcingWords(forced)));
+    for (const forced of forcings.filter((f) => f.kind === "forced" && !responses.has(f) && f.queryId && f.planId)) findings.push(forcedFinding(forced, forcingWords(forced)));
     // The top queries (QS-TOP-CPU and its changes), for a CPU incident, a window, or one query.
     const shown = details.top;
-    if (shown.length && !input.incident?.family.match(/^(io|memory|parallelism|tran_log|log_rate|latch|network|blocking|deadlock)$/)) {
+    const topRan = shown.length > 0 && !input.incident?.family.match(/^(io|memory|parallelism|tran_log|log_rate|latch|network|blocking|deadlock)$/);
+    const cpuOrConnections = (i: QueryIncident) => i.family === "cpu" || i.family === "connections";
+    let topCause: QueryView | undefined;
+    if (topRan) {
         const lines = shown.slice(0, 3).map((q) => {
             const value = measureOf(q.figures, measure);
             return `${queryName(q)}: ${count(q.figures.executions)} executions${value === undefined ? "" : `, ${totalWords(value, measure)}`}${q.share ? `, ${percentWords(q.share.percent)} of ${q.share.of}` : ""}; ${q.change.text}`;
@@ -1133,7 +1169,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         // stays in the finding above. Ranked by something else, the one that used the most all the same.
         const mostUsed = rankBy === "cpu" ? ranked[0] : queryViews(w, plans, from, to, "cpu")[0];
         const q = mostUsed && (!input.queryId || mostUsed.queryId === input.queryId) ? mostUsed : undefined;
-        const cpuOrConnections = (i: QueryIncident) => i.family === "cpu" || i.family === "connections";
+        topCause = q;
         if (!rootCause && q && incidents.length > 0 && incidents.every(cpuOrConnections)) {
             const value = measureOf(q.figures, measure);
             rootCause = {
@@ -1142,10 +1178,10 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
                 ruleIds: ["QS-TOP-CPU"],
                 evidence: [ref(new Date(q.intervals[0]?.start ?? from), `${queryName(q)}: ${count(q.figures.executions)} executions`)],
             };
-        } else if (!rootCause && q && incidents.some((i) => cpuOrConnections(i) && !regressionCausedBy(i))) {
-            // For a CPU or connections incident alone, the regression is its cause when it raised it (regressionCausedBy), and
-            // the top query otherwise: so the top query found the cause of one the regression didn't raise (the review of
-            // f1b76895; R1's live check of 63f4f9bb).
+        } else if (!rootCause && q && incidents.some((i) => cpuOrConnections(i) && !raisedBy(i))) {
+            // For a CPU or connections incident alone, a regression is its cause when it raised it (causedBy), and the top
+            // query otherwise: so the top query found the cause of one no regression raised (the review of f1b76895; R1's live
+            // check of 63f4f9bb).
             causeOfSome.push("QS-TOP-CPU");
         } else if (!rootCause && !q && mostUsed && incidents.some(cpuOrConnections)) {
             // The query asked about didn't use the most, so its answer names no cause from the top queries: whose it was, and
@@ -1154,11 +1190,15 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
                 `Query ${input.queryId} didn't use the most ${measure === "cpu" ? "CPU" : "time"} of the captured top queries in ${granularity}, so this answer names no cause from them: ${queryName(mostUsed)} did${mostUsed.share ? `, ${percentWords(mostUsed.share.percent)} of ${mostUsed.share.of}` : ""}. explain_queries without queryId reads all of these minutes' queries.`,
             );
         }
-        if (!regression) recommendations.push(...recommend(...(kind === "postgresql" ? ["PG-CPU"] : ["CPU-SARGABLE", "CPU-MISSING-INDEX"])));
+        // Its advice without a regression, and with the top query's cause, of the minutes or of one or more of their
+        // incidents (FE2 item 7: beside a regression that raised none of them, QS-TOP-CPU's cause came with no advice).
+        if (!regressions.length || rootCause?.ruleIds[0] === "QS-TOP-CPU" || causeOfSome.includes("QS-TOP-CPU")) recommendations.push(...recommend(...(kind === "postgresql" ? ["PG-CPU"] : ["CPU-SARGABLE", "CPU-MISSING-INDEX"])));
     }
 
     // A wait family's queries (QS-WAITS): its Query Store category, and its figure.
-    if (waitFamily && recorded === "yes" && kind === "sql") {
+    const waitsRan = !!waitFamily && recorded === "yes" && kind === "sql";
+    let waitsFound = false;
+    if (waitFamily && waitsRan) {
         const byCategory = topWaiters;
         const byFigure = waitFamily.figure
             ? [...queryViews(w, plans, from, to, "cpu")].filter((q) => (q.figures[waitFamily.figure!] ?? 0) > 0).sort((a, b) => (b.figures[waitFamily.figure!] ?? 0) - (a.figures[waitFamily.figure!] ?? 0)).slice(0, 3)
@@ -1171,6 +1211,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
             const text = `In ${granularity}, the queries ${parts.join("; and ")}.`;
             findings.push({ ruleId: "QS-WAITS", target, title: `${target}'s queries behind its ${waitFamily.category} waits`, detail: text, severity: "warning", evidence: (byCategory.length ? byCategory.map((x) => x.q) : byFigure).map((q) => ref(new Date(q.intervals[0]?.start ?? from), queryName(q), "RCA Query Waits")) });
             if (!rootCause && byCategory.length) {
+                waitsFound = true;
                 if (incidents.every((i) => i.family === family)) rootCause = { statement: text, confidence: "medium", ruleIds: ["QS-WAITS"], evidence: [ref(new Date(byCategory[0].q.intervals[0]?.start ?? from), `${queryName(byCategory[0].q)}: ${waitFamily.category} ${ms(byCategory[0].waitMs)}`, "RCA Query Waits")] };
                 else causeOfSome.push("QS-WAITS");
             }
@@ -1196,6 +1237,19 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     }
 
     if (retention?.step) nextSteps.push(retention.step);
-    for (const c of changes.filter((c) => c.regression)) nextSteps.push(`Compare plan ${c.newPlan.planId} with ${c.before.map((p) => `plan ${p.planId}`).join(" and ")} of query ${c.queryId}: explain_queries with queryId ${c.queryId} gives both plans' shapes and figures.`);
-    return { details, findings, rootCause, recommendations: [...new Map(recommendations.map((r) => [r.id, r])).values()], nextSteps, notCaptured, causeOfSome: rootCause ? [] : causeOfSome };
+    nextSteps.push(...new Set(regressions.map((c) => `Compare plan ${c.newPlan.planId} with ${c.before.map((p) => `plan ${p.planId}`).join(" and ")} of query ${c.queryId}: explain_queries with queryId ${c.queryId} gives both plans' shapes and figures.`)));
+    // Which rules here checked each incident by its own signal, and, without a root cause, which found its cause (FE2 item 7):
+    // QS-PLAN-REGRESSION checks each CPU, connections, or wait-class incident; QS-TOP-CPU, QS-WAITS, and QS-LOCK-WAITS run
+    // for the first one's signal (QS-LOCK-WAITS names no cause).
+    const byIncident = incidents.map((i) => {
+        const cpuLike = cpuOrConnections(i);
+        const checked = [
+            ...(recorded === "yes" && kind === "sql" && (cpuLike || Object.prototype.hasOwnProperty.call(WAIT_CATEGORIES, i.family)) ? ["QS-PLAN-REGRESSION"] : []),
+            ...(topRan && cpuLike ? ["QS-TOP-CPU"] : []),
+            ...(waitsRan && i.family === family ? ["QS-WAITS"] : []),
+        ];
+        const found = rootCause ? [] : [...(raisedBy(i) ? ["QS-PLAN-REGRESSION"] : []), ...(topCause && cpuLike && !raisedBy(i) ? ["QS-TOP-CPU"] : []), ...(waitsFound && i.family === family ? ["QS-WAITS"] : [])];
+        return { checked, found };
+    });
+    return { details, findings, rootCause, recommendations: [...new Map(recommendations.map((r) => [r.id, r])).values()], nextSteps, notCaptured, causeOfSome: rootCause ? [] : causeOfSome, byIncident };
 }

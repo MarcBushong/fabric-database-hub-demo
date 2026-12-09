@@ -3,7 +3,7 @@
 // investigations and gives it their window, episodes, and envelope; this file holds what's its own: its parameters, its
 // arguments' checks, the minutes it reads (the hour before, for a baseline), and its answer.
 
-import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, analyzeQueries, namesCausesOf, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails, type QueryStoreRecorded } from "./queries";
+import { BASELINE_MINUTES, QS_INTERVAL_MINUTES, QUERY_RANKS, SAMPLE_BEFORE_MS, analyzeQueries, namesCausesOf, notInHistoryYet, queryStoreOf, type QueryIncident, type QueryRank, type QueryStoreAnalysis, type QueryStoreDetails, type QueryStoreRecorded } from "./queries";
 import { unexplainedByQuery } from "./query-store";
 import { emptySidecar, type SidecarEvidence } from "./sidecar";
 import type { SidecarTableKey } from "./spec";
@@ -76,16 +76,28 @@ const asIncident = (e: Episode): QueryIncident => ({ family: e.family, start: e.
 const incidentView = (e: Episode) => ({ key: e.key, family: e.family, signal: e.signal, startUtc: iso(e.start), lastUtc: iso(e.last), endUtc: e.end ? iso(e.end) : null });
 
 /**
- * The first next step when the minutes hold several incidents (the review of 8197da54): the answer ran the rules for the
- * first one's signal only, and a root cause had to be the cause of each, so a null one needs its why. It names each
- * incident with its episodeKey, for explain_incident's own cause and evidence of it: a blocking chain's statements, a wait
- * class's queries.
+ * The first next step when the minutes hold several incidents (the review of 8197da54): a root cause had to be the cause of
+ * each, so a null one needs its why. It names each incident with its episodeKey, for explain_incident's own cause and
+ * evidence of it, and the rules here that checked it by its signal, with, without a root cause, those that found its cause
+ * (FE2 item 7: it said the answer ran the rules for the first one's signal, though QS-PLAN-REGRESSION checks each).
  */
 function incidentsStep(target: RcaTarget, inMinutes: readonly Episode[], a: QueryStoreAnalysis, queryId: string | undefined, withoutQueryId: QueryStoreAnalysis | null): string {
-    const each = inMinutes.map((e) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key})`);
+    const each = inMinutes.map((e, k) => `${e.signal} ${fromTo(e.start, e.last)} UTC (episodeKey ${e.key}): ${checkedWords(a.byIncident[k], !!a.rootCause)}`);
     const list = `${each.slice(0, -1).join("; ")}; and ${each[each.length - 1]}`;
     const cause = a.rootCause ? "This answer's root cause is the cause of each of them" : `This answer names no root cause: ${noCauseWords(inMinutes, a, queryId, withoutQueryId)}`;
-    return `These minutes hold ${inMinutes.length} incidents on ${target}, and this answer ran the rules for the first one's signal: ${list}. ${cause}. To see each one's own cause and evidence, call explain_incident with its episodeKey.`;
+    return `These minutes hold ${inMinutes.length} incidents on ${target}, each with the rules this answer ran for its signal: ${list}. ${cause}. To see each one's own cause and evidence, call explain_incident with its episodeKey.`;
+}
+
+const andList = (items: readonly string[]) => (items.length > 1 ? `${items.slice(0, -1).join(", ")} and ${items[items.length - 1]}` : items[0]);
+
+/** The rules that checked an incident, and, without a root cause, those that found its cause; "none" when no rule here did. */
+function checkedWords(by: { checked: string[]; found: string[] } | undefined, rootCause: boolean): string {
+    if (!by?.checked.length) return "none";
+    const rules = andList(by.checked);
+    if (rootCause) return rules;
+    if (!by.found.length) return `${rules}, which found no cause of it`;
+    if (by.found.length === by.checked.length) return `${rules}, which ${by.found.length > 1 ? "each " : ""}found its cause`;
+    return `${rules}, of which ${andList(by.found)} found its cause`;
 }
 
 /** Why Query Store's evidence names no cause of minutes whose history doesn't hold it, as notRecordedWords says it in full. */
@@ -108,16 +120,22 @@ function noCauseWords(inMinutes: readonly Episode[], a: QueryStoreAnalysis, quer
     if (a.details.recorded !== "yes") return NOT_RECORDED[a.details.recorded];
     if (!inMinutes.some((e) => namesCausesOf(e.family))) return `explain_queries' rules name no cause of ${[...new Set(inMinutes.map((e) => e.signal))].join(" or ")}`;
     // Only when the queryId hid what the rules find without it (the review of f1b76895): QS-WAITS and QS-LOCK-WAITS read every
-    // query, and QS-TOP-CPU runs only for a first incident of CPU or connections.
-    if (queryId && withoutQueryId && (withoutQueryId.rootCause || withoutQueryId.causeOfSome.length)) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries`;
+    // query, and QS-TOP-CPU runs only for a first incident of CPU or connections. It says what they find (FE2 item 7).
+    if (queryId && withoutQueryId && (withoutQueryId.rootCause || withoutQueryId.causeOfSome.length)) return `with queryId ${queryId}, its rules read that query alone and found no cause of them in it; explain_queries without queryId reads all of these minutes' queries, where ${foundWords(withoutQueryId)}`;
     return "the rules it ran found no cause of any of them in Query Store's evidence of these minutes";
+}
+
+/** What an answer's rules found of several incidents: the root cause of each, or the rules that found the cause of some. */
+function foundWords(a: QueryStoreAnalysis): string {
+    if (a.rootCause) return `${a.rootCause.ruleIds[0]} finds their root cause, the cause of each of them`;
+    return `${andList(a.causeOfSome)} ${a.causeOfSome.length > 1 ? "each find" : "finds"} the cause of one or more of them, not of each`;
 }
 
 /**
  * An incident's minutes for Query Store: from the sample before its first one at its level, since what raised it happened
  * after that sample (T3's new plan was compiled 49 s before its CPU incident's first busy minute), to its end.
  */
-export function incidentMinutes(e: Pick<Episode, "start" | "end" | "readEnd" | "last">, sampleMs = 60_000): { from: Date; to: Date } {
+export function incidentMinutes(e: Pick<Episode, "start" | "end" | "readEnd" | "last">, sampleMs = SAMPLE_BEFORE_MS): { from: Date; to: Date } {
     return { from: new Date(e.start.getTime() - sampleMs), to: e.end ?? e.readEnd ?? e.last };
 }
 
