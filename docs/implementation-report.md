@@ -10835,3 +10835,25 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** `tools-query-store.test.ts`, through the preview's own source and the investigations: T3's agent beat has plan 58's change at 14:03:00 with its shape and the force by hand at 14:25:05 to 14:26:05, the third cycle has its return at 14:48:30, and T4's interval from 14:15 has the queue's UPDATE first by time, with its whole 64-bit ID and its lock waits; it fails on the old preview data. The tests that read the preview's source (Root cause, Mission Control, the postmortem, the bounded answers) pass with it.
 
 **Risks.** Preview only: Vite builds only `index.html`, so none of it ships.
+
+#### (d) W2-f's app side: T4's and T5's faults on the scoreboard
+
+**Why.** S2's 05798a2d records T4's beats and T5's RU-storm waves in `scenario_runs`; the scoreboard listed every one of them as **Not supported** ("the history keeps them per capture, not per request"), and the scoreboard, Mission Control, and the postmortem said that T4's and T5's beats aren't in Scenario Runs.
+
+**Work summary.**
+
+- **The grading** (`scoreMonitorBeat`, `fabric/app/src/lib/scoreboard.ts`), from T4's and T5's latest Azure Monitor captures, at the notebook's levels (`MONITOR_SIGNALS`, as `monitor_beat_verdict`), from a beat's start to 5 minutes after its window (`MONITOR_LAG_MINUTES`):
+  - T4's replica-lag beat by its read replica's lag at 60 s, its catch-up after a restart left out (`replicaCatchUp`);
+  - T4's CPU pressure at 80 % for 2 intervals in a row;
+  - T5's RU storm by its 429s, with its business words from the storm's normalized RU peak, 429s, and requests.
+  - T4's connection surge keeps F34's grading. A kind those metrics don't hold is **Not supported**, named by its title, with the note that the Incident RCA's capture of T4 shows it; so is a beat that no capture in view covers.
+- **Once:** `episodesIn` leaves out a measured episode that a recorded beat of the same target's signal accounts for, over its window and the lag after it, as it did for the surge alone.
+- **The data:** `useMission` reads T5's capture before it scores, as T4's, and passes both.
+- **Words:** the scoreboard's T4 and T5 card says its episodes are ones no beat accounts for (a session saved before 2026-12-09 recorded none); its **How it's measured** says how T4's and T5's beats are graded; the postmortem's note and its row label follow.
+- **Docs:** ADR 0030's amendment (how the app grades them), the CHANGELOG, and this report.
+
+**Changed files.** `fabric/app/src/lib/scoreboard.ts`, `src/lib/postmortem.ts`, `src/mission/use-mission.ts`, `src/pages/ScoreboardPage.tsx`, `src/lib/mission.test.ts`, and `src/pages/mission.test.tsx`; `docs/adr/0030-insights-app-mission-control.md`; `CHANGELOG.md`; and this report.
+
+**Validation.** `mission.test.ts`: T4's CPU visible at 80 % for 2 intervals and not for one, with its words; the replica's lag visible at 120 s, and not from its catch-up after a restart; T5's storm by its 429s, not without them, and Not supported without a capture; idle-in-transaction Not supported by its title; and an episode a beat accounts for listed once, while a session with no T4 beat lists them all. On the old scoreboard, the 5 new and changed cases fail. The postmortem's page test takes its new note.
+
+**Risks.** The preview's sample session records no T4 or T5 beat, as before, so the preview shows them as measured episodes; the live proof shows them graded.

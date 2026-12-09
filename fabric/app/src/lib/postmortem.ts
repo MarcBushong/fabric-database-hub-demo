@@ -313,7 +313,7 @@ export function buildPostmortem(input: PostmortemInput): Postmortem {
         for (const s of scores) injectedLines.push(`- **${s.title}** on ${s.target} (${serviceName(s.target)}), ${time(s.injectedAt)} to ${time(s.injectedEnd)} UTC.`);
         for (const r of unscored) injectedLines.push(`- **${faultTitle(r)}** on ${r.target} (${serviceName(r.target)}), ${time(r.windowStart)} to ${time(r.windowEnd)} UTC.`);
     }
-    if (episodes.length + hiddenEpisodes.length > 0) injectedLines.push(`${injected > 0 ? "\n" : ""}T4's and T5's beats aren't in Scenario Runs; their episodes come from their own Azure Monitor metrics, as captured at the session's end.`);
+    if (episodes.length + hiddenEpisodes.length > 0) injectedLines.push(`${injected > 0 ? "\n" : ""}The episodes in T4's and T5's own Azure Monitor metrics, as captured at the session's end, are ones no beat in Scenario Runs accounts for: a session saved before 2026-12-09 recorded none of T4's and T5's beats.`);
     if (hiddenLines.length > 0) {
         injectedLines.push(
             ...(injectedLines.length > 0 ? [""] : []),
@@ -459,7 +459,7 @@ export function postmortemRows(scores: readonly FaultScore[], episodes: readonly
         ...episodes.map((e) => ({
             target: e.target,
             service: serviceName(e.target),
-            fault: `${e.signal} episode (not in Scenario Runs)`,
+            fault: `${e.signal} episode (no beat in Scenario Runs)`,
             injected: null,
             visible: e.visibleAt,
             ttdMin: null,

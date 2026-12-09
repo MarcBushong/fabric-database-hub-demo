@@ -298,8 +298,10 @@ export interface ScoreContext {
     /** Every recorded run in the period: the faults of other plans set the baselines' windows, and resets answer. */
     runs: readonly SessionRun[];
     incidents?: readonly Incident[];
-    /** T4's latest capture of its Azure Monitor metrics: connection-surge's Connections (F34). */
+    /** T4's latest capture of its Azure Monitor metrics: its beats' signals (F34, W2-f), its read replica's lag among them. */
     postgres?: PostgresCapture | null;
+    /** T5's latest capture of its Azure Monitor metrics: its RU storms' 429s (W2-f). */
+    cosmos?: CosmosCapture | null;
 }
 
 /**
@@ -607,9 +609,10 @@ export function scoreFault(run: SessionRun, planKey: string, ctx: ScoreContext):
     const captured = CAPTURE_SIGNALS[families[0] ?? ""];
     const unmeasured = (status: StatusName, note: string): FaultScore => ({ ...base, family: families[0] ?? "", signal: first?.label ?? captured?.label ?? scenario, kind: first?.kind ?? captured?.kind ?? "decimal", status, note });
     if (target === "T4" && families[0] === "connections") return scoreConnectionSurge(base, ctx.postgres ?? null);
-    // T4's and T5's other beats have no signal the notebook reads: their row names the fault, never the first family a
-    // keyword in its name gives (the review of 96abcf65: "connection" made T4's connection surge "Buffer IO (PAGEIOLATCH)
-    // waits", as the notebook's own fallback did before F34, which scores that surge above).
+    // T4's and T5's other beats, in Scenario Runs since 2026-12-09 (W2-f): from their Azure Monitor metrics, as the
+    // notebook's verdict reads them. A kind whose signal those metrics don't hold is named by its title, never by the first
+    // family a keyword in its name gives (the review of 96abcf65: "connection" read as Buffer IO waits).
+    if (target === "T4" || target === "T5") return scoreMonitorBeat(base, scenario, ctx);
     if (target !== "T1" && target !== "T2" && target !== "T3") return { ...unmeasured("Not supported", `${target}'s beats show in its Azure Monitor metrics, which the history keeps per capture, not per request.`), signal: scenarioTitle(scenario) };
 
     const targetBins = ctx.bins.filter((b) => b.target === target).sort((a, b) => a.at.getTime() - b.at.getTime());
@@ -810,6 +813,120 @@ export function scorePlan(plan: Plan, ctx: ScoreContext): FaultScore[] {
     return plan.faults.map((run) => scoreFault(run, plan.key, ctx));
 }
 
+/** How long after a T4 or T5 beat's window its signal is looked for: the notebook's verdict's MONITOR_LAG_MINUTES (W2-f). */
+export const MONITOR_LAG_MINUTES = 5;
+
+/** A T4 or T5 beat's signal in its Azure Monitor metrics, as the notebook's verdict reads it (MONITOR_BEAT_SIGNALS). */
+interface MonitorSignal {
+    family: string;
+    /** Whose series: T4's, its read replica's, or T5's. */
+    series: "T4" | "T4-replica" | "T5";
+    metric: string;
+    label: string;
+    kind: NumberKind;
+    level: number;
+    /** How many intervals in a row. */
+    minPoints: number;
+    basis: string;
+    short: string;
+}
+
+/** Each T4 or T5 scenario its metrics show, by target and scenario; connection-surge's is F34's (scoreConnectionSurge). */
+export const MONITOR_SIGNALS: Readonly<Record<string, MonitorSignal>> = {
+    "T4|replica-lag": { family: "replica_lag", series: "T4-replica", metric: POSTGRES_METRICS.lag, label: "read replica lag", kind: "seconds", level: REPLICA_LAG_WARNING_SECONDS, minPoints: 1, basis: "the replica lag's warning level, its catch-up after a restart left out", short: "lag warning level" },
+    "T4|cpu-pressure": { family: "cpu", series: "T4", metric: POSTGRES_METRICS.cpu, label: "CPU", kind: "percent", level: 80, minPoints: 2, basis: "the notebook's episode level", short: "episode level" },
+    "T5|ru-storm": { family: "throttle", series: "T5", metric: COSMOS_METRICS.throttled, label: "throttled requests (429s)", kind: "int", level: 1, minPoints: 1, basis: "a throttled request, a 429, or more", short: "a 429" },
+};
+
+/** Whether a T4 or T5 scenario has a signal in its Azure Monitor metrics: the others are Not supported on the scoreboard. */
+export function monitorShows(target: string, scenario: string): boolean {
+    return (target === "T4" && scenario === "connection-surge") || `${target}|${scenario}` in MONITOR_SIGNALS;
+}
+
+/**
+ * A T4 or T5 beat (W2-f), from its target's latest Azure Monitor capture, as the notebook's verdict reads it: visible when
+ * its signal reaches its level for its intervals in a row between its start and MONITOR_LAG_MINUTES after its window
+ * (T4's read replica lag at 60 s, its catch-up after a restart left out; T4's CPU at 80 % for 2 intervals; T5's 429s).
+ * Not supported when no capture in view covers it, or for a kind whose signal those metrics don't hold, which the Incident
+ * RCA's capture of T4 shows.
+ */
+function scoreMonitorBeat(base: Omit<FaultScore, "family" | "signal" | "kind" | "status" | "note">, scenario: string, ctx: ScoreContext): FaultScore {
+    const spec = MONITOR_SIGNALS[`${base.target}|${scenario}`];
+    if (!spec) {
+        const what = scenarioTitle(scenario);
+        return {
+            ...base,
+            family: expectedFamilies(scenario)[0] ?? "",
+            signal: what,
+            kind: "decimal",
+            status: "Not supported",
+            note: `${base.target}'s Azure Monitor metrics don't hold ${what}'s signal${base.target === "T4" ? `: the Incident RCA's capture of T4 shows it` : ""}.`,
+        };
+    }
+    const owner = spec.series === "T5" ? "T5" : "T4";
+    const postgres = ctx.postgres ?? null;
+    const cosmos = ctx.cosmos ?? null;
+    const capture = spec.series === "T5" ? cosmos : postgres;
+    const fallback = capture?.intervalMinutes ?? (spec.series === "T5" ? 1 : 5);
+    const stepMs = fallback * MIN;
+    type Point = { at: Date; value: number; minutes?: number; grain?: number };
+    let points: Point[] = [];
+    if (spec.series === "T5") points = cosmos ? oneReadingEach(cosmosSeries(cosmos, spec.metric)) : [];
+    else if (postgres) {
+        const series = oneReadingEach(postgresSeries(postgres, spec.series, spec.metric));
+        // The read replica's catch-up after a restart is never its lag (replicaCatchUp), as the notebook's verdict.
+        const caught = new Set(spec.family === "replica_lag" ? replicaCatchUp(postgres, series) : []);
+        points = series.filter((p) => !caught.has(p));
+    }
+    const from = base.injectedAt.getTime();
+    const to = base.injectedEnd.getTime() + MONITOR_LAG_MINUTES * MIN;
+    const inWindow = points.filter((p) => p.at.getTime() + spanMinutes(p, fallback) * MIN > from && p.at.getTime() < to);
+    const step = (capture?.saves ?? 1) > 1 && inWindow.length > 0 ? Math.max(...inWindow.map((p) => grainMinutes(p, fallback))) : (capture?.intervalMinutes ?? null);
+    const common = { ...base, family: spec.family, signal: spec.label, kind: spec.kind, binMinutes: step };
+    if (inWindow.length === 0) {
+        return { ...common, status: "Not supported", note: `No capture of ${owner}'s Azure Monitor metrics in view covers it: this view reads ${owner}'s metrics in its latest capture's window, from every save there, and the history keeps them per capture, not per request.` };
+    }
+    const bound: Bound = { value: spec.level, strict: false, minBins: spec.minPoints, basis: spec.basis, short: spec.short };
+    const top = inWindow.reduce((a, p) => (p.value > a.value ? p : a));
+    const measured = { ...common, bound, peak: top.value, peakAt: top.at };
+    const run = runsAtOrAbove(points, spec.level, spec.minPoints, stepMs).find((r) => r.from.getTime() < to && r.end.getTime() > from);
+    const until = new Date(to);
+    if (!run) {
+        return {
+            ...measured,
+            status: "Warning",
+            note: `Not visible: ${spec.label} didn't reach ${formatLevel(spec.level, spec.kind)}${spec.minPoints > 1 ? ` for ${spec.minPoints} intervals in a row` : ""} from its injection until ${formatTimeUtc(until)} UTC, ${MONITOR_LAG_MINUTES} minutes after its window; its peak was ${formatLevel(top.value, spec.kind)} at ${formatTimeUtc(top.at)} UTC.`,
+        };
+    }
+    const visibleMin = minutesBetween(run.from, run.to ?? run.end);
+    const why: "ongoing" | "brokeOff" | null = run.to ? null : run.ongoing ? "ongoing" : "brokeOff";
+    const recoveryNote = !why ? "" : why === "ongoing" ? NO_RECOVERY.ongoing.note : `Its metrics break off after ${formatTimeUtc(run.last)} UTC, its last interval at its bound, so its recovery isn't measured.`;
+    // T5's business words take its normalized RU's peak, its 429s, and its requests over the run, as its episodes' do.
+    const t5 = spec.series === "T5" && cosmos ? cosmosOver(cosmos, run.from.getTime(), (run.to ?? run.end).getTime()) : null;
+    return {
+        ...measured,
+        visibleAt: run.from,
+        recoveredAt: run.to,
+        ongoing: run.ongoing,
+        ttdMin: minutesBetween(base.injectedAt, run.from),
+        ttrMin: run.to ? minutesBetween(base.injectedAt, run.to) : null,
+        visibleMin,
+        status: "Pass",
+        note: `Visible: ${spec.label} ${boundText(bound, spec.kind)} (${spec.basis})${spec.minPoints > 1 ? ` for ${spec.minPoints} intervals in a row` : ""} in ${owner}'s Azure Monitor metrics.${recoveryNote ? ` ${recoveryNote}` : ""}`,
+        recoveryNote,
+        recoveryWord: why ? NO_RECOVERY[why].word : "",
+        impact: impactOf({ target: spec.series === "T4-replica" ? "T4-replica" : base.target, family: spec.family, durationMin: visibleMin, ongoing: run.ongoing, peak: t5 ? t5.peak : top.value, ...(t5 ? { throttled: t5.throttled, requests: t5.requests } : {}) }),
+    };
+}
+
+/** T5's normalized RU peak, 429s, and requests over some minutes of its capture. */
+function cosmosOver(capture: CosmosCapture, from: number, to: number): { peak: number | null; throttled: number; requests: number | null } {
+    const within = (metric: string) => oneReadingEach(cosmosSeries(capture, metric)).filter((p) => p.at.getTime() >= from && p.at.getTime() < to);
+    const peak = within(COSMOS_METRICS.normalizedRu).reduce<number | null>((a, p) => (a === null || p.value > a ? p.value : a), null);
+    const requests = within(COSMOS_METRICS.requests).reduce((a, p) => a + p.value, 0);
+    return { peak, throttled: within(COSMOS_METRICS.throttled).reduce((a, p) => a + p.value, 0), requests: requests || null };
+}
+
 // ---------- T4 and T5: what their Azure Monitor metrics show ----------
 
 /** A signal episode in T4's or T5's captured metrics. The history doesn't record when their beats were injected. */
@@ -991,24 +1108,31 @@ export function postgresEpisodes(capture: PostgresCapture | null): MeasuredEpiso
     for (const run of runsAtOrAbove(replayed, REPLICA_LAG_WARNING_SECONDS, 1, stepMs)) out.push(episode("T4-replica", "replica_lag", "read replica lag", "seconds", `${REPLICA_LAG_WARNING_SECONDS} s`, run));
     const cpu = oneReadingEach(postgresSeries(capture, "T4", POSTGRES_METRICS.cpu));
     for (const run of runsAtOrAbove(cpu, 80, 2, stepMs)) out.push(episode("T4", "cpu", "CPU", "percent", "80 %", run));
-    // A session's connection surges (F34): its T4 beats aren't in Scenario Runs, so they show here, by T4's connections at the
-    // slots clients can use, never by its failed connections, which didn't count the surge's refused attempts live.
+    // A session's connection surges (F34), by T4's connections at the slots clients can use, never by its failed connections,
+    // which didn't count the surge's refused attempts live. A surge the plan records is scored there instead (episodesIn).
     const connections = oneReadingEach(postgresSeries(capture, "T4", POSTGRES_METRICS.connections));
     for (const run of runsAtOrAbove(connections, POSTGRES_USABLE_CONNECTIONS, 1, stepMs)) out.push(episode("T4", "connections", CAPTURE_SIGNALS.connections.label, "int", `${POSTGRES_USABLE_CONNECTIONS} connections`, run));
     return out.sort((a, b) => a.visibleAt.getTime() - b.visibleAt.getTime());
 }
 
 /**
- * The episodes that overlap a plan's window (T4's and T5's captures cover the latest session they were saved with). A T4
- * connection surge that the plan records as a fault is scored there (scoreConnectionSurge), so its episode isn't listed twice.
+ * The episodes that overlap a plan's window (T4's and T5's captures cover the latest session they were saved with). One
+ * that a recorded T4 or T5 beat of the plan accounts for, a fault of the same target's signal over the same minutes, is
+ * scored there (scoreConnectionSurge, scoreMonitorBeat: W2-f), so it isn't listed twice; a session saved before 2026-12-09
+ * recorded none of T4's and T5's beats, so its episodes all show here.
  */
 export function episodesIn(episodes: readonly MeasuredEpisode[], plan: Pick<Plan, "start" | "end"> & Partial<Pick<Plan, "faults">>): MeasuredEpisode[] {
     const from = plan.start.getTime();
     const to = plan.end.getTime() + TELEMETRY_LAG_MINUTES * MIN;
     const endOf = (e: MeasuredEpisode) => (e.recoveredAt ?? e.endAt ?? (e.ongoing ? new Date(8.64e15) : e.visibleAt)).getTime();
-    const surges = (plan.faults ?? []).filter((r) => r.target === "T4" && scenarioOf(r) === "connection-surge" && r.windowStart !== null && r.windowEnd !== null);
-    const scored = (e: MeasuredEpisode) =>
-        e.target === "T4" && e.family === "connections" && surges.some((r) => e.visibleAt.getTime() < (r.windowEnd as Date).getTime() && endOf(e) > (r.windowStart as Date).getTime());
+    // Each recorded beat whose signal an episode can be: its episode's target and family, over its window and the lag after it.
+    const signals = (plan.faults ?? []).flatMap((r) => {
+        if (r.windowStart === null || r.windowEnd === null) return [];
+        const scenario = scenarioOf(r);
+        const spec = r.target === "T4" && scenario === "connection-surge" ? { series: "T4", family: "connections" } : MONITOR_SIGNALS[`${r.target}|${scenario}`];
+        return spec ? [{ target: spec.series, family: spec.family, from: (r.windowStart as Date).getTime(), to: (r.windowEnd as Date).getTime() + (spec.family === "connections" ? 0 : MONITOR_LAG_MINUTES * MIN) }] : [];
+    });
+    const scored = (e: MeasuredEpisode) => signals.some((s) => e.target === s.target && e.family === s.family && e.visibleAt.getTime() < s.to && endOf(e) > s.from);
     return episodes.filter((e) => e.visibleAt.getTime() < to && (e.recoveredAt ?? e.endAt ?? e.visibleAt).getTime() >= from && !scored(e));
 }
 

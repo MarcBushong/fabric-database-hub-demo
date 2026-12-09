@@ -294,7 +294,7 @@ describe("Mission Control", () => {
                 const text = dialog.textContent ?? "";
                 // The session's first fault on T3, in the key either way, and the note on T4's and T5's episodes.
                 expect(text).toMatch(/on T3 \(Scheduling\), 13:31 to 13:43 UTC\./);
-                expect(text).toContain("T4's and T5's beats aren't in Scenario Runs; their episodes come from their own Azure Monitor metrics, as captured at the session's end.");
+                expect(text).toContain("The episodes in T4's and T5's own Azure Monitor metrics, as captured at the session's end, are ones no beat in Scenario Runs accounts for: a session saved before 2026-12-09 recorded none of T4's and T5's beats.");
                 // Shown, T3's faults and T4's and T5's episodes are in the timeline above; hidden, the key lists them.
                 expect(/on T4 \(Reporting\), \d\d:\d\d to \d\d:\d\d UTC, an episode in its Azure Monitor metrics\./.test(text)).toBe(hides);
                 expect(/on T5 \(Patient events\), \d\d:\d\d to \d\d:\d\d UTC, an episode in its Azure Monitor metrics\./.test(text)).toBe(hides);

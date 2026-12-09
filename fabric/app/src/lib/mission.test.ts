@@ -168,14 +168,17 @@ describe("the scoreboard", () => {
     // The review of 96abcf65: T4's connection surge read "Buffer IO (PAGEIOLATCH) waits" in the Signal column, the first
     // family a keyword in its name gave ("connect-io-n"), as the notebook's own fallback did; T5's storm read its raw ID.
     // Since the release's follow-ups (F34), the surge is graded by T4's connections, which name its signal.
-    it("names T4's and T5's beats, which it doesn't measure, by their title in the Signal column, and T4's connection surge by its connections (F34)", () => {
-        const runs = [run(SESSION, "all", "session", 0, 90), run(`${SESSION}:00`, "T4", "incident:connection-surge", 10, 18), run(`${SESSION}:01`, "T5", "incident:ru-storm", 30, 40)];
+    it("names T4's and T5's beats by their title in the Signal column when their metrics don't hold them, and by their own signal when they do (F34, W2-f)", () => {
+        const runs = [run(SESSION, "all", "session", 0, 90), run(`${SESSION}:00`, "T4", "incident:connection-surge", 10, 18), run(`${SESSION}:01`, "T5", "incident:ru-storm", 30, 40), run(`${SESSION}:02`, "T4", "incident:idle-in-transaction", 50, 60)];
         const scores = scorePlan(toPlans(runs)[0], { bins: [], beats: [], runs });
+        // No capture in view: the surge and the storm by their own signal, Not supported; idle-in-transaction by its title.
         expect(scores.map((s) => [s.status, s.signal])).toEqual([
             ["Not supported", "active connections"],
-            ["Not supported", scenarioTitle("ru-storm")],
+            ["Not supported", "throttled requests (429s)"],
+            ["Not supported", scenarioTitle("idle-in-transaction")],
         ]);
-        expect(scenarioTitle("ru-storm")).not.toBe("ru-storm");
+        expect(scenarioTitle("idle-in-transaction")).not.toBe("idle-in-transaction");
+        expect(scores[2].note).toBe(`T4's Azure Monitor metrics don't hold ${scenarioTitle("idle-in-transaction")}'s signal: the Incident RCA's capture of T4 shows it.`);
         // The keyword fallback matches a keyword only at a word's start, as the notebook does since F34.
         expect(expectedFamilies("connection-surge")).toEqual(["connections"]);
     });
@@ -592,7 +595,7 @@ describe("T4's connection surge (F34)", () => {
     });
 
     it("shows a session's surges as T4's measured episodes, by its connections at the slots clients can use, and a recorded surge once", () => {
-        // A session's T4 beats aren't in Scenario Runs (ADR 0030), so its surges show only here.
+        // A session saved before 2026-12-09 recorded none of its T4 beats in Scenario Runs (ADR 0030), so its surges show only here.
         const pg = capture([13, 39, 37, 28, 26, 18]);
         const [conn] = postgresEpisodes(pg).filter((e) => e.family === "connections");
         expect(conn).toMatchObject({ target: "T4", signal: "active connections", peak: 39, visibleMin: 10, ongoing: false, note: "Back under 35 connections at 13:45 UTC." });
@@ -605,6 +608,79 @@ describe("T4's connection surge (F34)", () => {
     });
 });
 
+describe("T4's and T5's beats on the scoreboard (W2-f)", () => {
+    // The session's T4 and T5 beats, in Scenario Runs since 2026-12-09, graded from their Azure Monitor captures at the
+    // notebook's levels (monitor_beat_verdict), from their start to 5 minutes after their window.
+    const pg = (cpu: Array<number | null>, lag: Array<number | null> = []): PostgresCapture => ({
+        capturedAt: at(120),
+        windowStart: at(0),
+        windowEnd: at(90),
+        intervalMinutes: 5,
+        servers: {},
+        points: [
+            ...cpu.flatMap((value, i) => (value === null ? [] : [{ at: at(i * 5), target: "T4" as const, server: "pgflex01-test", metric: "cpu_percent", value }])),
+            ...lag.flatMap((value, i) => (value === null ? [] : [{ at: at(i * 5), target: "T4-replica" as const, server: "pgreplica01-test", metric: "physical_replication_delay_in_seconds", value }])),
+        ],
+    });
+    // T5's 429s a minute: a storm at 51 to 53, at 100 % normalized RU.
+    const storm = (throttled: (m: number) => number): CosmosCapture => ({
+        account: "cosmos01-test",
+        capturedAt: at(120),
+        windowStart: at(0),
+        windowEnd: at(70),
+        intervalMinutes: 1,
+        points: Array.from({ length: 70 }, (_, m) => [
+            { at: at(m), metric: "ThrottledRequests", value: throttled(m) },
+            { at: at(m), metric: "NormalizedRUConsumption", value: throttled(m) > 0 ? 100 : 40 },
+            { at: at(m), metric: "TotalRequests", value: 600 },
+        ]).flat(),
+    });
+    const runs = [run(SESSION, "all", "session", 0, 90), run(`${SESSION}:00`, "T4", "incident:cpu-pressure", 10, 20), run(`${SESSION}:01`, "T4", "incident:replica-lag", 30, 45), run(`${SESSION}:02`, "T5", "incident:ru-storm", 50, 55)];
+    const score = (postgres: PostgresCapture | null, cosmos: CosmosCapture | null = null) => scorePlan(toPlans(runs)[0], { bins: [], beats: [], runs, postgres, cosmos });
+    const calmLag = Array.from({ length: 18 }, () => 4);
+
+    it("grades T4's CPU at 80 % for 2 intervals in a row, and says how far it got when it didn't", () => {
+        const [cpu] = score(pg([20, 20, 85, 90, 88, 20, 20], calmLag));
+        expect(cpu).toMatchObject({ status: "Pass", family: "cpu", signal: "CPU", peak: 90, ttdMin: 0, ttrMin: 15, visibleMin: 15 });
+        expect(cpu.note).toBe("Visible: CPU at least 80.0 % (the notebook's episode level) for 2 intervals in a row in T4's Azure Monitor metrics.");
+        expect(cpu.impact?.service).toBe("Reporting");
+        const [once] = score(pg([20, 20, 85, 20, 20, 20, 20], calmLag));
+        expect(once).toMatchObject({ status: "Warning", visibleAt: null, impact: null });
+        expect(once.note).toBe("Not visible: CPU didn't reach 80.0 % for 2 intervals in a row from its injection until 13:55 UTC, 5 minutes after its window; its peak was 85.0 % at 13:40 UTC.");
+    });
+
+    it("grades T4's read replica lag at 60 s on the replica, never its catch-up after a restart", () => {
+        const lag = [...calmLag];
+        lag.splice(6, 3, 120, 130, 40);
+        const [, replica] = score(pg([20], lag));
+        expect(replica).toMatchObject({ status: "Pass", family: "replica_lag", signal: "read replica lag", peak: 130, ttdMin: 0, ttrMin: 10 });
+        expect(replica.impact?.service).toBe("Reports' DR copy");
+        // Stopped from 13:45 to 14:00, the replica reports 1,500 s at 14:00, the time since it last replayed: its catch-up.
+        const restarted = [5, 5, 5, null, null, null, 1500, 4, 4, 4, 4, 4];
+        expect(score(pg([20], restarted))[1]).toMatchObject({ status: "Warning", visibleAt: null });
+    });
+
+    it("grades T5's RU storm by its 429s, with the storm's normalized RU and requests in its business words", () => {
+        const [, , ru] = score(null, storm((m) => [0, 3, 5, 2][m - 50] ?? 0));
+        expect(ru).toMatchObject({ status: "Pass", family: "throttle", signal: "throttled requests (429s)", peak: 5, ttdMin: 1, ttrMin: 4, visibleMin: 3 });
+        expect(ru.impact?.service).toBe("Patient events");
+        expect(ru.impact?.sentence).toContain("10");
+        expect(score(null, storm(() => 0))[2]).toMatchObject({ status: "Warning", visibleAt: null });
+        // Without a capture in view, Not supported, as T4's surge.
+        expect(score(null, null)[2]).toMatchObject({ status: "Not supported" });
+        expect(score(null, null)[2].note).toMatch(/^No capture of T5's Azure Monitor metrics in view covers it/);
+    });
+
+    it("lists a T4 or T5 episode once: on the scoreboard when a recorded beat accounts for it, among the metrics' episodes otherwise", () => {
+        const capture = pg([20, 20, 85, 90, 88, 20, 20, 20, 20, 20, 20, 20, 20, 20, 85, 90, 20, 20], calmLag);
+        const plan = toPlans(runs)[0];
+        const cpu = postgresEpisodes(capture).filter((e) => e.family === "cpu");
+        expect(cpu.map((e) => e.visibleAt)).toEqual([at(10), at(70)]);
+        expect(episodesIn(postgresEpisodes(capture), plan).filter((e) => e.family === "cpu").map((e) => e.visibleAt)).toEqual([at(70)]);
+        // A session saved before 2026-12-09 recorded no T4 beat: every episode shows.
+        expect(episodesIn(postgresEpisodes(capture), toPlans([run(SESSION, "all", "session", 0, 90)])[0]).filter((e) => e.family === "cpu")).toHaveLength(2);
+    });
+});
 describe("the service map's nodes", () => {
     it("gives the DR copy its status from the capture's read replica lag, and No data without a lag series", () => {
         const capture = (lag: number[]): PostgresCapture => ({

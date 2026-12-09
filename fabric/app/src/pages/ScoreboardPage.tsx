@@ -17,7 +17,8 @@ import type { ColumnSpec } from "@/data/queries";
 import { serviceOf } from "@/lib/business";
 import { formatLevel, formatTimeUtc } from "@/lib/format";
 import { nextSessionStart, POSTMORTEM_COLUMNS, postmortemRows, type PostmortemInput } from "@/lib/postmortem";
-import { aggregate, howMeasured, minutesText, RECOVERED_BINS, SCOREBOARD_SUBTITLE, summarize, TELEMETRY_LAG_MINUTES, type Aggregate, type FaultScore } from "@/lib/scoreboard";
+import { POSTGRES_USABLE_CONNECTIONS, REPLICA_LAG_WARNING_SECONDS } from "@/lib/insights";
+import { aggregate, howMeasured, minutesText, MONITOR_LAG_MINUTES, RECOVERED_BINS, SCOREBOARD_SUBTITLE, summarize, TELEMETRY_LAG_MINUTES, type Aggregate, type FaultScore } from "@/lib/scoreboard";
 import { GlobalFilter } from "@/shell/GlobalFilter";
 import { ChartView } from "@/visuals/ChartView";
 import { BigStat, LensSwitch, LoadNotice, MissingSession, PlanPicker, PostmortemButton } from "@/mission/parts";
@@ -264,7 +265,7 @@ export default function ScoreboardPage() {
                     id="scoreboard.metrics"
                     className="span-12"
                     title="T4 and T5: what their metrics show"
-                    subtitle="Their beats aren't in Scenario Runs, so their injections aren't in the history; their episodes and recoveries are, from the Azure Monitor metrics captured at the session's end."
+                    subtitle="Episodes in their Azure Monitor metrics, captured at the session's end, that no beat in Scenario Runs accounts for: a session saved before 2026-12-09 recorded none of T4's and T5's beats."
                     specs={data.specs}
                     loading={false}
                     table={null}
@@ -289,10 +290,13 @@ export default function ScoreboardPage() {
                 <h3 id="sb-how-title">How it's measured</h3>
                 <ul>
                     <li>
-                        <strong>What was injected:</strong> Scenario Runs, which NB_DatabaseHub_LiveActivity writes at the session's end from the control's plan: each beat on T1 to T3, its scenario, and its window. The Database Agent beat counts from when its plan regressed.
+                        <strong>What was injected:</strong> Scenario Runs, which NB_DatabaseHub_LiveActivity writes at the session's end from the control's plan: each beat on T1 to T5, its scenario, and its window (T4's and T5's since 2026-12-09). The Database Agent beat counts from when its plan regressed.
                     </li>
                     <li>
                         <strong>Signal visible in telemetry:</strong> the first bin, from the injection to {TELEMETRY_LAG_MINUTES} minutes after its window, where the scenario's own signal reaches the analysis notebook's level: CPU 80 %, or 1.5 times and 10 points above its baseline; blocked processes or Log Rate Governor waits above 0; Buffer IO waits 1 s; other wait categories 5 s per bin; for 2 bins in a row where the notebook asks for them. It's by the telemetry's sample time: Database Hub shows the telemetry 3 to 15 minutes later, and what it detected isn't in the history.
+                    </li>
+                    <li>
+                        <strong>T4 and T5:</strong> in their Azure Monitor metrics as the session's end captured them, from the injection to {MONITOR_LAG_MINUTES} minutes after its window, at the notebook's levels: T4's read replica lag {REPLICA_LAG_WARNING_SECONDS} s (its catch-up after a restart left out), its connections at the {POSTGRES_USABLE_CONNECTIONS} slots clients can use (within its window), its CPU 80 % for 2 intervals in a row, and T5's 429s. T4's idle-in-transaction, locking-blocking, I/O pressure, and missing-index beats are Not supported: those metrics don't hold their signal, which the Incident RCA's capture of T4 shows.
                     </li>
                     <li>
                         <strong>Answered:</strong> a response step, where one exists: the Database Agent loop's documented response (the last good plan, forced), or a reset. The others end at their time limit.

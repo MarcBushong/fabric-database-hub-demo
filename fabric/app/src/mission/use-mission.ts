@@ -254,17 +254,17 @@ export function useMission(others = 0): MissionData {
     const scoreError = series.error && !series.stale ? series.error : null;
     const seriesPending = series.loading && !series.data;
     const waitsSettled = waits.results.every((r, i) => r !== undefined || waits.errors[i] !== undefined);
-    // T4's capture scores its connection surge (F34), so it's read before the faults are, and they wait for its first load.
+    // T4's and T5's captures score their beats (F34, W2-f), so they're read before the faults are, and they wait for their first load.
     const postgres = useMemo(() => latestPostgresCapture(pgSeriesRows), [pgSeriesRows]);
-    const pgPending = pgSeries.loading && !pgSeries.data;
+    const cosmos = useMemo(() => latestCosmosCapture(cosmosSeriesRows), [cosmosSeriesRows]);
+    const pgPending = (pgSeries.loading && !pgSeries.data) || (cosmosSeriesState.loading && !cosmosSeriesState.data);
     const scored = useMemo(() => {
         const map = new Map<string, FaultScore[]>();
         if (!waitsSettled || seriesPending || pgPending || scoreError) return map;
-        for (const p of shown) map.set(p.key, scorePlan(p, { bins, beats, runs, incidents, postgres }));
+        for (const p of shown) map.set(p.key, scorePlan(p, { bins, beats, runs, incidents, postgres, cosmos }));
         return map;
-    }, [shown, bins, beats, runs, incidents, postgres, waitsSettled, seriesPending, pgPending, scoreError]);
+    }, [shown, bins, beats, runs, incidents, postgres, cosmos, waitsSettled, seriesPending, pgPending, scoreError]);
 
-    const cosmos = useMemo(() => latestCosmosCapture(cosmosSeriesRows), [cosmosSeriesRows]);
     const allEpisodes = useMemo(
         () =>
             [...(view.targets.includes("T5") ? cosmosEpisodes(cosmos, cosmosFindingRows) : []), ...(view.targets.includes("T4") ? postgresEpisodes(postgres) : [])].sort(
