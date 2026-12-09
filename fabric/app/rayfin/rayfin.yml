@@ -30,6 +30,9 @@ services:
     # reads Database Hub as the app item's owner, scoped to the demo's resource group, which configure-fabric-app.ps1
     # writes into the stage (scope.generated.ts). Manage's manageAccess, manageRequest, and manageJob (manage.ts): they
     # check the caller and start the control's notebook within its catalog (manage.generated.ts, written at deploy; ADR 0029).
+    # The incident log's incidentLogRead, incidentLogEntry, and incidentLogWrite (incident-log.ts): they check the caller as
+    # Manage does, let operators write, and keep the log in the demo's lakehouse with the Storage audience
+    # (incident-log.generated.ts, written at deploy; ADR 0032).
     # https://learn.microsoft.com/fabric/apps/functions
     enabled: true
     buildCommand: npm run build

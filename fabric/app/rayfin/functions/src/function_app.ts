@@ -4,9 +4,11 @@
 import { UserDataFunctions } from "@microsoft/fabric-user-data-functions";
 
 import { registerEstate } from "./estate.js";
+import { registerIncidentLog } from "./incident-log.js";
 import { registerManage } from "./manage.js";
 
 const udf = new UserDataFunctions();
 
 registerEstate(udf);
 registerManage(udf);
+registerIncidentLog(udf);
