@@ -2981,10 +2981,42 @@ function Get-DemoActivityControlActiveJob {
         $status = [string](Get-DemoMemberValue -InputObject $properties -Name 'status')
         $name = [string](Get-DemoMemberValue -InputObject (Get-DemoMemberValue -InputObject $properties -Name 'runbook') -Name 'name')
         if ($name -eq $Runbook -and $status -in $script:ActivityControlActiveJobStatuses) {
-            $active.Add([pscustomobject]@{ Id = [string](Get-DemoMemberValue -InputObject $properties -Name 'jobId'); Status = $status })
+            $active.Add([pscustomobject]@{ Id = [string](Get-DemoMemberValue -InputObject $properties -Name 'jobId'); Status = $status; Created = (ConvertTo-DemoUtcDateTime -Value (Get-DemoMemberValue -InputObject $properties -Name 'creationTime')) })
         }
     }
     return [pscustomobject]@{ Ok = $true; Error = ''; Jobs = $active.ToArray() }
+}
+
+function Get-DemoQueuedJobText {
+    <#
+    .SYNOPSIS
+    What to say of a control job that Azure Automation hasn't started yet (item 9, 2026-12-09: in West Central US on
+    2026-11-23, it started jobs 15 to 44 minutes after they were queued), instead of its status: "Azure Automation hasn't
+    started it yet: it's been queued since 13:52 UTC, 12 minutes ago". A queued job's status is New or Activating (Job -
+    List By Automation Account: https://learn.microsoft.com/rest/api/automation/job/list-by-automation-account). '' for a
+    job that started. Internal and pure.
+    #>
+    [CmdletBinding()]
+    [OutputType([string])]
+    param(
+        [AllowEmptyString()]
+        [string] $Status,
+
+        [AllowNull()]
+        [object] $CreatedUtc,
+
+        [Parameter(Mandatory)]
+        [datetime] $NowUtc
+    )
+
+    if ($Status -notin 'New', 'Activating') {
+        return ''
+    }
+    if ($CreatedUtc -isnot [datetime]) {
+        return 'Azure Automation hasn''t started it yet ({0})' -f $Status
+    }
+    $minutes = [int][Math]::Max(0, [Math]::Floor(($NowUtc - $CreatedUtc).TotalMinutes))
+    return ('Azure Automation hasn''t started it yet: it''s been queued since {0} UTC, {1} minute{2} ago' -f $CreatedUtc.ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture), $minutes, $(if ($minutes -eq 1) { '' } else { 's' }))
 }
 
 function Get-DemoActivityControlActiveStopJob {
@@ -3067,6 +3099,11 @@ function Wait-DemoActivityControlStopJob {
     if (@($state.Jobs).Count -gt 0) {
         $job = @($state.Jobs)[0]
         $evidence['jobId'] = $job.Id
+        $queued = Get-DemoQueuedJobText -Status ([string]$job.Status) -CreatedUtc (Get-DemoMemberValue -InputObject $job -Name 'Created') -NowUtc ([datetime]::UtcNow)
+        if ($queued) {
+            # Item 9 (2026-12-09): a job that hasn't started yet says so, with how long it's been queued, not "still New".
+            return (New-DemoResult -CheckId $checkId -Area 'workload' -Target 'subscription' -Status 'Warning' -Message ('The on-demand stop job {0} ({1}) hadn''t run after {2}: {3}. The start carried on, and that job may deallocate the VMs this start brings up once it runs.' -f $name.StopRunbook, $job.Id, $waited, $queued) -Evidence $evidence -Remediation $check -DocUrl $doc)
+        }
         return (New-DemoResult -CheckId $checkId -Area 'workload' -Target 'subscription' -Status 'Warning' -Message ('The on-demand stop job {0} ({1}) was still {2} after {3}: the start carried on, and that job may deallocate the VMs this start brings up.' -f $name.StopRunbook, $job.Id, $job.Status, $waited) -Evidence $evidence -Remediation $check -DocUrl $doc)
     }
     if ($polls -eq 0) {

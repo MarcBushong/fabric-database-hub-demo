@@ -10627,6 +10627,31 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 - **A warm target whose telemetry is broken** for good is a **Fail** 30 minutes after its activity's dispatch instead of at the first check. It's still a **Fail** in the same session, and the Warning before it names the time.
 - **The live proof:** `./scripts/start-demo.ps1`, then Run all a few minutes later. T2 must be pending, then a **Pass** at a check again.
 
+#### (d) A late Azure Automation job, said as such (item 9)
+
+**Work summary.** In West Central US on 2026-11-23, Azure Automation started jobs 15 to 44 minutes after they were queued. Run all's wait then ended with "the session's status didn't say it runs within 30 minutes (last phase: none)", and a late stop job read as "still New".
+
+- **Run all** (`NB_DatabaseHub_Control`):
+  - A session's job writes the session's status as its first step, so when nothing has come 5 minutes after Run all sent the start (`QUEUED_NOTE_MINUTES`), `follow_status` says once: "Azure Automation hasn't started the session's job yet: it's been queued since 14:00 (UTC), when Run all sent it", with how long Run all waits.
+  - After the 30 minutes with nothing from the job, the **Warning** says the same (`queued_warning`), with where the job's state is (New or Activating: not started yet), what it does once it runs, and the role's fix for a job that ended without a status.
+  - A stop writes its result only at its end, so Run all can't tell a stop job that hasn't started from one that still runs. After 25 minutes, the **Warning** says both, with when Run all sent it and the session's auto-stop time (`stop_late_warning`).
+  - The normal path prints nothing new: a start's first status comes within a minute.
+- **The scripts:** the control's jobs carry their creation time (`Get-DemoActivityControlActiveJob`, `Wait-DemoStopHandoffJob`). For a job whose status is New or Activating, `Get-DemoQueuedJobText` says "Azure Automation hasn't started it yet: it's been queued since 13:52 UTC, 12 minutes ago". `START.CONTROL.STOPJOB` and `STOP.CONTROL.SESSION` use it in place of "still New", so the console, and `deploy.ps1`'s status page when its end stop goes through them, say so.
+- **Docs:** the control's README (step 3) and a troubleshooting row.
+
+**Changed files.** `fabric/control/NB_DatabaseHub_Control.ipynb`, `fabric/control/README.md`, `scripts/modules/DbHubDemo/Private/ActivityControlHelpers.ps1`, `scripts/modules/DbHubDemo/Private/StopHandoffHelpers.ps1`, `tests/unit/Fabric.ControlNotebook.Tests.ps1`, `tests/unit/DbHubDemo.ActivityControl.Tests.ps1`, `tests/unit/DbHubDemo.Lifecycle.Tests.ps1`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Pester in strict mode with the Azure CLI guard, with Python 3.11: `DbHubDemo.ActivityControl`, `DbHubDemo.Lifecycle`, `DbHubDemo.OneCommand`, `DbHubDemo.SafetyStop`, `DbHubDemo.T4`, `DbHubDemo.Golden`, and `Fabric.ControlNotebook`: 1,153 passed. PSScriptAnalyzer found nothing in the changed files. New tests that fail without the change:
+
+- Run all with a session job Azure Automation starts 12 minutes late: one note, then the session;
+- one it never starts in the 30 minutes: the Warning, and no "last phase: none";
+- a stop whose result doesn't come back: the Warning with when it was sent and the auto-stop;
+- the normal session: no such line;
+- `START.CONTROL.STOPJOB` with a queued job, and `STOP.CONTROL.SESSION` with a queued stop job of the control's: each says since when;
+- `Get-DemoQueuedJobText`'s cases.
+
+**Risks.** Run all can't read a job's state, so a start's job that ran but couldn't write its status reads as not started. Its Warning names that case and its fix, as before. The live proof: the normal path shows no "queued" line.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

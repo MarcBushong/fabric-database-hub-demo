@@ -95,7 +95,7 @@ function Wait-DemoStopHandoffJob {
     auto-stop or its backup) or a DbHub-Control job (Run all's start, or the notebook's or the Insights app's Stop now) that's
     queued or running would stop the session, or start it, beside this stop, so it's waited for, up to -WaitSeconds, polling
     every -PollSeconds, and never stopped. Returns Ok, Error, Waited (seconds), Before (the jobs it found first), and Active
-    (those still queued or running at the end), each with Runbook, Id, and Status. Internal.
+    (those still queued or running at the end), each with Runbook, Id, Status, and Created (its creation time, UTC). Internal.
     https://learn.microsoft.com/rest/api/automation/job/list-by-automation-account
     #>
     [CmdletBinding()]
@@ -121,7 +121,7 @@ function Wait-DemoStopHandoffJob {
                 return [pscustomobject]@{ Ok = $false; Error = [string]$jobs.Error; Jobs = @() }
             }
             foreach ($job in @($jobs.Jobs)) {
-                $found.Add([pscustomobject]@{ Runbook = $runbook; Id = [string]$job.Id; Status = [string]$job.Status })
+                $found.Add([pscustomobject]@{ Runbook = $runbook; Id = [string]$job.Id; Status = [string]$job.Status; Created = (Get-DemoMemberValue -InputObject $job -Name 'Created') })
             }
         }
         return [pscustomobject]@{ Ok = $true; Error = ''; Jobs = $found.ToArray() }
@@ -419,10 +419,15 @@ function Invoke-DemoStopHandoff {
         return $answer
     }
     $running = {
-        param([string] $Job, [string] $Status, [int] $Seconds)
+        param([string] $Job, [string] $Status, [int] $Seconds, [object] $Created)
         $answer.Outcome = 'Running'
         $evidence['jobId'] = $Job
         $message = '{0} was running, and the session control''s stop job {1} is still {2} after {3} minutes, so stop-demo.ps1 stops nothing under it: the job goes on and stops the demo.' -f (& $who), $Job, $Status, [int][Math]::Round($Seconds / 60.0)
+        $queued = Get-DemoQueuedJobText -Status $Status -CreatedUtc $Created -NowUtc ([datetime]::UtcNow)
+        if ($queued) {
+            # Item 9 (2026-12-09): a stop job Azure Automation hasn't started yet says so, with how long it's been queued.
+            $message = '{0} was running, and the session control''s stop job {1} hadn''t run after {2} minutes: {3}. So stop-demo.ps1 stops nothing under it: the job stops the demo once it runs.' -f (& $who), $Job, [int][Math]::Round($Seconds / 60.0), $queued
+        }
         Write-DemoLog -Level Warning -Message $message
         $answer.Results = @($notes.ToArray()) + @(New-DemoResult -CheckId $script:StopHandoffCheckId -Area 'workload' -Target 'subscription' -Status 'Warning' -Message $message -Evidence $evidence -Remediation ('Run ./scripts/stop-demo.ps1 again once it has finished (the Automation account {0}, Process Automation > Jobs): it does the rest.' -f $name.AutomationAccount) -DocUrl 'https://learn.microsoft.com/rest/api/automation/job/get')
         return $answer
@@ -446,7 +451,7 @@ function Invoke-DemoStopHandoff {
     }
     $stopJob = @($jobs.Active | Where-Object { $_.Runbook -eq $name.StopRunbook }) | Select-Object -First 1
     if ($null -ne $stopJob) {
-        return (& $running $stopJob.Id $stopJob.Status $jobs.Waited)
+        return (& $running $stopJob.Id $stopJob.Status $jobs.Waited $stopJob.Created)
     }
     if (@($jobs.Before).Count -gt 0) {
         # What ran first may have stopped the session, or started it.
@@ -499,7 +504,7 @@ function Invoke-DemoStopHandoff {
     }
     $stopJob = @($again.Active | Where-Object { $_.Runbook -eq $name.StopRunbook }) | Select-Object -First 1
     if ($null -ne $stopJob) {
-        return (& $running $stopJob.Id $stopJob.Status $again.Waited)
+        return (& $running $stopJob.Id $stopJob.Status $again.Waited $stopJob.Created)
     }
     $State = Get-DemoDeploymentState -Config $Config
     $answer.State = $State
@@ -540,7 +545,7 @@ function Invoke-DemoStopHandoff {
     }
     $seconds = [int][Math]::Max($watch.Elapsed.TotalSeconds, $polls * $PollSeconds)
     if ($status -notin $script:T4StopJobEndedStatuses) {
-        return (& $running $jobId $(if ($status) { $status } else { 'not read' }) $seconds)
+        return (& $running $jobId $(if ($status) { $status } else { 'not read' }) $seconds (ConvertTo-DemoUtcDateTime -Value (Get-DemoMemberValue -InputObject $properties -Name 'creationTime')))
     }
     $line = Get-DemoSafetyStopJobResult -Name $name -JobName $jobName
     if ($null -eq $line -and $status -eq 'Completed') {

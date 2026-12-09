@@ -2377,6 +2377,16 @@ Describe 'Stop-DemoEnvironment' {
             (@($results | Where-Object { $_.checkId -eq 'STOP.CONTROL.SESSION' })[0]).message | Should -Match 'stop job abababab-0000-0000-0000-0000000000ab is still Running after 40 minutes'
         }
 
+        It 'says a stop job of the control''s that Azure Automation hasn''t started yet is queued, and since when, and stops nothing under it (item 9, 2026-12-09)' {
+            $created = [datetime]::UtcNow.AddMinutes(-25)
+            $script:activeJobs = @{ 'DbHub-Stop' = [pscustomobject]@{ Id = 'cdcdcdcd-0000-0000-0000-0000000000cd'; Status = 'New'; Created = $created } }
+            $results = @(Stop-DemoEnvironment -Config $config -Confirm:$false)
+            $script:order | Should -Be @('Bastion', 'Rotate:archost01')
+            $queued = @($results | Where-Object { $_.checkId -eq 'STOP.CONTROL.SESSION' })[0]
+            $queued.status | Should -Be 'Warning'
+            $queued.message | Should -Match ('^A Run all session \(01234567\) was running, and the session control''s stop job cdcdcdcd-0000-0000-0000-0000000000cd hadn''t run after 10 minutes: Azure Automation hasn''t started it yet: it''s been queued since {0} UTC, 2[56] minutes ago\. So stop-demo\.ps1 stops nothing under it: the job stops the demo once it runs\.$' -f $created.ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture))
+        }
+
         It 'leaves a session whose own stop came first to that stop, and then stops what''s left itself' {
             # The notebook's Stop now, still running when stop-demo.ps1 starts: it ends the session and clears its marker.
             $script:controlReads = 0

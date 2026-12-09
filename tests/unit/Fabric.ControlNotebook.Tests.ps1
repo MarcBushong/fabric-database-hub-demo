@@ -328,6 +328,10 @@ T2_FIRST_SAMPLE = {"coldstartgrace": 25, "coldstartlate": 35}
 # which ./scripts/start-demo.ps1 started minutes before Run all, is still booting: its first sample shows 25 minutes after
 # the session's start ("warmlate"), or never ("warmfail").
 WARM_T2_FIRST_SAMPLE = {"warmlate": 25, "warmfail": None}
+# A late Azure Automation job (item 9, 2026-12-09): it starts the session's job 12 minutes after Run all sent it ("latejob"),
+# or not in the 30 minutes Run all waits ("latejobnever"); DEFERRED holds what it hasn't started yet.
+LATE_JOBS = {"latejob": 12, "latejobnever": None}
+DEFERRED = []
 
 
 def t2_reports():
@@ -475,6 +479,13 @@ if scenario in ("leftoverrca", "rcaleftoverjob"):
 
 def runbook(body):
     action = body["action"]
+    if action == "session" and scenario in LATE_JOBS and not body.get("lateRun"):
+        # Item 9 (2026-12-09): Azure Automation hasn't started the session's job yet, so nothing writes its status until it does.
+        DEFERRED.append((Clock.now, body))
+        return
+    if action == "stop" and scenario == "latestop":
+        # Azure Automation hasn't started the stop's job, or it still runs: no stopped status comes back in 25 minutes.
+        return
     if action == "session":
         if scenario == "refused":
             VAULT["dbhub-session-status"] = json.dumps({"sessionId": body["sessionId"], "phase": "refused", "message": "A run is already active: it ends at 15:00.",
@@ -653,6 +664,12 @@ HOST_WARNING = {"step": "Host", "state": "Warning", "message": "T2: archost01 is
 
 
 def vault_read(name):
+    for queued, body in list(DEFERRED):
+        # A late job (item 9): Azure Automation starts it LATE_JOBS[scenario] minutes after Run all sent it, or never.
+        late = LATE_JOBS.get(scenario)
+        if late is not None and Clock.now - queued >= real_dt.timedelta(minutes=late):
+            DEFERRED.remove((queued, body))
+            runbook(dict(body, lateRun=True))
     if name == "dbhub-session-status":
         STATUSREADS[0] += 1
     if name == "dbhub-session-status" and scenario == "coldstartunread" and RUNBOOK["accepted"] \
@@ -1812,6 +1829,35 @@ print(json.dumps(out))
                     '  Not known yet: T2. Run all checks it again at 14:40 (UTC), which decides.')))
         $fail.printed | Should -Match ([regex]::Escape('  HUB.TELEMETRY.T2 Fail: No telemetry from T2 arcsql01 in the last 60 minutes.'))
         @($fail.order) | Should -Be @('sent:session', 'validator', 'validator', 'validator', 'sent:stop', ('history:{0}' -f $fail.sent[0].sessionId.Substring(0, 8)))
+    }
+
+    It 'says Azure Automation hasn''t started the session''s job yet, queued since Run all sent it, rather than "last phase: none", and never on the normal path (item 9, 2026-12-09)' {
+        if (-not $script:python) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed'
+            return
+        }
+        $queued = 'Azure Automation hasn''t started the session''s job yet: it''s been queued since 14:00 (UTC), when Run all sent it. In some regions Azure Automation starts a job 15 to 45 minutes late; Run all waits for it until 14:30.'
+        # The job starts 12 minutes late: one note after 5 minutes, then the session as usual.
+        $late = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'latejob' -Start '2026-11-14T14:00:00Z'
+        $late.error | Should -BeNullOrEmpty
+        ([regex]::Matches($late.printed, [regex]::Escape($queued))).Count | Should -Be 1
+        $late.printed | Should -Match 'Pass: the session runs until'
+        $late.printed.IndexOf($queued) | Should -BeLessThan $late.printed.IndexOf('Pass: the session runs until')
+        $late.printed | Should -Not -Match 'Warning: Azure Automation hasn''t started'
+        # It never starts in the 30 minutes: a Warning that says so, with how to see the job, instead of "last phase: none".
+        $never = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'latejobnever' -Start '2026-11-14T14:00:00Z'
+        $never.error | Should -BeNullOrEmpty
+        $never.printed | Should -Match ([regex]::Escape($queued))
+        $never.printed | Should -Match ([regex]::Escape('Warning: Azure Automation hasn''t started the session''s job in 30 minutes: it''s been queued since 14:00 (UTC), when Run all sent it, and nothing came from it. Fix: the job is in the control''s Automation account (Process automation > Jobs): New or Activating there means Azure Automation hasn''t started it yet, and it starts the session when it runs, with its own end; Run all again then follows that session, and Stop now ends it;'))
+        $never.printed | Should -Not -Match 'last phase: none'
+        # A stop whose result doesn't come back in 25 minutes says both what Run all can't tell apart, and when it sent it.
+        $stop = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'latestop' -Start '2026-11-14T14:00:00Z'
+        $stop.error | Should -BeNullOrEmpty
+        $stop.printed | Should -Match 'Warning: the stop''s result didn''t arrive in 25 minutes: Azure Automation hasn''t started its job yet, or it still runs\. Run all sent it at \d\d:\d\d \(UTC\), and a stop writes its result at its end\. Fix: the job is in the control''s Automation account \(Process automation > Jobs\): New or Activating there means Azure Automation hasn''t started it yet, and it stops the demo once it runs, as the session''s auto-stop at \d\d:\d\d does\.'
+        # The normal path: no such note.
+        $normal = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'session' -Start '2026-11-14T14:00:00Z'
+        $normal.error | Should -BeNullOrEmpty
+        $normal.printed | Should -Not -Match 'hasn''t started (the session''s job|its job)'
     }
 
     It 'goes on with the session, the Database Agent beat, and its history when the readiness check <Case>' -ForEach @(

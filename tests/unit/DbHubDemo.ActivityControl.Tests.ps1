@@ -368,7 +368,11 @@ BeforeAll {
                 $value.Add(@{ properties = @{ jobId = 'dddddddd-dddd-dddd-dddd-dddddddddddd'; status = 'Running'; runbook = @{ name = 'DbHub-Control' } } })
                 $states = @($script:stopJobStates)
                 if ($states.Count -gt 0) {
-                    $value.Add(@{ properties = @{ jobId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; status = $states[[Math]::Min($script:jobReads, $states.Count) - 1]; runbook = @{ name = 'DbHub-Stop' } } })
+                    $job = @{ jobId = 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'; status = $states[[Math]::Min($script:jobReads, $states.Count) - 1]; runbook = @{ name = 'DbHub-Stop' } }
+                    if ($script:stopJobCreated) {
+                        $job['creationTime'] = $script:stopJobCreated
+                    }
+                    $value.Add(@{ properties = $job })
                 }
                 return (New-AzResult -StdOut (ConvertTo-Json -InputObject @{ value = $value.ToArray() } -Depth 6))
             }
@@ -446,6 +450,7 @@ BeforeAll {
         $script:backupDeleteFails = $false
         $script:monitorSchedules = @()
         $script:stopJobStates = @()
+        $script:stopJobCreated = $null
         $script:jobReads = 0
         $script:jobsReadFailAt = 0
         $script:safetyStop = $true
@@ -2395,6 +2400,28 @@ Describe 'stop-demo.ps1, start-demo.ps1, and a pending auto-stop (Clear-DemoActi
         Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -ParameterFilter { $Seconds -eq 30 } -Times 20 -Exactly
         $script:jobReads | Should -Be 21
         @($script:rest | Where-Object Method -NE 'get') | Should -BeNullOrEmpty
+    }
+
+    It 'start-demo.ps1 says a stop job Azure Automation hasn''t started yet is queued, and since when, rather than "still New" (item 9, 2026-12-09)' {
+        $script:stopJobStates = @('New')
+        $created = [datetime]::UtcNow.AddMinutes(-12)
+        $script:stopJobCreated = $created.ToString('yyyy-MM-ddTHH:mm:ssZ', [System.Globalization.CultureInfo]::InvariantCulture)
+        $stopJob = @(Invoke-Clear -Purpose Start) | Where-Object checkId -EQ 'START.CONTROL.STOPJOB'
+        $stopJob.status | Should -Be 'Warning'
+        $stopJob.message | Should -Match ('^The on-demand stop job DbHub-Stop \(bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb\) hadn''t run after about 10 minutes: Azure Automation hasn''t started it yet: it''s been queued since {0} UTC, 1[12] minutes ago\. The start carried on, and that job may deallocate the VMs this start brings up once it runs\.$' -f $created.ToString('HH:mm', [System.Globalization.CultureInfo]::InvariantCulture))
+        $stopJob.message | Should -Not -Match 'still New'
+    }
+
+    It 'words a queued control job by how long it''s been queued, and leaves a started one to its status (Get-DemoQueuedJobText, item 9)' {
+        InModuleScope DbHubDemo {
+            $now = [datetime]::new(2026, 11, 23, 14, 4, 30, [System.DateTimeKind]::Utc)
+            Get-DemoQueuedJobText -Status 'New' -CreatedUtc ([datetime]::new(2026, 11, 23, 13, 52, 0, [System.DateTimeKind]::Utc)) -NowUtc $now | Should -BeExactly 'Azure Automation hasn''t started it yet: it''s been queued since 13:52 UTC, 12 minutes ago'
+            Get-DemoQueuedJobText -Status 'Activating' -CreatedUtc ([datetime]::new(2026, 11, 23, 14, 3, 0, [System.DateTimeKind]::Utc)) -NowUtc $now | Should -BeExactly 'Azure Automation hasn''t started it yet: it''s been queued since 14:03 UTC, 1 minute ago'
+            Get-DemoQueuedJobText -Status 'New' -CreatedUtc $null -NowUtc $now | Should -BeExactly 'Azure Automation hasn''t started it yet (New)'
+            foreach ($status in 'Running', 'Resuming', 'Stopping', '') {
+                Get-DemoQueuedJobText -Status $status -CreatedUtc $now.AddMinutes(-30) -NowUtc $now | Should -BeExactly '' -Because $status
+            }
+        }
     }
 
     It 'start-demo.ps1 warns with the auto-stop''s due time when the stop jobs can''t be read' {
