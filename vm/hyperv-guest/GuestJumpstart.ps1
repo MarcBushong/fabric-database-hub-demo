@@ -721,9 +721,11 @@ $script:DemoJumpstartSqlBlock = {
 # In the guest: the image's extra services stopped and disabled, and Integration Services uninstalled with setup (as on
 # T1, ADR 0006: Arc's inventory lists an installed feature as its own instance resource), then C:\Jumpstart deleted: the
 # licensed SQL Server media with its embedded key, the sample backup, and ArcBox's files. An Arc agent identity left in
-# the image is reset locally, before the guest has any network. A failed uninstall is only a warning.
+# the image is reset locally, before the guest has any network, but never the identity this demo onboarded: when the host's
+# marker says the guest is onboarded and the agent names that machine ($KeepArcName), it's kept. A failed uninstall is only
+# a warning.
 $script:DemoJumpstartCleanupBlock = {
-    param($ServiceNames, $Features, $InstanceName, $JumpstartFolder, $SetupTimeoutMinutes)
+    param($ServiceNames, $Features, $InstanceName, $JumpstartFolder, $SetupTimeoutMinutes, $KeepArcName)
     $ErrorActionPreference = 'Stop'
     $result = [ordered]@{ disabled = @(); uninstall = $null; folder = [string]$JumpstartFolder; folderRemoved = $false; arcReset = '' }
     foreach ($name in @($ServiceNames)) {
@@ -774,6 +776,7 @@ $script:DemoJumpstartCleanupBlock = {
         try {
             $shown = ((& $agent show -j 2>$null) | ForEach-Object { [string]$_ }) -join ''
             $resource = ''
+            $named = ''
             if ($shown) {
                 $parsed = $shown | ConvertFrom-Json
                 foreach ($key in 'resourceName', 'ResourceName', 'resourceId') {
@@ -782,8 +785,12 @@ $script:DemoJumpstartCleanupBlock = {
                         break
                     }
                 }
+                $named = ([string]$resource -split '/')[-1]
             }
-            if ($resource) {
+            if ($resource -and $KeepArcName -and $named -eq [string]$KeepArcName) {
+                $result.arcReset = 'kept'
+            }
+            elseif ($resource) {
                 & $agent disconnect --force-local-only 2>&1 | Out-Null
                 $result.arcReset = 'reset'
             }
@@ -831,7 +838,10 @@ function Connect-DemoGuestAdapter {
 }
 
 function Test-DemoJumpstartFirstBoot {
-    # True when the first boot finished (its record), the guest is on its switch, and the stored password signs in.
+    # True when the first boot finished (its record) and the stored password signs in, whatever the guest's network adapter:
+    # GuestNetwork, the next step, puts an adapter that something took off the switch later back on it (2026-11-21). Live,
+    # 2026-11-23 (dbhubfa): with the adapter in this check too, a plain deploy.ps1 ran the whole first boot again on an
+    # onboarded guest, whose Arc reset left T2.ARC.CONNECTED a Warning until ./scripts/reset-demo.ps1 -RebuildGuest.
     [CmdletBinding()]
     [OutputType([bool])]
     param(
@@ -841,9 +851,6 @@ function Test-DemoJumpstartFirstBoot {
 
     $record = Read-DemoVmJsonFile -Path (Get-DemoJumpstartPath -Context $Context).FirstBoot
     if ($null -eq $record -or -not [bool]$record['completed']) {
-        return $false
-    }
-    if (-not (Test-DemoGuestAdapterConnected -Name $Context.GuestName -SwitchName $Context.Host.SwitchName)) {
         return $false
     }
     return (Test-DemoHostGuestReachable -Context $Context)
@@ -894,7 +901,13 @@ function Invoke-DemoJumpstartFirstBoot {
 
     # Every typed argument is in parentheses: in argument mode, [string]$x is an expandable string, not a cast (live finding,
     # 2026-11-06: the cleanup got "[string]System.Collections.Hashtable[jumpstartFolder]" and never deleted C:\Jumpstart).
-    $cleanup = Invoke-Command -VMName $name -Credential $credential -ScriptBlock $script:DemoJumpstartCleanupBlock -ArgumentList @($settings.AssociatedServices), ([string]$settings.UninstallFeatures), ([string]$Context.Guest.Sql.InstanceName), ([string]$expected['jumpstartFolder']), ([int]$settings.SetupTimeoutMinutes) -ErrorAction Stop
+    # This demo's own Arc identity is never reset: a first boot that runs again on a guest the orchestrator onboarded (its
+    # marker names this guest's VM ID) keeps it (live, 2026-11-23, dbhubfa: the reset left T2.ARC.CONNECTED a Warning).
+    $keepArc = ''
+    if (Test-DemoArcOnboarded -MarkerPath $Context.ArcMarkerPath -MachineName $name -GuestVmId (Get-DemoHostGuestVmId -Name $name)) {
+        $keepArc = $name
+    }
+    $cleanup = Invoke-Command -VMName $name -Credential $credential -ScriptBlock $script:DemoJumpstartCleanupBlock -ArgumentList @($settings.AssociatedServices), ([string]$settings.UninstallFeatures), ([string]$Context.Guest.Sql.InstanceName), ([string]$expected['jumpstartFolder']), ([int]$settings.SetupTimeoutMinutes), ([string]$keepArc) -ErrorAction Stop
     $uninstallText = 'nothing to uninstall'
     if ($null -ne $cleanup.uninstall) {
         $exitCode = $cleanup.uninstall.exitCode

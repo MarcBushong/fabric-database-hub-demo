@@ -467,13 +467,28 @@ Describe 'The first boot' {
         # "[string]System.Collections.Hashtable[jumpstartFolder]" for the folder, so C:\Jumpstart was never deleted.
         Invoke-DemoJumpstartFirstBoot -Context $script:context | Should -BeNullOrEmpty
         $cleanup = $script:guestCalls['ServiceNames']
-        $cleanup.Count | Should -Be 5
+        $cleanup.Count | Should -Be 6
         @($cleanup[0]) | Should -Be @($script:context.Host.JumpstartImage.AssociatedServices)
         $cleanup[1] | Should -BeExactly ([string]$script:context.Host.JumpstartImage.UninstallFeatures)
         $cleanup[2] | Should -BeExactly 'MSSQLSERVER'
         $cleanup[3] | Should -BeExactly 'C:\Jumpstart'
         $cleanup[4] | Should -Be ([int]$script:context.Host.JumpstartImage.SetupTimeoutMinutes)
+        $cleanup[5] | Should -BeExactly ''
         (Read-DemoVmJsonFile -Path (Get-DemoJumpstartPath -Context $script:context).FirstBoot)['jumpstartFolder'] | Should -Be 'removed'
+    }
+
+    It 'never resets the Arc identity this demo onboarded: <Case> (live, 2026-11-23, dbhubfa)' -ForEach @(
+        @{ Case = 'the marker names this guest''s VM ID'; MarkerVmId = 'b1c2d3e4-0000-4000-8000-000000000001'; Keep = 'arcsql01' }
+        @{ Case = 'the marker is an earlier build''s, so the image''s identity is reset as before'; MarkerVmId = 'b1c2d3e4-0000-4000-8000-000000000002'; Keep = '' }
+    ) {
+        Mock -CommandName Get-VM -MockWith { [pscustomobject]@{ Name = 'arcsql01'; State = 'Running'; VMId = 'b1c2d3e4-0000-4000-8000-000000000001' } }
+        Write-DemoVmJsonFile -Path $script:context.ArcMarkerPath -InputObject ([ordered]@{ schemaVersion = 1; machineName = 'arcsql01'; status = 'Connected'; resourceId = '/subscriptions/x/resourceGroups/rg/providers/Microsoft.HybridCompute/machines/arcsql01'; guestVmId = $MarkerVmId })
+        $script:cleanupResult = [pscustomobject]@{ disabled = @(); uninstall = $null; folder = 'C:\Jumpstart'; folderRemoved = $false; arcReset = $(if ($Keep) { 'kept' } else { 'reset' }) }
+
+        Invoke-DemoJumpstartFirstBoot -Context $script:context | Should -BeNullOrEmpty
+
+        $script:guestCalls['ServiceNames'][5] | Should -BeExactly $Keep
+        ($script:logged -join "`n") | Should -Match ('Arc identity {0}' -f $(if ($Keep) { 'kept' } else { 'reset' }))
     }
 
     It 'logs what the cleanup did, not "extras removed": <Case>' -ForEach @(
@@ -489,6 +504,27 @@ Describe 'The first boot' {
         }
         $text | Should -Not -Match 'extras removed'
         @($result | Where-Object { $null -ne $_ } | ForEach-Object { $_.WarningMessage }).Count | Should -Be $Warnings
+    }
+}
+
+Describe 'The first boot''s check' {
+    BeforeEach {
+        $script:context = New-TestJumpstartContext
+        Mock -CommandName Test-DemoHostGuestReachable -MockWith { $true }
+        Mock -CommandName Test-DemoGuestAdapterConnected -MockWith { $false }
+    }
+
+    It 'passes on a finished first boot whatever the adapter, which GuestNetwork puts back (live, 2026-11-23, dbhubfa)' {
+        Write-DemoVmJsonFile -Path (Get-DemoJumpstartPath -Context $script:context).FirstBoot -InputObject ([ordered]@{ completed = $true })
+        Test-DemoJumpstartFirstBoot -Context $script:context | Should -BeTrue
+        Should -Invoke -CommandName Test-DemoGuestAdapterConnected -Times 0 -Exactly
+    }
+
+    It 'fails while the first boot hasn''t finished, or the stored password doesn''t sign in' {
+        Test-DemoJumpstartFirstBoot -Context $script:context | Should -BeFalse
+        Write-DemoVmJsonFile -Path (Get-DemoJumpstartPath -Context $script:context).FirstBoot -InputObject ([ordered]@{ completed = $true })
+        Mock -CommandName Test-DemoHostGuestReachable -MockWith { $false }
+        Test-DemoJumpstartFirstBoot -Context $script:context | Should -BeFalse
     }
 }
 

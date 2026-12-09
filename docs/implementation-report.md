@@ -10653,3 +10653,20 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** Nothing ran against Azure. `AtT4sStartARefusedReadConnectionWaitsAndRunsAgainWithNoGap` refuses the read's first two opens with 53300: the read runs 15 s apart, then reads what a read with no refusal reads, with the same coverage; past the 2 minutes, the same refusal is the gap. `AtT4sStartAConnectionRefusedAsStartingOrFullIsTriedAgainSoonWithNoGap` covers the observer's own connection for 53300 and 57P03 at the start (no gap, the first sample 30 s in, at the sentinel's next turn), 53300 3 minutes in (a gap, a 60 s retry), and a sign-in failure (a gap). The start's cases failed without the fix; the others pin what stays.
 
 **Risks.** A T4 that stays full for the 2 minutes at its start shows no gap until they end; its sentinel's own samples still stop then, so RCA Coverage says it didn't sample for that time once it's more than 95 s.
+
+#### (d) T2's Arc connection after its adapter is reconnected
+
+**Work summary.**
+
+- **What happened** (dbhubfa, 2026-11-23, in `JumpstartImage` mode, the default): with the guest's network adapter off its switch, a plain `./scripts/deploy.ps1` reconnects it in the host's `GuestNetwork` step. But `GuestFirstBoot`, the step before it, checked the adapter too, so its check failed and the first boot ran again. Its cleanup runs `azcmagent disconnect --force-local-only` on any Arc identity it finds, meant for one left in Jumpstart's image, so it reset the onboarded `arcsql01`, and `T2.ARC.CONNECTED` stayed a **Warning**. The only way out was `./scripts/reset-demo.ps1 -RebuildGuest`, about an hour. Not a regression.
+- **The fix, both parts of the coordinator's:**
+  - `Test-DemoJumpstartFirstBoot` passes on a finished first boot (its record) whose stored password signs in, whatever the adapter. The first boot connects the adapter before it writes its record, so a finished one was connected, and a later disconnection is `GuestNetwork`'s.
+  - The first boot never resets the Arc identity this demo onboarded: when the host's marker (`arc-onboarded.json`) says the guest is onboarded, for this guest's VM ID (`Test-DemoArcOnboarded`, as the `ArcOnboarding` step reads it), the guest's cleanup gets its name, and keeps an agent that names that machine ("Arc identity kept" in the host's log). An image's identity, or an earlier build's marker, is reset as before.
+
+**Changed files.** `vm/hyperv-guest/GuestJumpstart.ps1`, `tests/unit/Vm.JumpstartImage.Tests.ps1`, `vm/bootstrap/README.md`, `docs/troubleshooting.md` (`T2.GUEST.STATE`'s row), `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. Pester's `Vm.JumpstartImage` tests, in strict mode with the Azure CLI guard: 60 passed, 0 calls reached the Azure CLI. The new ones (the check with the adapter off the switch, and the cleanup's name for this guest's marker and for an earlier build's) failed without the fix: 4 of 60. PSScriptAnalyzer with the VM and test settings: no findings. The guest's own comparison runs only in a guest with the Arc agent, so the live proof covers it.
+
+**Live proof (Final tests).** On a test environment in `JumpstartImage` mode, take the guest's adapter off the switch (`Disconnect-VMNetworkAdapter -VMName arcsql01` on `archost01`), then run `./scripts/deploy.ps1`: the adapter comes back (the host's log: "had 1 of 1 network adapter(s) off"), `T2.ARC.CONNECTED` is a **Pass**, there's no `DEPLOY.T2.REBUILD`, and the guest keeps its VM ID and its Arc resource.
+
+**Risks.** None for a new deployment: its first boot runs once, with no marker yet.
