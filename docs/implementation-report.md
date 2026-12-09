@@ -10605,6 +10605,28 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 - **The Insights app** lists T4's and T5's rows as **Not supported** until its scoreboard grades them (S3's W2-f).
 - **Only a live session shows** the beats' rows and verdicts in a real history: T4's beats depend on its tier and on whether the session had its read replica, and T5's on its own end.
 
+#### (c) A warm start's readiness checked again (item 4)
+
+**Work summary.** A VM that `./scripts/start-demo.ps1` booted minutes before Run all counted as warm, so a target whose guest was still booting, T2's in particular, was a **Fail** at the session's first readiness check, with no check again (from the review of the cold-start fix, 2026-11-24).
+
+- **Run all** (`session_starts`): a warm target's anchor is its activity's dispatch (`dispatchUtc`), as a cold one's is the later of its VM's start and its dispatch. So `readiness_times` sets the checks again (20 and 30 minutes, `FIRST_SAMPLE_MINUTES`) for warm targets too. The validator gets them in a new parameter, `WARM_START_UTC`, and waits up to 2 minutes for a first sample when there's a warm target too. Its answer's pending targets can now be warm ones: the readiness line says "with no recent telemetry from a VM that was already running and may still be starting", and the check again says "since this session's start" instead of "since this session's cold start" when a warm target is among them. With a validator from before this change, a warm-only session is unchanged.
+- **The validator** (`NB_DatabaseHub_Deployment`): a warm target in `WARM_START_UTC` whose newest sample is more than `TELEMETRY_FRESH_MINUTES` old, or missing, is pending until `TELEMETRY_DECIDE_UTC`: a **Warning** that says when its activity went out, that its VM was already running and may still have been starting, and when Run all checks it again (`recheck_remediation`), as a cold target's is. From the time that decides, its **Fail** says the VM was already running, as before. A warm target with recent telemetry is checked as before. Without the times, or with a `WARM_START_UTC` it can't read, nothing changes.
+- **Docs:** the control's README (step 4), and the validator's own description of a session's readiness.
+
+**Changed files.** `fabric/control/NB_DatabaseHub_Control.ipynb`, `fabric/control/README.md`, `fabric/notebooks/NB_DatabaseHub_Deployment.ipynb`, `fabric/notebooks/published-versions.json`, `tests/unit/Fabric.ControlNotebook.Tests.ps1`, `CHANGELOG.md`, and this report.
+
+**Validation.** Pester in strict mode with the Azure CLI guard, with Python 3.11 and pandas: `Fabric.ControlNotebook`, `Fabric.Notebooks`, `Fabric.Dashboard`, `Fabric.PowerBI`, and `Fabric.History`, 359 passed and 1 skipped. New tests that fail without the change:
+
+- a whole Run all (the simulator) whose T2 guest, warm, reports 25 minutes in: a Warning at the first check, a **Pass** at 14:30, and no check after;
+- one whose T2 never reports: a Warning at 14:30, and a **Fail** at 14:40, with the first check's parameters;
+- the warm session's parameters: `WARM_START_UTC`, the wait, and the times;
+- the validator: a warm T2 with no sample, or a sample 26 minutes old, pending, after waiting; a first sample within the wait, a **Pass**; the time that decides, today's **Fail**; and no times, or a `WARM_START_UTC` it can't read, today's **Fail**.
+
+**Risks.**
+
+- **A warm target whose telemetry is broken** for good is a **Fail** 30 minutes after its activity's dispatch instead of at the first check. It's still a **Fail** in the same session, and the Warning before it names the time.
+- **The live proof:** `./scripts/start-demo.ps1`, then Run all a few minutes later. T2 must be pending, then a **Pass** at a check again.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

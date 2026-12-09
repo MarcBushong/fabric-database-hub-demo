@@ -324,10 +324,17 @@ COLD_SCENARIOS = ("coldstart", "coldstartfail", "coldstartunread", "coldstartsho
 # When T2's first sample shows, in minutes after the session's start, where it's late but healthy: before the first check
 # again ("coldstartgrace"), and after it, before the one that decides ("coldstartlate"; the review of d6d69832).
 T2_FIRST_SAMPLE = {"coldstartgrace": 25, "coldstartlate": 35}
+# Warm starts (item 4, 2026-12-09): the session starts no VM, so every target is warm, as in "session", but T2's guest,
+# which ./scripts/start-demo.ps1 started minutes before Run all, is still booting: its first sample shows 25 minutes after
+# the session's start ("warmlate"), or never ("warmfail").
+WARM_T2_FIRST_SAMPLE = {"warmlate": 25, "warmfail": None}
 
 
 def t2_reports():
     """Whether T2's guest has sent telemetry since the session's start, by now."""
+    if scenario in WARM_T2_FIRST_SAMPLE:
+        first = WARM_T2_FIRST_SAMPLE[scenario]
+        return first is not None and Clock.now >= RUNBOOK["accepted"] + real_dt.timedelta(minutes=first)
     if scenario not in COLD_SCENARIOS or scenario == "coldstart":
         return True
     first = T2_FIRST_SAMPLE.get(scenario)
@@ -337,8 +344,10 @@ def t2_reports():
 def validator_answer(arguments):
     """NB_DatabaseHub_Deployment's answer to Run all (notebookutils.notebook.exit, since 2026-11-24), as its per-target cell
     decides it: a target that the session's start brought up, with no telemetry since, is a Warning, not known yet, until
-    TELEMETRY_DECIDE_UTC, and a Fail from then (the review of d6d69832). T1 and T3 report; T2 as t2_reports says."""
+    TELEMETRY_DECIDE_UTC, and a Fail from then (the review of d6d69832); so is a warm one, with no recent telemetry, whose
+    activity's dispatch WARM_START_UTC names (item 4, 2026-12-09). T1 and T3 report; T2 as t2_reports says."""
     cold = json.loads(arguments.get("COLD_START_UTC") or "{}")
+    warm = json.loads(arguments.get("WARM_START_UTC") or "{}")
     decide = arguments.get("TELEMETRY_DECIDE_UTC") or ""
     decide = real_dt.datetime.fromisoformat(decide.replace("Z", "+00:00")) if decide else None
     telemetry, pending = {}, []
@@ -347,6 +356,9 @@ def validator_answer(arguments):
             telemetry[target] = {"status": "Pass", "message": "%s reports performance telemetry from 3 tables." % target}
         elif target in cold and decide is not None and Clock.now < decide:
             telemetry[target] = {"status": "Warning", "message": "No telemetry from T2 arcsql01 since this session's cold start yet, so whether it reports can't be known yet."}
+            pending.append(target)
+        elif target in warm and decide is not None and Clock.now < decide:
+            telemetry[target] = {"status": "Warning", "message": "No recent telemetry from T2 arcsql01 yet, so whether it reports can't be known yet."}
             pending.append(target)
         else:
             telemetry[target] = {"status": "Fail", "message": "No telemetry from T2 arcsql01 in the last 60 minutes."}
@@ -1750,25 +1762,56 @@ print(json.dumps(out))
         $run.workspace | Should -Be 'bbbbbbbb-0000-0000-0000-000000000002'
         $run.timeout | Should -Be 300
         # Read-only: its results saved, its cleanup off, and this environment's names rather than the validator's defaults.
-        @($run.args.PSObject.Properties.Name | Sort-Object) | Should -Be @('COLD_START_UTC', 'CONFIRM', 'LAKEHOUSE_ID', 'PURGE_DEMO_TABLES', 'RESOURCE_GROUP', 'SAVE_RESULTS', 'T1_VM_NAME', 'T2_MACHINE_NAME', 'T3_SERVER_PREFIX', 'TELEMETRY_DECIDE_UTC', 'TELEMETRY_RECHECK_UTC', 'TELEMETRY_WAIT_UNTIL_UTC', 'WARM_START_TARGETS', 'WORKSPACE_ID')
+        @($run.args.PSObject.Properties.Name | Sort-Object) | Should -Be @('COLD_START_UTC', 'CONFIRM', 'LAKEHOUSE_ID', 'PURGE_DEMO_TABLES', 'RESOURCE_GROUP', 'SAVE_RESULTS', 'T1_VM_NAME', 'T2_MACHINE_NAME', 'T3_SERVER_PREFIX', 'TELEMETRY_DECIDE_UTC', 'TELEMETRY_RECHECK_UTC', 'TELEMETRY_WAIT_UNTIL_UTC', 'WARM_START_TARGETS', 'WARM_START_UTC', 'WORKSPACE_ID')
         $run.args.SAVE_RESULTS | Should -BeTrue
         $run.args.CONFIRM | Should -BeFalse
         $run.args.PURGE_DEMO_TABLES | Should -BeFalse
         $run.args.WORKSPACE_ID | Should -Be 'bbbbbbbb-0000-0000-0000-000000000002'
         $run.args.LAKEHOUSE_ID | Should -Be 'cccccccc-0000-0000-0000-000000000003'
         $run.args.RESOURCE_GROUP | Should -Be 'rg-contoso-demo'
-        # A warm start (2026-11-24): the session's start brought no VM up, so the validator waits for nothing, and a target
-        # without telemetry stays a Fail, which says the VM was already running only of the targets whose activity the session
-        # sent to it (the review of 40ff59bb).
+        # A warm start (2026-11-24): the session's start brought no VM up, and a target without telemetry says the VM was
+        # already running only of the targets whose activity the session sent to it (the review of 40ff59bb). Since 2026-12-09
+        # (item 4), a warm target without recent telemetry is checked again too, from its activity's dispatch (T1's and T3's at
+        # 14:04, T2's at 14:10), at 14:30 and 14:40: ./scripts/start-demo.ps1 may have started its VM minutes before Run all.
         $run.args.COLD_START_UTC | Should -BeExactly '{}'
         $run.args.WARM_START_TARGETS | Should -BeExactly 'T1,T2,T3'
-        $run.args.TELEMETRY_WAIT_UNTIL_UTC | Should -BeExactly ''
-        $run.args.TELEMETRY_RECHECK_UTC | Should -BeExactly ''
-        $run.args.TELEMETRY_DECIDE_UTC | Should -BeExactly ''
+        $run.args.WARM_START_UTC | Should -BeExactly '{"T1": "2026-11-14T14:04:00Z", "T2": "2026-11-14T14:10:00Z", "T3": "2026-11-14T14:04:00Z"}'
+        (([DateTimeOffset]$run.args.TELEMETRY_WAIT_UNTIL_UTC) - ([DateTimeOffset]$run.at)).TotalSeconds | Should -Be 120
+        $run.args.TELEMETRY_RECHECK_UTC | Should -BeExactly '2026-11-14T14:30:00Z,2026-11-14T14:40:00Z'
+        ([DateTimeOffset]$run.args.TELEMETRY_DECIDE_UTC).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-11-14T14:40:00Z'
+        # Every target reports, so nothing is checked again: the line is the same as before.
+        @($report.validators).Count | Should -Be 1
         $line = 'Readiness: NB_DatabaseHub_Deployment ran its read-only checks in 1 minute; the Insights app''s Readiness page shows each one, worst first, after its next refresh.'
         $report.printed | Should -Match ([regex]::Escape($line))
         $report.printed.IndexOf('Pass: the session runs until') | Should -BeLessThan $report.printed.IndexOf($line)
         $report.printed.IndexOf($line) | Should -BeLessThan $report.printed.IndexOf('=== The presenter''s guide')
+    }
+
+    It 'checks again a warm target with no recent telemetry, whose VM ./scripts/start-demo.ps1 started minutes before Run all: a Pass once it reports, a Fail at the time that decides (item 4, 2026-12-09)' {
+        if (-not $script:python) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed'
+            return
+        }
+        # The session starts no VM, so every target is warm, but T2's guest is still booting: its first sample shows 25
+        # minutes after the session's start, after the first readiness check and before the check again at 14:30.
+        $late = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'warmlate' -Start '2026-11-14T14:00:00Z'
+        $late.error | Should -BeNullOrEmpty
+        @($late.validators).Count | Should -Be 2
+        $late.printed | Should -Match ([regex]::Escape('Not known yet: T2, with no recent telemetry from a VM that was already running and may still be starting, so its check is a Warning for now. Run all checks it again at 14:30 (UTC), and at 14:40 if it hasn''t reported by then, which decides, and saves its Pass or Fail there.'))
+        $late.printed | Should -Match ([regex]::Escape(("Readiness again at 14:30 (UTC), for the telemetry of T2 since this session's start (NB_DatabaseHub_Deployment; the Insights app's Readiness page shows each check, with its fix, after its next refresh):`n" +
+                    '  HUB.TELEMETRY.T2 Pass: T2 reports performance telemetry from 3 tables.')))
+        $late.printed | Should -Not -Match 'Readiness again at 14:40'
+        # It never reports: a Warning at 14:30, and a Fail at 14:40, in the same session, with the parameters of the first check.
+        $fail = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario 'warmfail' -Start '2026-11-14T14:00:00Z'
+        $fail.error | Should -BeNullOrEmpty
+        $first, $look, $decide = $fail.validators
+        $look.args.WARM_START_UTC | Should -BeExactly $first.args.WARM_START_UTC
+        $decide.args.TELEMETRY_RECHECK_UTC | Should -BeExactly ''
+        $fail.printed | Should -Match ([regex]::Escape(("Readiness again at 14:30 (UTC), for the telemetry of T2 since this session's start (NB_DatabaseHub_Deployment; the Insights app's Readiness page shows each check, with its fix, after its next refresh):`n" +
+                    "  HUB.TELEMETRY.T2 Warning: No recent telemetry from T2 arcsql01 yet, so whether it reports can't be known yet.`n" +
+                    '  Not known yet: T2. Run all checks it again at 14:40 (UTC), which decides.')))
+        $fail.printed | Should -Match ([regex]::Escape('  HUB.TELEMETRY.T2 Fail: No telemetry from T2 arcsql01 in the last 60 minutes.'))
+        @($fail.order) | Should -Be @('sent:session', 'validator', 'validator', 'validator', 'sent:stop', ('history:{0}' -f $fail.sent[0].sessionId.Substring(0, 8)))
     }
 
     It 'goes on with the session, the Database Agent beat, and its history when the readiness check <Case>' -ForEach @(
@@ -1902,11 +1945,11 @@ def connections(now):
     return [(CONNECTIONS, now - real_dt.timedelta(seconds=60))]
 
 
-def run(cold, wait_seconds, samples, now="2026-11-24T10:06:30Z", fail_after=None, warm="", reference=True, recheck=RECHECK, decide=DECIDE):
+def run(cold, wait_seconds, samples, now="2026-11-24T10:06:30Z", fail_after=None, warm="", reference=True, recheck=RECHECK, decide=DECIDE, warmutc=""):
     clock, slept, queries, timeouts, exits = [at(now)], [0.0], [], [], []
     ns = {}
     exec(PARAMS, ns)
-    ns.update(COLD_START_UTC=cold, WARM_START_TARGETS=warm, SAVE_RESULTS=False, T3_SERVER_PREFIX="azuresql01-",
+    ns.update(COLD_START_UTC=cold, WARM_START_TARGETS=warm, WARM_START_UTC=warmutc, SAVE_RESULTS=False, T3_SERVER_PREFIX="azuresql01-",
               TELEMETRY_RECHECK_UTC=recheck, TELEMETRY_DECIDE_UTC=decide,
               TELEMETRY_WAIT_UNTIL_UTC="" if wait_seconds is None else iso(clock[0] + real_dt.timedelta(seconds=wait_seconds)))
     buffer = io.StringIO()
@@ -1975,6 +2018,7 @@ def post_timeouts():
 
 
 COLD = json.dumps({"T1": "2026-11-24T10:00:00Z", "T2": "2026-11-24T10:00:10Z", "T3": "2026-11-24T10:04:00Z"})
+WARM = json.dumps({"T1": "2026-11-24T10:04:00Z", "T2": "2026-11-24T10:04:00Z", "T3": "2026-11-24T10:04:00Z"})
 T1T2 = json.dumps({"T1": "2026-11-24T10:00:00Z", "T2": "2026-11-24T10:00:10Z"})
 print(json.dumps({
     "arrives": run(COLD, 120, {"T1": steady, "T2": arrives("2026-11-24T10:07:30Z"), "T3": steady}),
@@ -1993,6 +2037,14 @@ print(json.dumps({
     "badwarm": run("{}", None, {"T1": steady, "T2": never, "T3": steady}, warm="T2,T9", recheck="", decide=""),
     "expired": run(json.dumps({"T2": "2026-11-24T09:45:00Z"}), 120, {"T1": steady, "T2": never, "T3": steady}, recheck="", decide="2026-11-24T10:05:00Z"),
     "manual": run("", None, {"T1": steady, "T2": never, "T3": steady}, warm="T1,T2,T3", recheck="", decide=""),
+    # Warm targets whose activity went out at 10:04 (WARM_START_UTC, item 4, 2026-12-09): T2 without recent telemetry, none at
+    # all or none for 26 minutes, is not known yet until the time that decides, then a Fail that says its VM was already running.
+    "warmpending": run("{}", 120, {"T1": steady, "T2": never, "T3": steady}, warm="T1,T2,T3", warmutc=WARM),
+    "warmstale": run("{}", None, {"T1": steady, "T2": only("2026-11-24T09:40:00Z"), "T3": steady}, warm="T1,T2,T3", warmutc=WARM),
+    "warmarrives": run("{}", 120, {"T1": steady, "T2": arrives("2026-11-24T10:07:30Z"), "T3": steady}, warm="T1,T2,T3", warmutc=WARM),
+    "warmdecided": run("{}", None, {"T1": steady, "T2": never, "T3": steady}, now="2026-11-24T10:34:10Z", recheck="", warm="T1,T2,T3", warmutc=WARM),
+    "warmnodecide": run("{}", None, {"T1": steady, "T2": never, "T3": steady}, warm="T1,T2,T3", warmutc=WARM, recheck="", decide=""),
+    "warmbad": run("{}", None, {"T1": steady, "T2": never, "T3": steady}, warm="T1,T2,T3", warmutc="T2 at ten"),
     "garbage": run("T2 at ten", 120, {"T1": steady, "T2": never, "T3": steady}, warm="T2"),
     "baddecide": run(COLD, 120, {"T1": steady, "T2": never, "T3": steady}, decide="soon"),
     "badrecheck": run(COLD, 120, {"T1": steady, "T2": never, "T3": steady}, recheck="10:24"),
@@ -2293,6 +2345,38 @@ print(json.dumps({
             foreach ($case in 'baddecide', 'badrecheck') {
                 $hv.$case.printed | Should -Match ('TELEMETRY_DECIDE_UTC or TELEMETRY_RECHECK_UTC isn''t a UTC time, so the targets the session''s start brought up are checked as usual\.') -Because $case
             }
+        }
+
+        It 'makes a warm target with no recent telemetry a Warning, not known yet, until the time that decides, then the Fail that says its VM was already running (item 4, 2026-12-09, needs pandas)' {
+            if (-not $script:coldChecks) {
+                Set-ItResult -Skipped -Because $script:coldSkip
+                return
+            }
+            $hv = $script:coldChecks
+            # No sample at all, or none for 26 minutes: it waits, then a Warning, pending, that names when it's checked again.
+            foreach ($case in 'warmpending', 'warmstale') {
+                $hv.$case.results.T2.status | Should -Be 'Warning' -Because $case
+                $hv.$case.results.T2.message | Should -Match '^No recent telemetry from T2 arcsql01 yet, so whether it reports can''t be known yet: this session sent its activity \d+ minutes ago, to T2''s host VM, which was already running and may still have been starting \(\./scripts/start-demo\.ps1 can start it minutes before Run all\), and its first sample is due by 10:34 UTC\.' -Because $case
+                $hv.$case.results.T2.remediation | Should -Match 'checks it again at 10:24 UTC, and at 10:34 UTC if it hasn''t reported by then, which decides' -Because $case
+                $hv.$case.results.T2.evidence | Should -Match '"warmStartUtc": "2026-11-24T10:04:00\+00:00"' -Because $case
+                @($hv.$case.answers[0].pending) | Should -Be @('T2') -Because $case
+                $hv.$case.results.T1.status | Should -Be 'Pass' -Because $case
+            }
+            $hv.warmpending.slept | Should -BeGreaterThan 100
+            $hv.warmpending.printed | Should -Match ([regex]::Escape('Waiting at most 120 seconds for the first telemetry sample since this session''s start: T2 arcsql01.'))
+            # A first sample within the wait: a Pass.
+            $hv.warmarrives.results.T2.status | Should -Be 'Pass'
+            @($hv.warmarrives.answers[0].pending) | Should -BeNullOrEmpty
+            # From the time that decides: today's Fail, which says the VM was already running.
+            $hv.warmdecided.results.T2.status | Should -Be 'Fail'
+            $hv.warmdecided.results.T2.message | Should -BeExactly 'No telemetry from T2 arcsql01 in the last 60 minutes. This session didn''t start T2''s host VM: it was already running.'
+            @($hv.warmdecided.answers[0].pending) | Should -BeNullOrEmpty
+            # Without the times, or with a WARM_START_UTC it can't read: today's Fail, as before.
+            foreach ($case in 'warmnodecide', 'warmbad') {
+                $hv.$case.slept | Should -Be 0 -Because $case
+                $hv.$case.results.T2.status | Should -Be 'Fail' -Because $case
+            }
+            $hv.warmbad.printed | Should -Match 'WARM_START_UTC isn''t JSON of targets and UTC times, so a target whose VM was already running is checked as usual\.'
         }
 
         It 'ends each look at the telemetry by the wait''s deadline, within Run all''s 5 minutes for the validator (review of 40ff59bb, needs pandas)' {

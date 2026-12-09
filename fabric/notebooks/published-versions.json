@@ -221,6 +221,16 @@
           "LAKEHOUSE_NAME": "LH_DatabaseHub",
           "GITHUB_REPOSITORY": "MarcBushong/fabric-database-hub-demo"
         }
+      },
+      {
+        "sha256": "b1fe1ed57053ce1f1f61bd63ca75e5e3a25aad89d4d3607b153d6f1c01dccedb",
+        "since": "2026-12-09",
+        "parameters": {
+          "WORKSPACE_ID": "",
+          "LAKEHOUSE_ID": "",
+          "LAKEHOUSE_NAME": "LH_DatabaseHub",
+          "GITHUB_REPOSITORY": "MarcBushong/fabric-database-hub-demo"
+        }
       }
     ],
     "NB_DatabaseHub_LiveActivity": [
