@@ -176,7 +176,8 @@ internal sealed class AnswerKeyRecorder(EvidenceStore store, IReadOnlyDictionary
         return redacted.Length <= TextNormalizer.DetailLength ? redacted : redacted[..(TextNormalizer.DetailLength - 3)] + "...";
     }
 
-    private async Task RecordAsync(DemoTarget target, RunResult result)
+    /// <summary>Records one run: its events read from its target, then its rows in one write (RunEnded runs it in the background).</summary>
+    internal async Task RecordAsync(DemoTarget target, RunResult result)
     {
         IReadOnlyList<RunEvent> runEvents = [];
         if (events.TryGetValue(target, out var read))
@@ -192,13 +193,9 @@ internal sealed class AnswerKeyRecorder(EvidenceStore store, IReadOnlyDictionary
             }
         }
 
-        foreach (var row in Rows(target, result, runEvents))
+        if (!store.AppendAnswerKey(Rows(target, result, runEvents)))
         {
-            if (!store.AppendAnswerKey(row))
-            {
-                log.Debug("rca.answer-key-dropped", "No observation span was open for a run's answer key.", ("target", target), ("runId", result.RunId));
-                return;
-            }
+            log.Debug("rca.answer-key-dropped", "No observation span was open for a run's answer key.", ("target", target), ("runId", result.RunId));
         }
     }
 }

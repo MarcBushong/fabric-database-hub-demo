@@ -10183,8 +10183,9 @@ function Update-DbHubSessionSidecar {
     it is then, only while the session still runs and its stop hasn't begun (Test-DbHubRcaRecheckOpen). Once the stop has
     begun, it writes nothing: the stop fetches the sidecars itself, and the VMs offer the ones this re-check bundled
     again, since only a save acknowledges them. -AckWork (review of a708cffa): what the session's start left to
-    acknowledge (Get-DbHubRcaAckRetryWork) goes before the fetch, one Run Command per VM, the T2 host last, none once the
-    stop has begun, and what it sent moves from left to sent in the same write (Move-DbHubRcaAck). When that write doesn't
+    acknowledge (Get-DbHubRcaAckRetryWork) goes with the fetch, VM by VM (2026-12-09): one Run Command per VM, each right
+    before its sidecars, the T2 host last, none once the stop has begun, and what it sent moves from left to sent in the
+    same write (Move-DbHubRcaAck). When that write doesn't
     land, the stop sends them again, and the runner answers that it acknowledged them before. Never throws.
     #>
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute('PSUseShouldProcessForStateChangingFunctions', '', Justification = 'Writes only the running session''s own status and sidecar bundles, from DbHub-Monitor''s scheduled re-check, which starts or stops nothing.')]
@@ -10215,8 +10216,9 @@ function Update-DbHubSessionSidecar {
 
     try {
         $before = ConvertTo-DbHubRcaSidecarState -State $Earlier -SessionId $SessionId
-        Invoke-DbHubRcaAck -Context $Context -Work $AckWork -DeadlineUtc $DeadlineUtc -By 're-check' -FenceSessionId $SessionId -PollSeconds $PollSeconds
-        $sidecar = Invoke-DbHubRcaSidecarSession -Context $Context -SessionId $SessionId -Earlier $before -DeadlineUtc $DeadlineUtc -SkipVm $SkipVm -WhileRunning -PollSeconds $PollSeconds
+        # VM by VM (2026-12-09): sqlvm01's acknowledgements, then its sidecars, then the T2 host's, so a T2 host that something
+        # holds never takes sqlvm01's sidecars' time (Invoke-DbHubRcaSidecarSession -OneAtATimeLast).
+        $sidecar = Invoke-DbHubRcaSidecarSession -Context $Context -SessionId $SessionId -Earlier $before -DeadlineUtc $DeadlineUtc -SkipVm $SkipVm -WhileRunning -OneAtATimeLast:($null -ne $AckWork) -AckWork $AckWork -AckBy 're-check' -AckFenceSessionId $SessionId -PollSeconds $PollSeconds
         $latest = Read-DbHubSessionStatusCopy -Context $Context
         if (-not (Test-DbHubRcaRecheckOpen -Status $latest -SessionId $SessionId -StopMinutes $StopMinutes)) {
             if ([int]$sidecar.New -gt 0) {
@@ -10330,18 +10332,18 @@ function Invoke-DbHubRcaStop {
         # One bound for the evidence and the sidecars after it (2026-11-23).
         $deadline = (Get-DbHubUtcNow).AddMinutes($bounds.StopMinutes)
         $export = Invoke-DbHubRcaSessionExport -Context $Context -SessionId $session -Final -Minutes $bounds.StopMinutes -DeadlineUtc $deadline -Earlier $earlier -SkipVm $skip -OutsideFromUtc $from -OutsideToUtc $to -PollSeconds $PollSeconds -HostNotBeforeUtc $hostAfter -EndCapture:$EndCapture
-        # What the session's start left to acknowledge and no re-check sent (review of a708cffa): after the evidence and before
-        # the sidecars, within the same bound, one Run Command per VM, the T2 host last and past the stop's mark. Its moves go
-        # into the stopped status (Write-DbHubStopStatus), whose rcaAcks is final.
+        # What the session's start left to acknowledge and no re-check sent (review of a708cffa): after the evidence, within the
+        # same bound, one Run Command per VM, each right before its sidecars, the T2 host last and past the stop's mark. Its
+        # moves go into the stopped status (Write-DbHubStopStatus), whose rcaAcks is final.
         $ackWork = $null
         $acked = $false
         if ($SidecarTail -and $bounds.Sidecars) {
             $ackWork = Get-DbHubRcaAckRetryWork -Settings $Context.Settings -Status $ackStatus
             # Whether they had any of the bound, which the sidecars' line says when it ran out (re-check of 9c52bd07).
             $acked = $null -ne $ackWork -and (Get-DbHubUtcNow) -lt $deadline
-            Invoke-DbHubRcaAck -Context $Context -Work $ackWork -DeadlineUtc $deadline -By 'stop' -HostNotBeforeUtc $hostAfter -PollSeconds $PollSeconds
         }
-        $sidecar = Invoke-DbHubRcaSidecarStop -Context $Context -SessionId $session -Earlier $sidecarEarlier -DeadlineUtc $deadline -SkipVm $skip -HostNotBeforeUtc $hostAfter -Tail:$SidecarTail -AfterAcks:$acked -PollSeconds $PollSeconds
+        # The acknowledgements go VM by VM with the sidecars (2026-12-09): each VM's right before its fetch, the T2 host last.
+        $sidecar = Invoke-DbHubRcaSidecarStop -Context $Context -SessionId $session -Earlier $sidecarEarlier -DeadlineUtc $deadline -SkipVm $skip -HostNotBeforeUtc $hostAfter -Tail:$SidecarTail -AfterAcks:$acked -AckWork $ackWork -PollSeconds $PollSeconds
         $export | Add-Member -NotePropertyName 'Sidecar' -NotePropertyValue $sidecar -Force
         $export | Add-Member -NotePropertyName 'AckWork' -NotePropertyValue $ackWork -Force
         return $export
@@ -11081,16 +11083,17 @@ function Invoke-DbHubRcaSidecarSession {
     goes after it. A re-check's or a start's line says only what's new or wrong. The stop's (-Final) says what the session
     holds too, and is a Warning when sidecars stay on the VMs, which the next session's exports fetch, or when the bound was
     spent before any sidecar was asked for.
-    -OneAtATimeLast (a start's; review of e058e5fe) fetches in passes: the VMs that take Run Commands in parallel first,
-    then the T2 host, which takes one at a time (R871), each with what's left of the bound and of the session's index, so
-    a Run Command still busy there, such as the start's own dispatch to T2's guest, never keeps the others' sidecars from
-    their time. -AckWork (a start's) sends each pass's VMs the request's acknowledgements first (Invoke-DbHubRcaAck), so
-    their fetch doesn't offer those sidecars again. A pass the bound leaves no time for fetches nothing, and its sidecars
-    wait on its VMs. -EvidenceRetry (a start's, from Invoke-DbHubRcaEarlier; review of a708cffa) fetches what the earlier
+    -OneAtATimeLast (a start's, and a re-check's or a stop's with acknowledgements to send; review of e058e5fe) fetches in
+    passes: the VMs that take Run Commands in parallel first, then the T2 host, which takes one at a time (R871), each
+    with what's left of the bound and of the session's index, so a Run Command still busy there, such as the start's own
+    dispatch to T2's guest, never keeps the others' sidecars from their time. -AckWork sends each pass's VMs their
+    acknowledgements first (Invoke-DbHubRcaAck, as -AckBy: a start's request's, or what a re-check or a stop sends of what
+    the start left, 2026-12-09), so their fetch doesn't offer those sidecars again. A pass the bound leaves no time for
+    fetches nothing, and its sidecars wait on its VMs; the stop's line names its VMs when an earlier pass ran. -EvidenceRetry (a start's, from Invoke-DbHubRcaEarlier; review of a708cffa) fetches what the earlier
     session's evidence left on the T2 host before that pass's acknowledgements and sidecars (Invoke-DbHubRcaEarlierRetry),
     so they never go before it. -StaleUntilUtc is the start's one stale wait, for the acknowledgements and the sidecars
     (Invoke-DbHubRcaExport). -AfterAcks (the stop's; re-check of 9c52bd07): the acknowledgements the session's start left
-    went before this fetch, within the same bound, so the stop's line says they took part of it when it ran out.
+    had some of the same bound, so the stop's line says they took part of it when it ran out.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -11123,6 +11126,14 @@ function Invoke-DbHubRcaSidecarSession {
 
         [AllowNull()]
         [object] $AckWork = $null,
+
+        # Who sends -AckWork's acknowledgements (Invoke-DbHubRcaAck -By), and a re-check's fence (-FenceSessionId): a start's
+        # by default; a re-check's and a stop's leftover ones go pass by pass too (2026-12-09), each VM's right before its fetch.
+        [ValidateSet('start', 're-check', 'stop')]
+        [string] $AckBy = 'start',
+
+        [AllowEmptyString()]
+        [string] $AckFenceSessionId = '',
 
         [AllowNull()]
         [object] $EvidenceRetry = $null,
@@ -11182,6 +11193,8 @@ function Invoke-DbHubRcaSidecarSession {
         $ran = $false
         $timeUp = $false
         $indexFull = $false
+        # The VMs of a pass the bound left no time for, after an earlier pass ran (2026-12-09).
+        $lateVms = New-Object -TypeName 'System.Collections.Generic.List[string]'
         foreach ($pass in $passes) {
             $passVms = [string[]]@($pass.Vms)
             if ($pass.Serial -and $null -ne $EvidenceRetry) {
@@ -11190,11 +11203,14 @@ function Invoke-DbHubRcaSidecarSession {
             }
             if ($null -ne $AckWork) {
                 # The request's acknowledgements on this pass's VMs, right before their fetch (rca/README.md).
-                Invoke-DbHubRcaAck -Context $Context -Work $AckWork -DeadlineUtc $DeadlineUtc -OnlyVm $passVms -StaleUntilUtc $StaleUntilUtc -HostNotBeforeUtc $HostNotBeforeUtc -PollSeconds $PollSeconds
+                Invoke-DbHubRcaAck -Context $Context -Work $AckWork -DeadlineUtc $DeadlineUtc -OnlyVm $passVms -By $AckBy -StaleUntilUtc $StaleUntilUtc -HostNotBeforeUtc $HostNotBeforeUtc -FenceSessionId $AckFenceSessionId -PollSeconds $PollSeconds
             }
             if ((Get-DbHubUtcNow) -ge $DeadlineUtc) {
                 # The bound was spent, by the evidence or the passes before this one: no sidecar was asked for here.
                 $timeUp = $true
+                foreach ($vm in $passVms) {
+                    $lateVms.Add($vm)
+                }
                 continue
             }
             if ($partsRoom -le 0 -or $bytesRoom -le 0 -or $earlierBundles -ge $script:DbHubRcaSidecarMostBundles) {
@@ -11227,6 +11243,11 @@ function Invoke-DbHubRcaSidecarSession {
                 else {
                     $extra.Add('The stop''s time (rca.stopMinutes) ran out with the evidence, so no sidecar was fetched: any the VMs hold wait there.')
                 }
+                $problem = $true
+            }
+            elseif ($Final -and $lateVms.Count -gt 0) {
+                # An earlier pass fetched its VMs' sidecars, and the bound ran out before this one's.
+                $extra.Add(('The stop''s time (rca.stopMinutes) ran out before {0}''s sidecars{1}, so none was fetched there: any it holds wait there.' -f ($lateVms -join ' and '), $(if ($AfterAcks) { ', with the acknowledgements the session''s start left' } else { '' })))
                 $problem = $true
             }
         }
@@ -11514,10 +11535,11 @@ function Invoke-DbHubRcaSidecarStop {
     after the evidence, within the stop's bound (Invoke-DbHubRcaSidecarSession -Final, page 1 with --final); then the
     session's sidecar bundle index, a re-check's and a start's bundles included, and the pointer for the metrics' final
     version (Write-DbHubRcaSidecarIndex). Without -Tail, neither (review of 9d094b70): nothing would point to that index,
-    and the sidecars stay on the VMs, which offer them again; it returns -Earlier's state with no pointer. -AfterAcks: the
-    acknowledgements the session's start left went first, within the same bound (Invoke-DbHubRcaStop; re-check of
-    9c52bd07), so a line that says the time ran out says they took part of it. Returns State, Pointer, and Lines
-    (RCA.SIDECAR.EXPORT). Never throws.
+    and the sidecars stay on the VMs, which offer them again; it returns -Earlier's state with no pointer. -AckWork: the
+    acknowledgements the session's start left, within the same bound, VM by VM (2026-12-09): each VM's right before its
+    fetch, the T2 host last. -AfterAcks: they had some of the bound (Invoke-DbHubRcaStop; re-check of 9c52bd07), so a line
+    that says the time ran out says they took part of it. Returns State, Pointer, and Lines (RCA.SIDECAR.EXPORT). Never
+    throws.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -11543,6 +11565,11 @@ function Invoke-DbHubRcaSidecarStop {
 
         [switch] $AfterAcks,
 
+        # The acknowledgements the session's start left (2026-12-09): sent pass by pass, each VM's right before its fetch, the
+        # T2 host last (Invoke-DbHubRcaSidecarSession -OneAtATimeLast -AckWork).
+        [AllowNull()]
+        [object] $AckWork = $null,
+
         [int] $PollSeconds = 10
     )
 
@@ -11552,7 +11579,7 @@ function Invoke-DbHubRcaSidecarStop {
     }
     $lines = @()
     try {
-        $done = Invoke-DbHubRcaSidecarSession -Context $Context -SessionId $SessionId -Earlier $state -DeadlineUtc $DeadlineUtc -Final -SkipVm $SkipVm -HostNotBeforeUtc $HostNotBeforeUtc -AfterAcks:$AfterAcks -PollSeconds $PollSeconds
+        $done = Invoke-DbHubRcaSidecarSession -Context $Context -SessionId $SessionId -Earlier $state -DeadlineUtc $DeadlineUtc -Final -SkipVm $SkipVm -HostNotBeforeUtc $HostNotBeforeUtc -AfterAcks:$AfterAcks -OneAtATimeLast:($null -ne $AckWork) -AckWork $AckWork -AckBy 'stop' -PollSeconds $PollSeconds
         $state = $done.State
         $lines = @($done.Lines)
         $written = Write-DbHubRcaSidecarIndex -Context $Context -State $state

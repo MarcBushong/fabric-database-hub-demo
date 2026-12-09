@@ -152,21 +152,40 @@ internal sealed class SpanWriter : ICaptureSpan
         store.Closed(this);
     }
 
-    /// <summary>One row of the answer key (rca_answer_key): the workload's own runs and their events, kept apart from the capture.</summary>
-    public void AppendAnswerKey(CaptureRow row)
+    /// <summary>
+    /// Answer-key rows (rca_answer_key): the workload's own runs and their events, kept apart from the capture. A run's rows
+    /// go in one write, so an export, which reads whole lines, never takes a run's row without its events, or an event
+    /// without its run (the review of 7bc10e89: a split read left a run-end with no run in a session's key).
+    /// </summary>
+    public void AppendAnswerKey(IReadOnlyList<CaptureRow> rows)
     {
-        if (!string.Equals(row.Table, "rca_answer_key", StringComparison.Ordinal))
+        ArgumentNullException.ThrowIfNull(rows);
+        var lines = new List<byte>();
+        foreach (var row in rows)
         {
-            throw new InvalidOperationException("Only answer-key rows go into the answer key.");
+            if (!string.Equals(row.Table, "rca_answer_key", StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("Only answer-key rows go into the answer key.");
+            }
+
+            lines.AddRange(StoredLines.Row(row));
         }
 
-        var line = StoredLines.Row(row);
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        var bytes = lines.ToArray();
         lock (gate)
         {
             using var stream = new FileStream(Path.Combine(Directory, EvidenceStore.AnswerKeyFile), FileMode.Append, FileAccess.Write, FileShare.ReadWrite | FileShare.Delete);
-            stream.Write(line);
+            stream.Write(bytes);
         }
     }
+
+    /// <summary>One row of the answer key: see <see cref="AppendAnswerKey(IReadOnlyList{CaptureRow})"/>.</summary>
+    public void AppendAnswerKey(CaptureRow row) => AppendAnswerKey([row]);
 
     /// <summary>Writes span.json now, or at most every 5 seconds for a watermark. Call under the lock.</summary>
     internal void Persist(bool force, bool retry = true)

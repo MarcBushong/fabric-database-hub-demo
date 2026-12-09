@@ -10744,6 +10744,19 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** None for the demo.
 
+#### (g) The order of two evidence steps
+
+**Work summary.**
+
+- **An orphan run-end from a split read** (the quick check of 7bc10e89, Low B): `AnswerKeyRecorder` appended a run's answer-key rows one at a time, and an export reads whole lines, so an export between two writes that made a document (it had capture too) took the run's row, which a control session leaves out when the run began before its boundary, and moved its answer-key position past it. A later export then read the run's events alone, judged them by their own time, and kept a run-end after the boundary: the end of a run that began before the session, in the session's key. Grading was already right (the scoreboard counts only `kind = run`). The runner now writes a run's rows in one write (`EvidenceStore.AppendAnswerKey` takes a list, and `SpanWriter` appends it with one `FileStream.Write`), so an export takes a run with its events or not at all. The coordinator's other choice, judging an orphan by its run ID's time, isn't open: run IDs are random hex (`SessionNames.NewRunId`) and name no time.
+- **Run all's leftover acknowledgements** (the review of #69's fix): a re-check, or the stop, sent what the session's start left to acknowledge to every VM first, the T2 host last, and only then fetched the sidecars, so a T2 host that something held could spend the bound before `sqlvm01`'s fetch. Both now go VM by VM, as the start does (`Invoke-DbHubRcaSidecarSession -OneAtATimeLast -AckWork`, with the new `-AckBy` and `-AckFenceSessionId` for the re-check's fence): `sqlvm01`'s acknowledgements, its fetch, then the T2 host's, then its fetch. Only when there's something to acknowledge: a re-check or stop without leftovers fetches as before. When the stop's bound runs out before the T2 host's turn, its `RCA.SIDECAR.EXPORT` line says so ("ran out before archost01's sidecars"), a **Warning**, and what that host holds waits for the next session's exports, as before.
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Rca/Store/EvidenceStore.cs` and `SpanWriter.cs`, `Rca/AnswerKey/AnswerKeyRecorder.cs`, `workload-generator/tests/ContosoCare.Workload.Tests/RcaExportTests.cs`; `automation/runbooks/DbHubControl.Common.ps1`, `tests/unit/Automation.Runbooks.Tests.ps1`; `rca/README.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. `ARunsAnswerKeyRowsGoInOneWriteSoAnExportNeverTakesPartOfARun` exports between the recorder's writes: with the rows written one at a time (simulated) the session's key held the pre-session run's end and the test failed; with one write it passes. The runbook's re-check test now checks the order, `sqlvm01`'s acknowledgement, its fetch, the T2 host's acknowledgement, its fetch, and the stop's test of a held T2 host checks the new line: both failed against the old runbook. Checks: the runner's whole suite, 1,163 passed and 30 skipped (no SQL Server or PostgreSQL here); Pester in strict mode with the Azure CLI guard, `Automation.Runbooks` and `Repo.Conventions` 515 passed, and `Lifecycle` with the runbooks 693 passed, with no Azure CLI call; PSScriptAnalyzer and markdownlint clean.
+
+**Risks.** None found: the start's path is unchanged, and the re-check and the stop use its passes only when they have something to acknowledge.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

@@ -398,6 +398,26 @@ public sealed class RcaExportTests : IDisposable
     }
 
     [Fact]
+    public async Task ARunsAnswerKeyRowsGoInOneWriteSoAnExportNeverTakesPartOfARun()
+    {
+        // The review of 7bc10e89 (Low B): the recorder appended a run's rows one at a time, so an export between two writes
+        // took the run's row without its events, and a later one its run-end alone, which a session's key kept by the
+        // event's own time: the end of a run that began before the session, in the session's key.
+        var (store, clock, span, exporter) = StartWithTheVmRunning();
+        WriteSentinel(span, At(16, 25, 30), At(16, 26, 0));
+        Mark(span, clock, "T1", At(16, 26, 0), At(16, 26, 5));
+        IReadOnlyList<Sql.RunEvent> events = [new(At(16, 22, 0), "lock-escalation", 71, "Table lock: yes."), new(At(16, 25, 40), "run-end", 63, "Cancelled")];
+        var recorder = new Rca.AnswerKey.AnswerKeyRecorder(store, new Dictionary<DemoTarget, Func<string, CancellationToken, Task<IReadOnlyList<Sql.RunEvent>>>> { [DemoTarget.T1] = (_, _) => Task.FromResult(events) }, RunnerLog.Null);
+        var documents = new List<ExportedDocument>();
+        store.AnswerKeyWritten = () => documents.AddRange(exporter.Export(Session, final: false, TimeSpan.Zero).Documents);
+
+        await recorder.RecordAsync(DemoTarget.T1, new Runs.RunResult { RunId = "20261120162000-t1-0d0e0f", ScenarioId = "blocking-chain", Target = DemoTarget.T1, Status = "Cancelled", Result = "Pass", Outcome = "Cancelled", StartedAt = At(16, 20, 0), EndedAt = At(16, 25, 40), Concurrency = 8, Intensity = 8, Parameters = new Dictionary<string, string>(StringComparer.Ordinal) });
+
+        Assert.NotEmpty(documents);
+        Assert.DoesNotContain(documents.SelectMany(d => Decode(store, d).AnswerKey()), r => r["scenario_run_id"] as string == "20261120162000-t1-0d0e0f");
+    }
+
+    [Fact]
     public void ATimeTheSentinelDidntSampleOrATargetWasntObservedIsAGapAndNotCaptured()
     {
         var store = Store(T1From, out var clock);

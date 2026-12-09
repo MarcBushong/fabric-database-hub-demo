@@ -6333,7 +6333,7 @@ Describe 'The Incident RCA''s evidence (ADR 0031): the export through managed Ru
             @($status.rcaAckRetry) | Should -Be @('archost01') -Because 'the session''s next export that reaches the T2 host sends what the start left (review of a708cffa)'
         }
 
-        It 'sends at the session''s next re-check what its start left to acknowledge, after the evidence and before the sidecar fetch, the T2 host last, and moves those IDs from left to sent (review of a708cffa)' {
+        It 'sends at the session''s next re-check what its start left to acknowledge, after the evidence, VM by VM: sqlvm01''s before its sidecar fetch, the T2 host''s last, before its own, and moves those IDs from left to sent (review of a708cffa; 2026-12-09)' {
             $earlierAck = '20261027T130000Z-sqlvm01-0001-sidecar'
             $sqlAck = '20261027T133000Z-sqlvm01-0002-sidecar'
             $t2Ack = '20261027T133000Z-arcsql01-0001-sidecar'
@@ -6352,7 +6352,10 @@ Describe 'The Incident RCA''s evidence (ADR 0031): the export through managed Ru
             @($acks[1].Request.documentIds) | Should -Be @($t2Ack) -Because 'T2''s guest is on the T2 host, and a host no VM has stays in left'
             $at = { param([string] $Pattern) $script:calls.IndexOf((@($script:calls | Where-Object { $_.Method -eq 'PUT' -and $_.Path -match $Pattern }))[0]) }
             (& $at ('/runCommands/{0}$' -f $acks[0].Name)) | Should -BeGreaterThan (& $at '/runCommands/DbHubControl-rca-sqlvm01-x-\d{14}$') -Because 'after the evidence'
-            (& $at '-i01-\d{14}$') | Should -BeGreaterThan (& $at ('/runCommands/{0}$' -f $acks[1].Name)) -Because 'before the sidecar fetch'
+            # VM by VM (2026-12-09): a T2 host that something holds never takes sqlvm01's sidecars' time.
+            (& $at '/runCommands/DbHubControl-rca-sqlvm01-i01-\d{14}$') | Should -BeGreaterThan (& $at ('/runCommands/{0}$' -f $acks[0].Name)) -Because 'sqlvm01''s acknowledgement goes before its sidecar fetch'
+            (& $at ('/runCommands/{0}$' -f $acks[1].Name)) | Should -BeGreaterThan (& $at '/runCommands/DbHubControl-rca-sqlvm01-i01-\d{14}$') -Because 'the T2 host''s goes after sqlvm01''s fetch'
+            (& $at '/runCommands/DbHubControl-rca-archost01-i01-\d{14}$') | Should -BeGreaterThan (& $at ('/runCommands/{0}$' -f $acks[1].Name)) -Because 'and before its own'
             $status = Get-SessionStatus
             Test-Json -Json (ConvertTo-Json -InputObject $status.rcaAcks -Depth 4 -Compress) -SchemaFile $script:transportSchema | Should -BeTrue
             @($status.rcaAcks.sent) | Should -Be @($earlierAck, $sqlAck, $t2Ack)
@@ -6475,8 +6478,8 @@ Describe 'The Incident RCA''s evidence (ADR 0031): the export through managed Ru
             @($status.rcaSidecar.documents.documentId) | Should -Be @($t2.documentId)
         }
 
-        It 'says what the stop''s time ran out with when it fetched no sidecar: <Case> (re-check of 9c52bd07)' -ForEach @(
-            @{ Case = 'the evidence and the acknowledgements its start left, when another Run Command held the T2 host through the rest'; Hold = $true; Expected = 'The stop''s time (rca.stopMinutes) ran out with the evidence and the acknowledgements the session''s start left, so no sidecar was fetched' }
+        It 'says what the stop''s time ran out with when it fetched no sidecar: <Case> (re-check of 9c52bd07; 2026-12-09)' -ForEach @(
+            @{ Case = 'sqlvm01''s sidecars fetched, then the acknowledgements its start left on the T2 host, when another Run Command held it through the rest'; Hold = $true; Expected = 'The stop''s time (rca.stopMinutes) ran out before archost01''s sidecars, with the acknowledgements the session''s start left, so none was fetched there' }
             @{ Case = 'the evidence alone, when it took all of that time'; Hold = $false; Expected = 'The stop''s time (rca.stopMinutes) ran out with the evidence, so no sidecar was fetched' }
         ) {
             $t2Ack = '20261027T133000Z-arcsql01-0001-sidecar'

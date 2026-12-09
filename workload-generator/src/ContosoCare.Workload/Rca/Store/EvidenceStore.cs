@@ -197,10 +197,10 @@ internal sealed class EvidenceStore : ICaptureStore
     DateTimeOffset? ICaptureStore.CaptureEndedAt() => CaptureEndedAt();
 
     /// <summary>
-    /// Adds one answer-key row to the span this process has open, or to the one it closed in the last hour (a run that
-    /// ended as its session did). False when there's neither: the row is dropped.
+    /// Adds a run's answer-key rows, in one write, to the span this process has open, or to the one it closed in the last
+    /// hour (a run that ended as its session did). False when there's neither: the rows are dropped.
     /// </summary>
-    public bool AppendAnswerKey(CaptureRow row)
+    public bool AppendAnswerKey(IReadOnlyList<CaptureRow> rows)
     {
         SpanWriter? writer;
         lock (gate)
@@ -213,9 +213,16 @@ internal sealed class EvidenceStore : ICaptureStore
             return false;
         }
 
-        writer.AppendAnswerKey(row);
+        writer.AppendAnswerKey(rows);
+        AnswerKeyWritten?.Invoke();
         return true;
     }
+
+    /// <summary>Called after each write of the answer key: the tests' way in, to export between two writes.</summary>
+    internal Action? AnswerKeyWritten { get; set; }
+
+    /// <summary>One answer-key row: see <see cref="AppendAnswerKey(IReadOnlyList{CaptureRow})"/>.</summary>
+    public bool AppendAnswerKey(CaptureRow row) => AppendAnswerKey([row]);
 
     /// <summary>Every span in the store, oldest first.</summary>
     public IReadOnlyList<SpanInfo> Spans()
