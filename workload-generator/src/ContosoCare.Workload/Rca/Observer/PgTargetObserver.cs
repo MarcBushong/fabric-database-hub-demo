@@ -110,6 +110,8 @@ internal sealed class PgPrimaryObserver(ICaptureConnector connector, ObserverOpt
         return sidecarSink is null ? due : Earliest(due, await SidecarAsync(now, tickStarted, evidenceDue, cancellationToken).ConfigureAwait(false));
     }
 
+    protected override bool IsStartRefusal(CaptureException exception) => PgCaptureConnector.IsStartRefusal(exception);
+
     protected override Task StartAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {
         lockWaits = new EpisodeTrigger(Ids, Options.QuietFor);
@@ -480,6 +482,8 @@ internal sealed class PgReplicaObserver(ICaptureConnector connector, ObserverOpt
 
     /// <summary>The replica exists only during a session, created after it starts: its capture starts when it first answers.</summary>
     public override bool BeginsOnConnect => true;
+
+    protected override bool IsStartRefusal(CaptureException exception) => PgCaptureConnector.IsStartRefusal(exception);
 
     public override async Task<DateTimeOffset> TickAsync(DateTimeOffset now, CancellationToken cancellationToken)
     {

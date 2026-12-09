@@ -60,6 +60,14 @@ internal sealed class PgCaptureConnector(PgEndpoint endpoint, RunnerLog log, PgS
 
     public string Description => endpoint.Describe();
 
+    /// <summary>
+    /// True for a connection T4 refused because it's still starting (SQLSTATE 57P03, cannot_connect_now) or its connections
+    /// are full (53300, too_many_connections): right after T4's start, while the runner's activity connects too, both pass
+    /// by themselves (live, 2026-12-08: 53300 on the first Query Store read's connection, 5 s after T4 came up).
+    /// </summary>
+    public static bool IsStartRefusal(CaptureException exception) =>
+        exception.InnerException is PostgresException { SqlState: "53300" or "57P03" };
+
     /// <summary>T4's azure_sys, for Query Store's reads (RCA-PG-14 and 15): the same server, sign-in, and application name.</summary>
     public static PgCaptureConnector QueryStore(PgEndpoint endpoint, RunnerLog log) =>
         new(endpoint with { Database = QueryStoreDatabase }, log, QueryStoreLimits);

@@ -1505,6 +1505,61 @@ public sealed partial class RcaQueryStorePgTests : IDisposable
     }
 
     [Fact]
+    public async Task AtT4sStartARefusedReadConnectionWaitsAndRunsAgainWithNoGap()
+    {
+        // Live, 2026-12-08 (dbhubdu): 5 s after T4 came up, it refused the first read's connection to azure_sys with 53300,
+        // and RCA Query Coverage said T4's azure_sys "didn't answer RCA-PG-14". At T4's start that passes by itself.
+        var refusal = new CaptureException(CaptureFailureKind.Connection, "PostgreSQL error 53300: remaining connection slots are reserved", new Npgsql.PostgresException("remaining connection slots are reserved for roles with privileges of the \"pg_use_reserved_connections\" role", "FATAL", "FATAL", "53300"));
+        var at = At(17, 2, 5610);
+        var plain = await ReadAsync(refuseUntil: null);
+        var refused = await ReadAsync(refuseUntil: at.AddSeconds(20));
+
+        Assert.Equal(Gaps(plain.Sidecar), Gaps(refused.Sidecar));
+        Assert.Equal(plain.Sidecar.Table(RcaContract.QueryStats).Count, refused.Sidecar.Table(RcaContract.QueryStats).Count);
+        Assert.Single(refused.Sidecar.Table(RcaContract.QueryCoverage));
+        Assert.Equal(2, refused.Opens.Count(o => o.Refused));
+        Assert.Equal(TimeSpan.FromSeconds(15), refused.Opens[1].At - refused.Opens[0].At);
+
+        // Past the grace after the observation's start, a refusal is a gap, as any other.
+        var late = await ReadAsync(refuseUntil: DateTimeOffset.MaxValue, from: at.AddMinutes(2));
+        Assert.Contains(Gaps(late.Sidecar), g => g.StartsWith("T4's azure_sys didn't answer RCA-PG-14, so the next read takes its intervals: PostgreSQL error 53300", StringComparison.Ordinal));
+
+        async Task<(MemorySidecar Sidecar, List<(DateTimeOffset At, bool Refused)> Opens)> ReadAsync(DateTimeOffset? refuseUntil, DateTimeOffset? from = null)
+        {
+            var store = new T4QueryStore(T4Statistics(), T4Waits());
+            var opens = new List<(DateTimeOffset At, bool Refused)>();
+            var now = at;
+            var azure = new RefusingStore(store.Connector, () =>
+            {
+                var refuse = now < refuseUntil;
+                opens.Add((now, refuse));
+                return refuse ? refusal : null;
+            });
+            var sidecar = new MemorySidecar();
+            var capture = new PgQueryStoreCapture(store.Access, new PgQueryStoreSource(azure, Watermark(), new MemorySpans { CurrentSpan = SpanA }), sidecar, new PgSidecarOptions(), RunnerLog.Null);
+            capture.Begin(at);
+            now = from ?? at;
+            store.Clock = now;
+            for (var tick = 0; tick < 60 && (tick == 0 || capture.Reading); tick++, now = now.AddSeconds(1))
+            {
+                await capture.TickAsync(now, capture.Timestamp(), now.AddSeconds(30), TestContext.Current.CancellationToken);
+            }
+
+            Assert.False(capture.Reading);
+            return (sidecar, opens);
+        }
+    }
+
+    /// <summary>Connections to azure_sys that a test refuses when <c>refusal</c> returns one, at each open.</summary>
+    private sealed class RefusingStore(ICaptureConnector inner, Func<CaptureException?> refusal) : ICaptureConnector
+    {
+        public string Description => "refusing azure_sys";
+
+        public Task<ICaptureConnection> OpenAsync(CancellationToken cancellationToken) =>
+            refusal() is { } refused ? throw refused : inner.OpenAsync(cancellationToken);
+    }
+
+    [Fact]
     public async Task TheEndsReadsStayWithinTheirBudget()
     {
         var clock = new ManualTime(At(17, 20));

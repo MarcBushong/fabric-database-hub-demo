@@ -45,6 +45,16 @@ internal sealed record ObserverOptions
     /// <summary>The wait before a target that didn't answer is tried again.</summary>
     public TimeSpan Reconnect { get; init; } = TimeSpan.FromSeconds(60);
 
+    /// <summary>
+    /// How long after a target's observation starts a connection it refused as starting or full (T4's 57P03 or 53300)
+    /// waits only <see cref="StartRetry"/>, with no gap: it passes by itself while the target and the runner's activity
+    /// start together (live, 2026-12-08). Past it, such a refusal is a gap, as any other.
+    /// </summary>
+    public TimeSpan StartGrace { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>The wait before a connection that the target refused at its start is tried again.</summary>
+    public TimeSpan StartRetry { get; init; } = TimeSpan.FromSeconds(10);
+
     /// <summary>The wait before a block refused for a permission is tried again.</summary>
     public TimeSpan PermissionRetry { get; init; } = TimeSpan.FromMinutes(10);
 
@@ -245,6 +255,9 @@ internal abstract class TargetObserver(string target, DemoTarget gate, ICaptureC
     protected abstract Task StartAsync(DateTimeOffset now, CancellationToken cancellationToken);
 
     protected abstract Task StopAsync(DateTimeOffset now, CancellationToken cancellationToken);
+
+    /// <summary>True for a connection the target refused because it's still starting or full (<see cref="ObserverOptions.StartGrace"/>).</summary>
+    protected virtual bool IsStartRefusal(CaptureException exception) => false;
 
     /// <summary>
     /// Runs one catalog block. Null when it failed, after the failure was noted: a permission refusal is an
@@ -523,6 +536,15 @@ internal abstract class TargetObserver(string target, DemoTarget gate, ICaptureC
         }
         catch (CaptureException ex)
         {
+            if (IsStartRefusal(ex) && Sink is not NullSink && now - ObservingSince < Options.StartGrace)
+            {
+                // The target is still starting, or its connections are full while everything connects at once: it passes by
+                // itself, so it's tried again soon, with no gap.
+                nextConnect = now + Options.StartRetry;
+                Log.Info("rca.start-refused", "The target refused the observer's connection at its start; the observer tries again shortly, with no gap.", ("target", Target), ("error", Redactor.Redact(ex.Message)));
+                return null;
+            }
+
             nextConnect = now + Options.Reconnect;
             connectFailing = true;
             if (ex.Kind == CaptureFailureKind.Permission)

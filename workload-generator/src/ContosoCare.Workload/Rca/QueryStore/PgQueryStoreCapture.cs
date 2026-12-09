@@ -38,6 +38,16 @@ internal sealed record PgSidecarOptions
     /// <summary>How soon a read that threw, or waited for a slowed observer, is tried again.</summary>
     public TimeSpan Retry { get; init; } = TimeSpan.FromMinutes(2);
 
+    /// <summary>
+    /// How long after the observation's start a connection to azure_sys that T4 refused as starting or full
+    /// (<see cref="PgCaptureConnector.IsStartRefusal"/>) waits for <see cref="StartRetry"/> and is tried again, with no gap
+    /// in RCA Query Coverage. Past it, such a refusal is a gap, as any other.
+    /// </summary>
+    public TimeSpan StartGrace { get; init; } = TimeSpan.FromMinutes(2);
+
+    /// <summary>The wait before a connection that T4 refused at its start is tried again.</summary>
+    public TimeSpan StartRetry { get; init; } = TimeSpan.FromSeconds(15);
+
     /// <summary>Measures how long a tick's work and the end's reads took: durations only, never the time of day.</summary>
     public TimeProvider Clock { get; init; } = TimeProvider.System;
 
@@ -122,6 +132,9 @@ internal sealed class PgQueryStoreCapture(ISidecarAccess access, PgQueryStoreSou
     private Cycle? cycle;
     private bool held;
 
+    // While T4 refuses the read's connection at its start (PgSidecarOptions.StartGrace): when the read's block runs again.
+    private DateTimeOffset? startRefusedUntil;
+
     private enum Phase
     {
         Settings,
@@ -164,6 +177,7 @@ internal sealed class PgQueryStoreCapture(ISidecarAccess access, PgQueryStoreSou
         harness = null;
         cycle = null;
         held = false;
+        startRefusedUntil = null;
         written.Clear();
         closed.Clear();
         carriedSources.Clear();
@@ -207,7 +221,7 @@ internal sealed class PgQueryStoreCapture(ISidecarAccess access, PgQueryStoreSou
             }
         }
 
-        if (cycle is { } current)
+        if (cycle is { } current && !(startRefusedUntil > now))
         {
             try
             {
@@ -391,12 +405,16 @@ internal sealed class PgQueryStoreCapture(ISidecarAccess access, PgQueryStoreSou
             }
 
             default:
-                return current.Reader is not { Done: false } reader || await StoreBlockAsync(reader, limit, cancellationToken).ConfigureAwait(false);
+                return current.Reader is not { Done: false } reader || await StoreBlockAsync(current, reader, now, limit, cancellationToken).ConfigureAwait(false);
         }
     }
 
-    /// <summary>One block of a range's read, on a connection to azure_sys opened for it and closed after it.</summary>
-    private async Task<bool> StoreBlockAsync(PgQueryStoreReader reader, Func<TimeSpan, TimeSpan?> limit, CancellationToken cancellationToken)
+    /// <summary>
+    /// One block of a range's read, on a connection to azure_sys opened for it and closed after it. Within
+    /// <see cref="PgSidecarOptions.StartGrace"/> of the observation's start, an open that T4 refuses as starting or full
+    /// waits <see cref="PgSidecarOptions.StartRetry"/> and runs again, with no gap; the end's read never waits.
+    /// </summary>
+    private async Task<bool> StoreBlockAsync(Cycle current, PgQueryStoreReader reader, DateTimeOffset now, Func<TimeSpan, TimeSpan?> limit, CancellationToken cancellationToken)
     {
         if (limit(options.OpenTimeout) is not { } openTimeout)
         {
@@ -410,6 +428,13 @@ internal sealed class PgQueryStoreCapture(ISidecarAccess access, PgQueryStoreSou
             try
             {
                 connection = await source.QueryStore.OpenAsync(bounded.Token).ConfigureAwait(false);
+                startRefusedUntil = null;
+            }
+            catch (CaptureException ex) when (!current.Final && PgCaptureConnector.IsStartRefusal(ex) && now - observingSince < options.StartGrace)
+            {
+                startRefusedUntil = now + options.StartRetry;
+                log.Info("rca.querystore-start-refused", "T4 refused the Query Store read's connection at its start; the read tries again shortly, with no gap.", ("target", Target), ("retryUtc", startRefusedUntil), ("error", Redactor.Redact(ex.Message)));
+                return false;
             }
             catch (CaptureException ex)
             {

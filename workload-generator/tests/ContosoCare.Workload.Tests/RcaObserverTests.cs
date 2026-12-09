@@ -628,6 +628,58 @@ public sealed class RcaObserverTests
         Assert.Equal(samples.Count, samples.Distinct().Count());
     }
 
+    [Theory]
+    [InlineData("53300", 0)]
+    [InlineData("57P03", 0)]
+    [InlineData("53300", 3)]
+    [InlineData("28P01", 0)]
+    public async Task AtT4sStartAConnectionRefusedAsStartingOrFullIsTriedAgainSoonWithNoGap(string sqlState, int minutesIn)
+    {
+        // Live, 2026-12-08 (dbhubdu): T4 refused a connection with 53300 5 s after it came up, and it passed by itself. Within
+        // 2 minutes of the observation's start, a refusal because T4 is starting or full is tried again 10 s later, with no
+        // gap; past them, or for another refusal, it's a gap, and the observer tries again in 60 s, as before.
+        var clock = new ManualTime(T4From);
+        var refuseFrom = T4From.AddMinutes(minutesIn);
+        var refuseUntil = refuseFrom.AddSeconds(minutesIn > 0 ? 90 : 25);
+        var scripted = new ScriptedConnector((block, _) => block switch
+        {
+            "RCA-PG-10" => [Row(("captured_at", clock.Now.UtcDateTime), ("max_connections", 50), ("reserved_connections", 3), ("client_connections", 10L), ("waiting_lock", 0L))],
+            _ => [],
+        });
+        var refusal = new CaptureException(CaptureFailureKind.Connection, $"PostgreSQL error {sqlState}: refused (a test's)", new Npgsql.PostgresException("refused (a test's)", "FATAL", "FATAL", sqlState));
+        var connector = new RefusingConnector(scripted, () => clock.Now >= refuseFrom && clock.Now < refuseUntil ? refusal : null);
+        var observer = new PgPrimaryObserver(connector, Options(), RunnerLog.Null, new ReplicaLink());
+        var sink = new MemorySink();
+        if (minutesIn > 0)
+        {
+            // Observing since T4From, the connection is lost at refuseFrom, and reopening it is refused.
+            scripted.Failure = block => clock.Now >= refuseFrom && clock.Now < refuseFrom.AddSeconds(1) ? new CaptureException(CaptureFailureKind.Connection, "the connection was lost (a test's)") : null;
+        }
+
+        await DriveAsync([observer], sink, clock, T4From, refuseFrom.AddMinutes(3), TestContext.Current.CancellationToken);
+
+        var reopened = sink.Table("rca_resource").Where(r => r.At >= refuseFrom).Select(r => r.At).Min();
+        if (sqlState is "53300" or "57P03" && minutesIn == 0)
+        {
+            Assert.DoesNotContain(sink.Notes, n => n.Kind is NoteKind.Gap or NoteKind.Warning);
+            Assert.Equal(refuseFrom.AddSeconds(30), reopened);
+        }
+        else
+        {
+            Assert.Contains(sink.Notes, n => n.Kind == NoteKind.Gap && n.Text.Contains(sqlState, StringComparison.Ordinal));
+            Assert.True(reopened >= refuseFrom.AddSeconds(60), $"The observer reconnected at {reopened:HH:mm:ss}.");
+        }
+    }
+
+    /// <summary>A capture connector whose opens a test refuses when <c>refusal</c> returns one.</summary>
+    private sealed class RefusingConnector(ICaptureConnector inner, Func<CaptureException?> refusal) : ICaptureConnector
+    {
+        public string Description => inner.Description;
+
+        public Task<ICaptureConnection> OpenAsync(CancellationToken cancellationToken) =>
+            refusal() is { } refused ? throw refused : inner.OpenAsync(cancellationToken);
+    }
+
     /// <summary>
     /// RCA-PG-10's total counts the observer's own connection, which takes one of max_connections' slots like any other
     /// (verified on PostgreSQL 18: with the observer and 6 clients in 7 ordinary slots, the next client was refused, 53300).

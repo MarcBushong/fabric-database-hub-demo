@@ -10617,3 +10617,17 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** Nothing ran against Azure. The new test, `SlowDetailSamplesNeverSpaceTheSentinelPastCoveragesHole`, makes only `RCA-SQL-02` slow on T2, as live, and checks that no two sentinel samples are more than `Reducer.SentinelHole` apart; `ThreeSlowSamplesInARowStopDetailCaptureWithAWarning` now expects the sentinel every 60 s after detail stops. Both failed without the fix and pass with it. The observer's, the export's, the lane's, and the profile store's tests: 102 passed.
 
 **Risks.** On a target whose own sentinel is slow, the observer now samples it every 60 s rather than every 240 s: a few counters' reads a minute, on one connection.
+
+#### (c) T4's 53300 at its start
+
+**Work summary.**
+
+- **What happened** (dbhubdu, 2026-12-08): T4 came up at 20:46:51 UTC, and the observer was capturing it by 20:46:52. At 20:46:56, its first Query Store read opened its own connection to `azure_sys` and T4 refused it: "PostgreSQL error 53300: remaining connection slots are reserved for roles with privileges of the "pg_use_reserved_connections" role". The read failed, so RCA Query Coverage had the gap "T4's azure_sys didn't answer RCA-PG-14, so the next read takes its intervals", and the next read took them. The runner's activity connects to T4 as it starts too, and the refusals passed by themselves.
+- **The fix:** within 2 minutes of an observation's start (`StartGrace`), a connection that T4 or its replica refuses as full (SQLSTATE 53300, too_many_connections) or still starting (57P03, cannot_connect_now) is tried again shortly, with a log line and no gap: the Query Store read's block 15 s later (`PgSidecarOptions.StartRetry`), and the observer's own connection 10 s later (`ObserverOptions.StartRetry`), rather than in 60 s with a gap. `PgCaptureConnector.IsStartRefusal` tells the two states apart. The end's read never waits.
+- **What stays as before:** past the 2 minutes, during the connection surge incident for example, a refusal is a gap, with the observer's 60-second retry, so the evidence still says when T4 refused it. Any other refusal, such as a failed sign-in, is a gap at once. SQL Server's targets are unchanged.
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Rca/Observer/PgCapture.cs`, `TargetObserver.cs`, and `PgTargetObserver.cs`; `Rca/QueryStore/PgQueryStoreCapture.cs`; `workload-generator/tests/ContosoCare.Workload.Tests/RcaQueryStorePgTests.cs` and `RcaObserverTests.cs`; `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. `AtT4sStartARefusedReadConnectionWaitsAndRunsAgainWithNoGap` refuses the read's first two opens with 53300: the read runs 15 s apart, then reads what a read with no refusal reads, with the same coverage; past the 2 minutes, the same refusal is the gap. `AtT4sStartAConnectionRefusedAsStartingOrFullIsTriedAgainSoonWithNoGap` covers the observer's own connection for 53300 and 57P03 at the start (no gap, the first sample 30 s in, at the sentinel's next turn), 53300 3 minutes in (a gap, a 60 s retry), and a sign-in failure (a gap). The start's cases failed without the fix; the others pin what stays.
+
+**Risks.** A T4 that stays full for the 2 minutes at its start shows no gap until they end; its sentinel's own samples still stop then, so RCA Coverage says it didn't sample for that time once it's more than 95 s.
