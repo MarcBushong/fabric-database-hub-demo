@@ -8,6 +8,8 @@
 # - Workspace roles write to OneLake: https://learn.microsoft.com/fabric/onelake/security/best-practices-secure-data-in-onelake
 # - Path - Create, Update (append, flush), List, Delete: https://learn.microsoft.com/rest/api/storageservices/data-lake-storage-gen2
 $script:OneLakeDfsUri = 'https://onelake.dfs.fabric.microsoft.com'
+# The Blob endpoint, for Put Blob only: the incident log's create-only writes (ADR 0032), which its probe checks.
+$script:OneLakeBlobUri = 'https://onelake.blob.fabric.microsoft.com'
 $script:StorageTokenResource = 'https://storage.azure.com/'
 # The version OneLake's own samples answer with (onelake-access-api).
 $script:OneLakeApiVersion = '2021-06-08'
@@ -51,7 +53,9 @@ function Invoke-DemoOneLakeRequest {
     Only https://onelake.dfs.fabric.microsoft.com/<workspaceId>/<itemId>/..., so the token can't go anywhere else; only
     the ADLS Gen2 path operations the RCA evidence needs (GET to list or read, PUT to create, PATCH to append or flush,
     DELETE). Transient failures are retried as the module's other REST calls are (Invoke-DemoTransientRetry); an append
-    isn't sent twice once it reached the service (-NotIdempotent).
+    isn't sent twice once it reached the service (-NotIdempotent). -Endpoint Blob sends a PUT to the same path at
+    https://onelake.blob.fabric.microsoft.com instead (Put Blob, for the incident log's create-only probe, ADR 0032), with
+    only the If-None-Match and x-ms-blob-type headers that write needs.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -77,22 +81,36 @@ function Invoke-DemoOneLakeRequest {
 
         [byte[]] $Body,
 
-        [switch] $NotIdempotent
+        [switch] $NotIdempotent,
+
+        [ValidateSet('Dfs', 'Blob')]
+        [string] $Endpoint = 'Dfs',
+
+        # Only the headers a create-only Put Blob needs.
+        [ValidateScript({ @($_.Keys | Where-Object { $_ -notin 'If-None-Match', 'x-ms-blob-type' }).Count -eq 0 })]
+        [hashtable] $Header = @{}
     )
 
-    $uri = '{0}/{1}' -f $script:OneLakeDfsUri, $WorkspaceId.ToLowerInvariant()
+    if ($Endpoint -eq 'Blob' -and ($Method -ne 'Put' -or -not $Path)) {
+        throw 'The Blob endpoint takes only a PUT to a path (Put Blob).'
+    }
+    $uri = '{0}/{1}' -f $(if ($Endpoint -eq 'Blob') { $script:OneLakeBlobUri } else { $script:OneLakeDfsUri }), $WorkspaceId.ToLowerInvariant()
     if ($Path) {
         $uri += '/' + $Path
     }
     if ($Query) {
         $uri += '?' + $Query
     }
+    $headers = @{ 'x-ms-version' = $script:OneLakeApiVersion }
+    foreach ($name in $Header.Keys) {
+        $headers[$name] = [string]$Header[$name]
+    }
     $request = @{
         Uri                     = $uri
         Method                  = $Method
         Authentication          = 'Bearer'
         Token                   = $Token
-        Headers                 = @{ 'x-ms-version' = $script:OneLakeApiVersion }
+        Headers                 = $headers
         SkipHttpErrorCheck      = $true
         TimeoutSec              = 120
         OperationTimeoutSeconds = 120
@@ -293,6 +311,91 @@ function Remove-DemoOneLakeFile {
         return [pscustomobject]@{ Status = 'Pass'; Found = $false; Error = '' }
     }
     return [pscustomobject]@{ Status = 'Fail'; Found = $false; Error = ('deleting {0}: {1}' -f $Path, (Get-DemoOneLakeError -Response $deleted)) }
+}
+
+function Test-DemoIncidentLogStorage {
+    <#
+    .SYNOPSIS
+    Checks the incident log's storage path as its function uses it (ADR 0032), with the deployer's own OneLake token: a
+    create-only Put Blob of a probe file beside the log's folder, a second one that OneLake must refuse, a read, and its
+    deletion. Returns Status ('Pass' or 'Fail'), Error, and Steps. Internal.
+
+    .DESCRIPTION
+    The app's functions write the log as the app item's owner, the person whose deploy created the app; this probe runs as
+    whoever runs the deploy, usually that person, so it proves OneLake's side of the path, the part a script can reach (a
+    function's own call needs an app session, which only a person in a browser opens): that the lakehouse takes Put Blob
+    in its Files, honors If-None-Match: * (it refuses a second create of the file, and names no header it ignored in
+    x-ms-rejected-headers), and serves the file back. The probe file is outside the log's folder
+    (Files/insights-app/incident-log/probe-<id>.json), which the log never lists, and is deleted at the end.
+    - Put Blob: https://learn.microsoft.com/rest/api/storageservices/put-blob
+    - Conditional headers: https://learn.microsoft.com/rest/api/storageservices/specifying-conditional-headers-for-blob-service-operations
+    - The headers OneLake ignores: https://learn.microsoft.com/fabric/onelake/onelake-api-parity
+    #>
+    [CmdletBinding()]
+    [OutputType([pscustomobject])]
+    param(
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')]
+        [string] $WorkspaceId,
+
+        [Parameter(Mandatory)]
+        [ValidatePattern('^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$')]
+        [string] $LakehouseId,
+
+        [Parameter(Mandatory)]
+        [securestring] $Token
+    )
+
+    $name = 'Files/insights-app/incident-log/probe-{0}.json' -f [guid]::NewGuid().ToString('n')
+    $target = '{0}/{1}' -f $LakehouseId.ToLowerInvariant(), $name
+    $text = '{"probe":"dbhub.incident-log","note":"The deploy''s create-only check; deleted at once."}'
+    $body = [System.Text.UTF8Encoding]::new($false).GetBytes($text)
+    $steps = [ordered]@{ created = $false; secondRefused = $false; read = $false; deleted = $false }
+    $put = { Invoke-DemoOneLakeRequest -Method Put -Endpoint Blob -WorkspaceId $WorkspaceId -Path $target -Body $body -Header @{ 'If-None-Match' = '*'; 'x-ms-blob-type' = 'BlockBlob' } -Token $Token -NotIdempotent }
+    $ignored = { param($Response) [string](@($Response.Headers['x-ms-rejected-headers']) | Where-Object { $_ } | Select-Object -First 1) }
+    $problem = ''
+    $made = $false
+    try {
+        $first = & $put
+        $made = $first.StatusCode -in 200, 201
+        $rejected = & $ignored $first
+        if (-not $made) {
+            $problem = 'creating the probe file: {0}' -f (Get-DemoOneLakeError -Response $first)
+        }
+        elseif ($rejected) {
+            $problem = 'OneLake ignored {0} on a create, so the log''s changes wouldn''t be create-only' -f $rejected
+        }
+        else {
+            $steps['created'] = $true
+            $second = & $put
+            if ($second.StatusCode -in 409, 412) {
+                $steps['secondRefused'] = $true
+                $read = Invoke-DemoOneLakeRequest -Method Get -WorkspaceId $WorkspaceId -Path $target -Token $Token
+                if ($read.StatusCode -eq 200 -and $read.Content -eq $text) {
+                    $steps['read'] = $true
+                }
+                else {
+                    $problem = 'reading the probe file back: {0}' -f $(if ($read.StatusCode -eq 200) { 'its content differed' } else { Get-DemoOneLakeError -Response $read })
+                }
+            }
+            else {
+                $problem = 'OneLake took a second create of the same file (HTTP {0}), so the log''s changes wouldn''t be create-only' -f $second.StatusCode
+            }
+        }
+    }
+    catch {
+        $problem = 'the probe didn''t finish: {0}' -f (Protect-DemoText -Text $_.Exception.Message)
+    }
+    finally {
+        if ($made) {
+            $removed = Remove-DemoOneLakeFile -WorkspaceId $WorkspaceId -LakehouseId $LakehouseId -Path $name -Token $Token
+            $steps['deleted'] = $removed.Status -eq 'Pass'
+            if (-not $steps['deleted'] -and -not $problem) {
+                $problem = 'the probe file {0} wasn''t deleted: {1}' -f $name, $removed.Error
+            }
+        }
+    }
+    return [pscustomobject]@{ Status = $(if ($problem) { 'Fail' } else { 'Pass' }); Error = $problem; Steps = $steps }
 }
 
 function Get-DemoRcaHistoryTable {

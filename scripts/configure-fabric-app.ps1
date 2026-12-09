@@ -49,10 +49,13 @@ context, and never pauses, resumes, or scales the capacity.
    (Update-DemoFabricAppOperatorRecord). A first deploy records the app's API only in step 6, so it writes them again
    and deploys once more, when that completes them. NB_DatabaseHub_Control's IDs come from step 3: when the notebook
    isn't in Fabric yet (deploy.ps1 puts it there after its tracks), deploy.ps1 runs this script once more after it has
-   (Complete-DemoInsightsAppManage, 2026-11-19).
+   (Complete-DemoInsightsAppManage, 2026-11-19). Beside them, Set-DemoFabricAppIncidentLogSetting writes the incident
+   log's settings (ADR 0032, 2026-12-09): the demo's lakehouse, which step 3 finds by name, for the log's files.
 6. Deploy: Invoke-DemoFabricAppDeployment runs 'rayfin up --yes --json' and 'rayfin up status'
    (FABRIC.APP.DEPLOY, FABRIC.APP.STATUS); when Fabric refuses the Azure CLI's token, FABRIC.APP.TOKEN says why and the
-   Rayfin CLI's own sign-in deploys instead.
+   Rayfin CLI's own sign-in deploys instead. Once the app is deployed, FABRIC.APP.INCIDENTLOG says whether its incident
+   log works, after a probe of OneLake's side of the log's path with your own token: a create-only write of a probe
+   file beside the log's folder, a second one that OneLake must refuse, a read, and the probe deleted.
 7. Checks: Test-DemoFabricApp runs every DAX query the app uses under the operator's identity, through the
    connector's direct route or, when that route refuses the Azure CLI's token, Power BI's Execute Queries, confirms
    that the hosted assets refuse anonymous requests, and adds the browser check (FABRIC.APP.CONNECTOR, .QUERIES,
@@ -489,6 +492,16 @@ if ($config -and $guarded -and -not $CheckOnly -and -not $DryRun -and $blocking.
     $manageResult = Set-DemoFabricAppManageSetting @manage -Confirm:$false
     $manageWritten = $manageResult.evidence -is [System.Collections.IDictionary] -and [bool]$manageResult.evidence['written']
 }
+# The incident log's settings (ADR 0032): the demo's lakehouse, beside Manage's, before rayfin up builds the functions. The
+# log checks its callers with Manage's settings, so FABRIC.APP.INCIDENTLOG is decided after the deploy, with OneLake's side
+# of the log's path checked by a probe (Test-DemoIncidentLogStorage).
+$incidentLog = $null
+# How many operators Manage's settings have; -1 when that's unknown, never 0 for a count that isn't there.
+$operatorCountOf = { if ($null -ne $manageResult -and $manageResult.evidence -is [System.Collections.IDictionary] -and $manageResult.evidence.Contains('operators')) { [int]$manageResult.evidence['operators'] } else { -1 } }
+if ($null -ne $manage) {
+    $incidentLog = @{ StagePath = $stage; WorkspaceId = $targetWorkspaceId; LakehouseId = [string]$itemsResult.evidence['lakehouseId']; LakehouseName = [string]$itemsResult.evidence['lakehouseName']; OperatorCount = (& $operatorCountOf) }
+    $null = Set-DemoFabricAppIncidentLogSetting @incidentLog -Confirm:$false
+}
 #endregion Step 5b: Manage's settings
 
 #region Step 6: deploy
@@ -593,6 +606,14 @@ else {
 }
 if ($deployed -and $null -ne $manageResult) {
     $results.Add($manageResult)
+}
+# FABRIC.APP.INCIDENTLOG (ADR 0032), once the app is deployed: its settings again, now that the record has the app's API,
+# and a probe of OneLake's side of the log's path with your own token, which the app's owner, its functions' identity,
+# usually is. A function's own call needs an app session, which only a person in a browser opens.
+if ($deployed -and -not $DryRun -and $null -ne $incidentLog) {
+    # Manage's result after the deploy, which may have written its settings again.
+    $incidentLog['OperatorCount'] = & $operatorCountOf
+    $results.Add((Set-DemoFabricAppIncidentLogSetting @incidentLog -CheckStorage -SubscriptionId ([string]$config['subscriptionId']) -Confirm:$false))
 }
 # Which operators the app has now (2026-12-03): recorded after a deploy, so a later run that can't read them from
 # Microsoft Graph keeps exactly these; forgotten after a rayfin up that didn't pass with another list, since the app may

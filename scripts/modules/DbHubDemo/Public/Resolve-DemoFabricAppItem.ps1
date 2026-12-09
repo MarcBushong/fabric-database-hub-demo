@@ -20,6 +20,9 @@ function Resolve-DemoFabricAppItem {
     - t2MigrationAssessment: with -Config, T2's SQL Server instance enabled by Azure Arc in the Azure portal (2026-11-18),
       built from the instance resource's own ID (one read-only ARM list, Get-DemoT2Migration); the app's
       migration card links to it when Database Hub isn't read live, and names the path, Migration, Assessments.
+    The evidence also has the demo lakehouse's ID and name (lakehouseId, lakehouseName; 2026-12-09), for the incident log
+    (ADR 0032): fabric.lakehouseId when it's set, else the lakehouse named fabric.lakehouseName (LH_DatabaseHub by default)
+    in the workspace, or '' when there's none.
     With -Config, the evidence's t2Migration is that instance's migration assessment as Azure has it now, from the same
     read (R924): its readiness per Azure SQL target and the recommended tier and size, which the app's migration card
     shows, with its time, when Database Hub's live view isn't available to the app.
@@ -84,6 +87,12 @@ function Resolve-DemoFabricAppItem {
     $modelId = & $find ([string]$settings['semanticModelName']) 'SemanticModel'
     $dashboardId = & $find ([string]$settings['dashboardName']) 'KQLDashboard'
     $reportId = & $find ([string]$settings['reportName']) 'Report'
+    # The demo's lakehouse, for the incident log's files (ADR 0032, 2026-12-09): the fabric.lakehouseId override, or the
+    # lakehouse named fabric.lakehouseName (LH_DatabaseHub by default) in the app's workspace. Not finding it changes
+    # nothing here: FABRIC.APP.INCIDENTLOG says the log isn't set up.
+    $fabricConfig = if ($Config -and $Config['fabric'] -is [System.Collections.IDictionary]) { $Config['fabric'] } else { @{} }
+    $lakehouseName = if ([string]$fabricConfig['lakehouseName']) { [string]$fabricConfig['lakehouseName'] } else { 'LH_DatabaseHub' }
+    $lakehouseId = if ([string]$fabricConfig['lakehouseId'] -match '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') { ([string]$fabricConfig['lakehouseId']).ToLowerInvariant() } else { ([string](& $find $lakehouseName 'Lakehouse')).ToLowerInvariant() }
 
     $ctid = '?ctid={0}' -f $TenantId.ToLowerInvariant()
     $workspace = $WorkspaceId.ToLowerInvariant()
@@ -133,7 +142,7 @@ function Resolve-DemoFabricAppItem {
         }
         $t2Migration = $migration.Verdict
     }
-    $evidence = [ordered]@{ semanticModelId = $modelId; dashboardId = $dashboardId; reportId = $reportId; controlWorkspaceId = $controlWorkspaceId; controlNotebookId = $controlNotebookId; links = $links }
+    $evidence = [ordered]@{ semanticModelId = $modelId; dashboardId = $dashboardId; reportId = $reportId; controlWorkspaceId = $controlWorkspaceId; controlNotebookId = $controlNotebookId; lakehouseId = $lakehouseId; lakehouseName = $lakehouseName; links = $links }
     if ($null -ne $t2Migration) {
         $evidence['t2Migration'] = $t2Migration
     }

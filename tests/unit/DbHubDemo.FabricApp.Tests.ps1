@@ -1143,6 +1143,28 @@ Describe 'Resolve-DemoFabricAppItem' {
         $result.evidence['links'].Keys | Should -Not -Contain 'controlNotebook'
         Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoActivityControlFabricList -Times 1 -Exactly
     }
+
+    It 'finds the demo''s lakehouse for the incident log by its configured name, or takes the fabric.lakehouseId override (ADR 0032)' {
+        $script:lakehouseId = 'BEEFBEEF-0000-0000-0000-000000000000'
+        Mock -ModuleName DbHubDemo -CommandName Find-DemoFabricItem -MockWith {
+            $id = switch ($Type) { 'SemanticModel' { $script:modelId } 'KQLDashboard' { $script:dashboardId } 'Report' { $script:reportId } 'Lakehouse' { if ($DisplayName -eq 'LH_Lab') { $script:lakehouseId } } }
+            [pscustomobject]@{ StatusCode = 200; Items = @(if ($id) { [pscustomobject]@{ id = $id; displayName = $DisplayName; type = $Type } }); Error = '' }
+        }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoActivityControlFabricList -MockWith { [pscustomobject]@{ Items = @() } }
+        $result = Resolve-DemoFabricAppItem -WorkspaceId $script:workspaceId -TenantId $script:tenantId -Token $script:token -Config @{ fabric = @{ workspaceName = 'Lab'; lakehouseName = 'LH_Lab' }; control = @{} }
+        $result.status | Should -Be 'Pass'
+        $result.evidence['lakehouseId'] | Should -BeExactly 'beefbeef-0000-0000-0000-000000000000'
+        $result.evidence['lakehouseName'] | Should -BeExactly 'LH_Lab'
+        # Without the configuration: LH_DatabaseHub, which isn't there, and that changes nothing here.
+        $result = Resolve-DemoFabricAppItem -WorkspaceId $script:workspaceId -TenantId $script:tenantId -Token $script:token
+        $result.status | Should -Be 'Pass'
+        $result.evidence['lakehouseId'] | Should -BeExactly ''
+        $result.evidence['lakehouseName'] | Should -BeExactly 'LH_DatabaseHub'
+        # The override is taken as it is, with no lookup.
+        $result = Resolve-DemoFabricAppItem -WorkspaceId $script:workspaceId -TenantId $script:tenantId -Token $script:token -Config @{ fabric = @{ workspaceName = 'Lab'; lakehouseId = 'CAFECAFE-0000-0000-0000-000000000000' }; control = @{} }
+        $result.evidence['lakehouseId'] | Should -BeExactly 'cafecafe-0000-0000-0000-000000000000'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Find-DemoFabricItem -Times 2 -Exactly -ParameterFilter { $Type -eq 'Lakehouse' }
+    }
     It 'needs the model, and only warns about a missing dashboard or report' {
         Mock -ModuleName DbHubDemo -CommandName Find-DemoFabricItem -MockWith { [pscustomobject]@{ StatusCode = 200; Items = @(); Error = '' } }
         (Resolve-DemoFabricAppItem -WorkspaceId $script:workspaceId -TenantId $script:tenantId -Token $script:token).status | Should -Be 'Manual action required'
@@ -1610,6 +1632,164 @@ Describe 'Set-DemoFabricAppManageSetting' {
         }
     }
 }
+Describe 'Set-DemoFabricAppIncidentLogSetting and its storage probe (ADR 0032)' {
+    BeforeAll {
+        $script:logWorkspace = 'A1A1A1A1-0000-0000-0000-000000000000'
+        $script:logLakehouse = 'B2B2B2B2-0000-0000-0000-000000000000'
+        $script:newLogStage = {
+            param([bool] $Functions = $true, [bool] $WithRecord = $true)
+            $stage = Join-Path -Path $TestDrive -ChildPath ('log-stage-{0}' -f [guid]::NewGuid().ToString('n'))
+            $null = New-Item -ItemType Directory -Path (Join-Path -Path $stage -ChildPath 'rayfin/functions/src') -Force
+            $yml = @('id: dbhub-insights', 'services:', '  functions:', ('    enabled: {0}' -f $(if ($Functions) { 'true' } else { 'false' })), '    buildCommand: npm run build', 'connectors: []', '') -join "`n"
+            Set-Content -LiteralPath (Join-Path -Path $stage -ChildPath 'rayfin/rayfin.yml') -Value $yml -Encoding utf8NoBOM -NoNewline
+            if ($WithRecord) {
+                # Built at run time, so no scanner takes it for a key.
+                $key = 'pk_' + ('k' * 21)
+                $record = @{ active = 'dbhub'; deployments = @{ dbhub = @{ itemName = 'APP_DatabaseHub_Insights'; fabricItemId = '00000000-0000-0000-0000-000000000000'; fabricWorkspaceId = '00000000-0000-0000-0000-000000000000'; fabricTenantId = '00000000-0000-0000-0000-000000000000'; fabricApiUrl = 'https://example.invalid/v1/api/'; publishableKey = $key; hostingUrl = 'https://example.invalid/'; fabricDeepLink = 'https://app.fabric.microsoft.com/' } } }
+                Set-Content -LiteralPath (Join-Path -Path $stage -ChildPath 'rayfin/.deployments.json') -Value ($record | ConvertTo-Json -Depth 5) -Encoding utf8NoBOM
+            }
+            return $stage
+        }
+        $script:logFile = { param([string] $Stage) Join-Path -Path $Stage -ChildPath 'rayfin/functions/src/incident-log.generated.ts' }
+        $script:readLog = {
+            param([string] $Stage)
+            ((Get-Content -LiteralPath (& $script:logFile $Stage) -Raw) -replace '(?s)^.*export const INCIDENT_LOG_SETTINGS: IncidentLogSettings = ', '') -replace ';\s*$', '' | ConvertFrom-Json
+        }
+        $script:logIds = @{ WorkspaceId = $script:logWorkspace; LakehouseId = $script:logLakehouse }
+    }
+
+    It 'writes the demo''s workspace and lakehouse for the log''s functions, IDs only, and says who writes and who reads' {
+        $stage = & $script:newLogStage
+        $ids = $script:logIds
+        $result = Set-DemoFabricAppIncidentLogSetting -StagePath $stage @ids -OperatorCount 2 -Confirm:$false
+        $result.checkId | Should -Be 'FABRIC.APP.INCIDENTLOG'
+        $result.status | Should -Be 'Pass'
+        $result.message | Should -BeExactly 'The incident log keeps its entries in LH_DatabaseHub''s Files/insights-app/incident-log/v1, as create-only files: 2 operators can write in it, and everyone who can open the app reads it.'
+        $settings = & $script:readLog $stage
+        @($settings.PSObject.Properties.Name) | Should -Be @('workspaceId', 'lakehouseId')
+        $settings.workspaceId | Should -BeExactly 'a1a1a1a1-0000-0000-0000-000000000000'
+        $settings.lakehouseId | Should -BeExactly 'b2b2b2b2-0000-0000-0000-000000000000'
+        $text = Get-Content -LiteralPath (& $script:logFile $stage) -Raw
+        $text | Should -Match '^// Written by scripts/configure-fabric-app\.ps1'
+        $text | Should -Match 'import type \{ IncidentLogSettings \} from "\./incident-log-core\.js";'
+        $text | Should -Not -Match 'pk_'
+    }
+
+    It 'warns with each reason and its fix, without the lakehouse, the app''s record, or operators; isn''t supported without functions; and writes nothing on -WhatIf' {
+        $stage = & $script:newLogStage -WithRecord $false
+        $result = Set-DemoFabricAppIncidentLogSetting -StagePath $stage -WorkspaceId $script:logWorkspace -LakehouseId '' -OperatorCount 0 -Confirm:$false
+        $result.status | Should -Be 'Warning'
+        $result.message | Should -BeExactly 'The incident log in the app can''t be used yet: the lakehouse "LH_DatabaseHub" wasn''t found in the app''s workspace; the app''s API and IDs aren''t recorded yet, so its functions can''t check who''s calling (its first deploy records them), and no one is an operator, so no one can write in it. Its page says the same.'
+        $result.remediation | Should -Match 'deploy\.ps1: its Fabric track creates the lakehouse'
+        $result.remediation | Should -Match 'FABRIC\.APP\.OPERATORS says why'
+        (& $script:readLog $stage).lakehouseId | Should -BeExactly ''
+
+        $ids = $script:logIds
+        (Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage -Functions $false) @ids -Confirm:$false).status | Should -Be 'Not supported'
+        $stage = & $script:newLogStage
+        $null = Set-DemoFabricAppIncidentLogSetting -StagePath $stage @ids -WhatIf
+        Test-Path -LiteralPath (& $script:logFile $stage) | Should -BeFalse
+    }
+
+    It 'checks OneLake''s side of the log''s path after the deploy, and warns with the reason when it fails' {
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoStorageToken -MockWith { ConvertTo-HubSecureString ('storage' + ('x' * 30)) }
+        Mock -ModuleName DbHubDemo -CommandName Test-DemoIncidentLogStorage -MockWith { [pscustomobject]@{ Status = 'Pass'; Error = ''; Steps = [ordered]@{ created = $true; secondRefused = $true; read = $true; deleted = $true } } }
+        $ids = $script:logIds
+        $check = @{ CheckStorage = $true; SubscriptionId = $script:HubSubscriptionId; OperatorCount = 1; Confirm = $false }
+        $result = Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage) @ids @check
+        $result.status | Should -Be 'Pass'
+        $result.message | Should -Match '1 operator can write in it, and everyone who can open the app reads it, and OneLake passed the deploy''s check of its path \(a create-only write, a second one refused, a read, and the probe deleted\)\.$'
+        $result.evidence['probe']['steps']['secondRefused'] | Should -BeTrue
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoIncidentLogStorage -Times 1 -Exactly -ParameterFilter { $WorkspaceId -eq 'a1a1a1a1-0000-0000-0000-000000000000' -and $LakehouseId -eq 'b2b2b2b2-0000-0000-0000-000000000000' }
+
+        Mock -ModuleName DbHubDemo -CommandName Test-DemoIncidentLogStorage -MockWith { [pscustomobject]@{ Status = 'Fail'; Error = 'OneLake took a second create of the same file (HTTP 201), so the log''s changes wouldn''t be create-only'; Steps = $null } }
+        $result = Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage) @ids @check
+        $result.status | Should -Be 'Warning'
+        $result.message | Should -Match 'OneLake''s side of its path didn''t pass the deploy''s check: OneLake took a second create of the same file \(HTTP 201\)'
+        $result.remediation | Should -Match 'workspace Admin, Member, or Contributor'
+
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoStorageToken -MockWith { throw 'No verified OneLake (Storage) token is available' }
+        (Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage) @ids @check).message | Should -Match 'there''s no OneLake token: No verified OneLake'
+
+        # No lakehouse, no probe; and -WhatIf runs none.
+        $null = Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage) -WorkspaceId $script:logWorkspace -LakehouseId '' @check
+        $null = Set-DemoFabricAppIncidentLogSetting -StagePath (& $script:newLogStage) @ids -CheckStorage -SubscriptionId $script:HubSubscriptionId -WhatIf
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoIncidentLogStorage -Times 2 -Exactly
+    }
+
+    It 'probes with a create-only Put Blob, a second one OneLake must refuse, a read, and a delete, beside the log''s folder' {
+        $script:oneLake = [System.Collections.Generic.List[object]]::new()
+        $script:putAnswers = @(201, 409)
+        $script:putHeaders = @{}
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoOneLakeRequest -MockWith {
+            # A mock sees only the parameters its caller bound, not their defaults.
+            $script:oneLake.Add([pscustomobject]@{ Method = $Method; Endpoint = $PesterBoundParameters['Endpoint']; Path = $Path; Header = $PesterBoundParameters['Header'] })
+            switch ($Method) {
+                'Put' {
+                    $script:probeText = [System.Text.Encoding]::UTF8.GetString($Body)
+                    $index = @($script:oneLake | Where-Object { $_.Method -eq 'Put' }).Count - 1
+                    $status = $script:putAnswers[[Math]::Min($index, $script:putAnswers.Count - 1)]
+                    [pscustomobject]@{ StatusCode = $status; Headers = $(if ($index -eq 0) { $script:putHeaders } else { @{} }); Content = '' }
+                }
+                'Get' { [pscustomobject]@{ StatusCode = 200; Headers = @{}; Content = $script:probeText } }
+                default { [pscustomobject]@{ StatusCode = 200; Headers = @{}; Content = '' } }
+            }
+        }
+        $probe = { InModuleScope -ModuleName DbHubDemo -Parameters @{ W = $script:logWorkspace; L = $script:logLakehouse; T = (ConvertTo-HubSecureString ('storage' + ('x' * 30))) } { Test-DemoIncidentLogStorage -WorkspaceId $W -LakehouseId $L -Token $T } }
+
+        $result = & $probe
+        $result.Status | Should -Be 'Pass'
+        @($result.Steps.Values) | Should -Be @($true, $true, $true, $true)
+        $puts = @($script:oneLake | Where-Object { $_.Method -eq 'Put' })
+        $puts.Count | Should -Be 2
+        foreach ($put in $puts) {
+            $put.Endpoint | Should -Be 'Blob'
+            $put.Header['If-None-Match'] | Should -Be '*'
+            $put.Header['x-ms-blob-type'] | Should -Be 'BlockBlob'
+            $put.Path | Should -Match '^b2b2b2b2-0000-0000-0000-000000000000/Files/insights-app/incident-log/probe-[0-9a-f]{32}\.json$'
+        }
+        $deleted = @($script:oneLake | Where-Object { $_.Method -eq 'Delete' })
+        $deleted.Count | Should -Be 1
+        $deleted[0].Path | Should -BeExactly $puts[0].Path
+
+        # OneLake ignored a header: not create-only, and the probe is still deleted.
+        $script:oneLake.Clear()
+        $script:putHeaders = @{ 'x-ms-rejected-headers' = @('If-None-Match') }
+        $result = & $probe
+        $result.Status | Should -Be 'Fail'
+        $result.Error | Should -BeExactly 'OneLake ignored If-None-Match on a create, so the log''s changes wouldn''t be create-only'
+        @($script:oneLake | Where-Object { $_.Method -eq 'Delete' }).Count | Should -Be 1
+
+        # OneLake took the second create: not create-only.
+        $script:oneLake.Clear()
+        $script:putHeaders = @{}
+        $script:putAnswers = @(201, 201)
+        (& $probe).Error | Should -BeExactly 'OneLake took a second create of the same file (HTTP 201), so the log''s changes wouldn''t be create-only'
+
+        # The first create refused: nothing to delete.
+        $script:oneLake.Clear()
+        $script:putAnswers = @(403)
+        $result = & $probe
+        $result.Status | Should -Be 'Fail'
+        $result.Error | Should -Match '^creating the probe file: HTTP 403'
+        @($script:oneLake | Where-Object { $_.Method -eq 'Delete' }).Count | Should -Be 0
+    }
+
+    It 'sends a Put Blob only to OneLake''s Blob endpoint, with only the headers a create-only write needs' {
+        $script:sentRequest = $null
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoTransientRetry -MockWith { $script:sentRequest = $State; [pscustomobject]@{ StatusCode = 201; Headers = @{}; Content = '' } }
+        InModuleScope -ModuleName DbHubDemo -Parameters @{ W = $script:logWorkspace; L = $script:logLakehouse.ToLowerInvariant(); T = (ConvertTo-HubSecureString ('storage' + ('x' * 30))) } {
+            $null = Invoke-DemoOneLakeRequest -Method Put -Endpoint Blob -WorkspaceId $W -Path ('{0}/Files/insights-app/incident-log/probe-1.json' -f $L) -Body ([byte[]](1, 2)) -Header @{ 'If-None-Match' = '*'; 'x-ms-blob-type' = 'BlockBlob' } -Token $T
+            { Invoke-DemoOneLakeRequest -Method Get -Endpoint Blob -WorkspaceId $W -Path ('{0}/Files/x.json' -f $L) -Token $T } | Should -Throw '*only a PUT to a path*'
+            { Invoke-DemoOneLakeRequest -Method Put -Endpoint Blob -WorkspaceId $W -Path ('{0}/Files/x.json' -f $L) -Header @{ Authorization = 'x' } -Token $T } | Should -Throw
+        }
+        $script:sentRequest.Uri | Should -BeExactly 'https://onelake.blob.fabric.microsoft.com/a1a1a1a1-0000-0000-0000-000000000000/b2b2b2b2-0000-0000-0000-000000000000/Files/insights-app/incident-log/probe-1.json'
+        $script:sentRequest.Headers['If-None-Match'] | Should -Be '*'
+        $script:sentRequest.Headers['x-ms-blob-type'] | Should -Be 'BlockBlob'
+        $script:sentRequest.Headers['x-ms-version'] | Should -Be '2021-06-08'
+    }
+}
+
 Describe 'configure-fabric-app.ps1' {
     BeforeAll {
         $script:passResult = { param([string] $CheckId, [hashtable] $Evidence = @{}) New-DemoResult -CheckId $CheckId -Area 'fabric' -Target 'fabric' -Status 'Pass' -Message 'ok' -Evidence $Evidence }
@@ -1879,6 +2059,33 @@ Describe 'configure-fabric-app.ps1' {
             $actions[0].status | Should -Be 'Warning'
             $actions[0].evidence.apiUrl | Should -Be 'https://example.invalid/api/' -Because 'the second write''s record, which the stage has'
             $actions[0].evidence.PSObject.Properties.Name | Should -Not -Contain 'redeployed'
+        }
+
+        It 'writes the incident log''s settings beside Manage''s, then checks OneLake''s side of its path once the app is deployed (ADR 0032)' {
+            $pass = $script:passResult
+            $testFabricToken = $script:token
+            $subscriptionId = $script:HubSubscriptionId
+            Mock -CommandName Assert-DemoAzContext -MockWith { & $pass 'PREFLIGHT.GUARD.CONTEXT' }
+            Mock -CommandName Get-DemoFabricToken -MockWith { $testFabricToken }
+            Mock -CommandName Get-DemoPowerBIToken -MockWith { throw 'No Power BI token here.' }
+            Mock -CommandName Invoke-DemoFabricAppDeployment -MockWith { @((& $pass 'FABRIC.APP.DEPLOY' @{ itemId = $itemId; hostingUrl = $hosting }), (& $pass 'FABRIC.APP.STATUS')) }
+            Mock -CommandName Resolve-DemoFabricAppItem -MockWith { & $pass 'FABRIC.APP.ITEMS' @{ semanticModelId = $modelId; lakehouseId = 'd0000000-0000-0000-0000-000000000000'; lakehouseName = 'LH_DatabaseHub'; links = [ordered]@{} } }
+            Mock -CommandName Set-DemoFabricAppManageSetting -MockWith { & $pass 'FABRIC.APP.ACTIONS' @{ apiUrl = 'https://example.invalid/api/'; functionsEnabled = $true; written = $true; operators = 2 } }
+            Mock -CommandName Set-DemoFabricAppIncidentLogSetting -MockWith { & $pass 'FABRIC.APP.INCIDENTLOG' @{ checked = $PesterBoundParameters.ContainsKey('CheckStorage') } }
+            $output = Join-Path -Path $TestDrive -ChildPath 'incident-log.jsonl'
+            $null = & $script:configureApp -ConfigPath (New-TestConfigFile) -OutputPath $output 6>&1
+            $LASTEXITCODE | Should -Be 0
+            Should -Invoke -CommandName Set-DemoFabricAppIncidentLogSetting -Times 2 -Exactly -ParameterFilter { $LakehouseId -eq 'd0000000-0000-0000-0000-000000000000' -and $LakehouseName -eq 'LH_DatabaseHub' -and $OperatorCount -eq 2 }
+            Should -Invoke -CommandName Set-DemoFabricAppIncidentLogSetting -Times 1 -Exactly -ParameterFilter { $PesterBoundParameters.ContainsKey('CheckStorage') -and $SubscriptionId -eq $subscriptionId }
+            $log = @(Get-Content -LiteralPath $output | ConvertFrom-Json | Where-Object checkId -EQ 'FABRIC.APP.INCIDENTLOG')
+            $log.Count | Should -Be 1 -Because 'only the check after the deploy is reported'
+            $log[0].evidence.checked | Should -BeTrue
+
+            # Without a deploy, no check: -DryRun writes no settings either. It only looks for Ask's relay, here none.
+            Mock -CommandName Get-DemoAskRelayEndpoint -MockWith { '' }
+            $null = & $script:configureApp -ConfigPath (New-TestConfigFile) -OutputPath $output -DryRun 6>&1
+            Should -Invoke -CommandName Set-DemoFabricAppIncidentLogSetting -Times 2 -Exactly
+            @(Get-Content -LiteralPath $output | ConvertFrom-Json | Where-Object checkId -EQ 'FABRIC.APP.INCIDENTLOG') | Should -BeNullOrEmpty
         }
 
         It 'reads the operators with the deploy stage, then records them after the deploy, or forgets them after one that didn''t pass (2026-12-03)' {

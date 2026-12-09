@@ -111,6 +111,7 @@
         'Set-DemoArcSqlConfiguration'
         'Set-DemoArcSqlProductKey'
         'Set-DemoDeploymentState'
+        'Set-DemoFabricAppIncidentLogSetting'
         'Set-DemoFabricAppManageSetting'
         'Set-DemoHostPasswordSecret'
         'Set-DemoPresenterAccess'
