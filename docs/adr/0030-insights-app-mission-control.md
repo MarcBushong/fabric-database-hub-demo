@@ -272,18 +272,20 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
   - a fault the scoreboard marks **Not supported** (T4's idle-in-transaction, locking-blocking, io-pressure, and missing-index, for example) is listed as "not in the evidence", never as the players' miss (the coordinator's adjustment, 2026-12-09);
   - the reveal lists every fault with its window and matching guess, every miss, and every false alarm, minus the hints used.
 - **Scores:** in the player's own browser's local storage, per session and team, as a leaderboard on the screen with **Clear scores**. Nothing is shared or sent (the coordinator's decision, 2026-12-09).
-- **When:** it lands in its own change, after the executive view and the lens.
+- **As built:** the evidence is nine charts over the session's minutes and the 15 either side, one per signal with a line per target: CPU (T1 to T4), blocked processes, wait time, Buffer IO waits, and Log Rate Governor waits (T1 to T3), T4's active connections and its read replica's lag, and T5's normalized RU and 429s. They come from T1 to T3's bins and T4's and T5's measured captures (`postgres-series-measured`, `cosmos-series-measured`). The hints are the investigation's incidents in time order. The session list is its own query (`game-sessions`), filtered to each session's own row. The reveal alone reads `Scenario Runs`, `Incident Windows`, and the Database Agent finding, and takes **Not supported** from the scoreboard's own `scorePlan` on the same evidence.
 
 ### Validation
 
 - **Unit tests that fail without each part:**
   - **The executive view:** each service's minutes and share; an incident without an end; the headline's wording; the band's misses and the faults not in the evidence; the band labeled and absent without a session; nothing outside the band naming a fault; and its Asks blind (`executive.test.ts`, `wave2.test.tsx`, `ask-blind.test.tsx`).
   - **The lens:** a day no read covered never a zero; partly read days; the last 3 days still changing; currencies apart; a day shared between its sessions; the month to date; each empty state; and no resource group that isn't a bare name (`finops.test.ts`, `wave2.test.tsx`).
+  - **The game:** the time tolerance, one guess per fault, the kind's points, the same kind preferred, misses, false alarms, hints, the faults not in the evidence never a miss, a guess's time past midnight, and the scores per session and team in local storage (`game.test.ts`); no beat, incident window, or agent finding read until the reveal, and the reveal's grading (`wave2.test.tsx`).
   - **The readiness:** the reads, their marks, and the newest verdict between the history and the deploy's (`readiness-history.test.ts`).
   - **The rest:** the kiosk's fourth scene, the navigation's places, and the band's sand at 4.5:1 (`mission.test.tsx`, `app-rca.test.tsx`, `app.test.ts`).
 - **The live proof,** in the Final tests session, at the final SHA:
   - the executive view and its kiosk scene on a net-new environment's session;
   - the lens on the owner's environment first, where the update reads its 31 days, and then on the net-new environment a day after its session, when Cost Management has its costs;
+  - one round of the game on that session, with its reveal;
   - each in light, dark, and high contrast.
 
 ## Sources

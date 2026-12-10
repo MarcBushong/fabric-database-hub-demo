@@ -1,8 +1,9 @@
-import { cleanup, screen, waitFor, within } from "@testing-library/react";
+import { cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it } from "vitest";
 
 import CostsPage from "@/pages/CostsPage";
 import ExecutivePage from "@/pages/ExecutivePage";
+import GamePage from "@/pages/GamePage";
 import type { Row } from "@/data/query-client";
 import { FIXTURES, fakeQueryClient, renderWithApp } from "@/test/render";
 
@@ -49,6 +50,39 @@ describe("the executive view (W2-c)", () => {
             renderWithApp(<ExecutivePage />, { client: fakeQueryClient({ "scenario-runs": [] }), rca: false });
             expect(await screen.findByText("No session in this period")).toBeInTheDocument();
             expect(screen.queryByRole("region", { name: "Graded against the answer key" })).toBeNull();
+        },
+        SLOW,
+    );
+});
+
+describe('"Find the fault" (W2-d)', () => {
+    afterEach(() => localStorage.clear());
+
+    it(
+        "reads no beat, incident window, or agent finding until the reveal, which grades the guesses and lists what the evidence can't show apart",
+        async () => {
+            const client = fakeQueryClient({ "game-sessions": SESSION_RUNS.filter((r) => r.Profile === "showcase"), "scenario-runs": SESSION_RUNS });
+            renderWithApp(<GamePage />, { client, rca: false });
+            expect(await screen.findByRole("heading", { name: "How to play" }, { timeout: 15000 })).toBeInTheDocument();
+            await waitFor(() => expect(screen.getByText("CPU (%)")).toBeInTheDocument());
+            const answerKey = ["scenario-runs", "incident-windows", "agent-loop"];
+            expect(client.ran.filter((id) => answerKey.includes(id))).toEqual([]);
+            // The guess: T1's blocking chain at 09:20.
+            fireEvent.change(screen.getByRole("combobox", { name: "Target" }), { target: { value: "T1" } });
+            fireEvent.change(screen.getByRole("combobox", { name: "Kind" }), { target: { value: "blocking-chain" } });
+            fireEvent.change(screen.getByLabelText("Time (UTC)"), { target: { value: "09:20" } });
+            fireEvent.click(screen.getByRole("button", { name: "Add guess" }));
+            expect(screen.getByText("09:20 UTC · T1 · Deep blocking chain and lock escalation")).toBeInTheDocument();
+            expect(client.ran.filter((id) => answerKey.includes(id))).toEqual([]);
+            fireEvent.click(screen.getByRole("button", { name: "Reveal: graded against the answer key" }));
+            const reveal = await screen.findByRole("region", { name: "Reveal: graded against the answer key" });
+            expect(await within(reveal).findByText("Team: 3 points", {}, { timeout: 15000 })).toBeInTheDocument();
+            expect(client.ran).toContain("scenario-runs");
+            expect(within(reveal).getByText(/^Deep blocking chain and lock escalation on T1, 09:15–09:30 UTC: your Deep blocking chain and lock escalation at 09:20, 3 points$/)).toBeInTheDocument();
+            expect(within(reveal).getByText("Missed: 1")).toBeInTheDocument();
+            expect(within(reveal).getByText("Not in the evidence: 1, never counted as misses")).toBeInTheDocument();
+            expect(within(reveal).getByText(/^Idle in transaction on T4, 09:40–09:55 UTC: /)).toBeInTheDocument();
+            expect(await within(reveal).findByText("Team: 3 of 6")).toBeInTheDocument();
         },
         SLOW,
     );

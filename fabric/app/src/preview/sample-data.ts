@@ -501,6 +501,10 @@ function rangeOf(spec: QuerySpec, target: string): [number, number] {
 
 /** The sample's answer to a catalog query, by its ID and parameters: the week, with its latest session laid over it. */
 export function sampleRows(spec: QuerySpec): Row[] {
+    // The measured captures (Ask's and the game's) are the same points as the captures', read without the history's runs.
+    if (/^(postgres|cosmos)-series-measured$/.test(spec.id)) return sampleRows({ ...spec, id: spec.id.replace(/-measured$/, "") });
+    // The game's sessions: each session's own row, never its beats.
+    if (spec.id === "game-sessions") return sampleRows({ ...spec, id: "scenario-runs" }).filter((r) => r.Profile === "session" || r.Profile === "showcase");
     return withSession(spec, weekRows);
 }
 

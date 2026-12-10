@@ -5,7 +5,7 @@
 import { DEFAULT_RCA_FILTERS, isReadableWindow, RCA_CATEGORY_IDS, RCA_FACET_TARGETS, RCA_GROUPS, RCA_NEWEST_MINUTES, RCA_SEVERITY_IDS, RCA_SORTS, type RcaFilters, type RcaNewest, type RcaWindow } from "../rca/facet-ids";
 import type { DateWindow } from "./dax";
 
-export type PageId = "mission" | "executive" | "overview" | "estate" | "performance" | "incidents" | "rca" | "scoreboard" | "replay" | "findings" | "readiness" | "trends" | "costs" | "manage" | "links" | "kiosk";
+export type PageId = "mission" | "executive" | "overview" | "estate" | "performance" | "incidents" | "rca" | "scoreboard" | "replay" | "game" | "findings" | "readiness" | "trends" | "costs" | "manage" | "links" | "kiosk";
 /** The pages in the navigation: every page but the kiosk, which runs without the app's frame. */
 export type NavPageId = Exclude<PageId, "kiosk">;
 export type WindowId = "day" | "7d" | "30d" | "all";
@@ -50,6 +50,7 @@ export const PAGES: readonly PageInfo[] = [
     { id: "executive", label: "Executive summary", description: "A session in plain words: ContosoCare's services, its incidents, T2's readiness, and the demo's cost" },
     { id: "scoreboard", label: "Scoreboard", description: "Did we catch it? Every injected fault: its signal in its window, and its recovery" },
     { id: "replay", label: "Session replay", description: "Play a session back across every engine" },
+    { id: "game", label: "Find the fault", description: "A workshop game: read a saved session's evidence, guess its faults, then reveal the answer key" },
     { id: "overview", label: "Overview", description: "What needs attention now" },
     { id: "estate", label: "Estate", description: "Every engine and target" },
     { id: "performance", label: "Performance", description: "CPU, waits, and throughput per target" },

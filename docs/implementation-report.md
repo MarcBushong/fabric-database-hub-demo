@@ -11071,3 +11071,39 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** `mission.test.tsx` passes, all 35 tests. The steps no longer depend on the machine's speed: only the session's first load waits on real time, as every page test's does.
 
 **Risks.** None: test only.
+
+#### (g) W2-d: "Find the fault", the workshop game
+
+**Why.** The approved Wave 2 views design, with the coordinator's adjustment (2026-12-09): a fault the evidence can't show is listed as "not in the evidence", never as the players' miss; and scores stay in the player's own browser.
+
+**Work summary.**
+
+- **The page** (`src/pages/GamePage.tsx`), after Session replay in the navigation.
+  - **The session list:** its own query (`src/data/game-history.ts`, `game-sessions`), each session's own row of Scenario Runs only.
+  - **The evidence:** nine charts over the session's minutes and the 15 either side, from T1 to T3's bins (`replay-T1` to `T3`) and T4's and T5's measured captures.
+  - **Hints:** the blind investigation's incidents (`useBlindIncidents`), one at a time, for a point each.
+  - **Guesses:** each by target, kind (the catalog's, by target), and time (UTC).
+  - **The reveal:** reads Scenario Runs, Incident Windows, and the Database Agent finding, and takes **Not supported** from `scorePlan` on the same evidence. It lists what was found, missed, not in the evidence, and false alarms, with a leaderboard per session and **Clear scores**.
+  - A session with no telemetry says so before any guess, and the reveal is off.
+- **The scoring** (`src/lib/game.ts`):
+  - a guess matches a fault on its target within 5 minutes of its window: 3 points for its kind, 1 for another, each fault once, its own kind preferred;
+  - a point less per hint;
+  - the most a team can score counts only the faults the evidence can show;
+  - scores in local storage under `dbhub-insights.game.v1`, per session and team, the latest kept.
+- **The preview** answers `game-sessions` from the sample's session rows, and the measured captures from the captures' points.
+- **Docs:** ADR 0030's amendment (as built), the app's README, the CHANGELOG, and this report.
+
+**Changed files.**
+
+- New: `fabric/app/src/pages/GamePage.tsx`, `src/lib/game.ts`, `src/data/game-history.ts`, and `src/lib/game.test.ts`.
+- Changed: `src/App.tsx`, `src/lib/view-state.ts`, `src/shell/AppShell.tsx`, `src/preview/sample-data.ts`, `src/styles/wave2.css`, `src/pages/wave2.test.tsx`, and `src/rca/view/app-rca.test.tsx`.
+- `fabric/app/README.md`, `docs/adr/0030-insights-app-mission-control.md`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `game.test.ts`: the tolerance at 5 minutes and not 6; a second guess at a found fault as a false alarm; another kind's point; the same kind preferred; a miss; the faults not in the evidence never a miss and out of the most a team can score; the hints' cost; a guess's time past midnight; and the scores per session and team, one key in local storage, cleared per session.
+- `wave2.test.tsx`: until the reveal, no `scenario-runs`, `incident-windows`, or `agent-loop` query runs, a guess included. Then the reveal grades the guess (3 points), lists the miss and T4's idle-in-transaction as not in the evidence, and keeps the team's score.
+- `app-rca.test.tsx`: the game after Session replay in the navigation.
+- The local preview, checked by eye.
+
+**Risks.** A team's score is the latest of its reveals for a session, in one browser: a workshop on several PCs compares them by eye, as the design chose.

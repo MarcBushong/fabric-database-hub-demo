@@ -23,6 +23,7 @@ const IncidentsPage = lazy(() => import("./pages/IncidentsPage"));
 const RcaPage = lazy(() => import("./pages/RcaPage"));
 const ScoreboardPage = lazy(() => import("./pages/ScoreboardPage"));
 const ReplayPage = lazy(() => import("./pages/ReplayPage"));
+const GamePage = lazy(() => import("./pages/GamePage"));
 const FindingsPage = lazy(() => import("./pages/FindingsPage"));
 const ReadinessPage = lazy(() => import("./pages/ReadinessPage"));
 const TrendsPage = lazy(() => import("./pages/TrendsPage"));
@@ -41,6 +42,7 @@ const PAGE_COMPONENTS: Record<PageId, ComponentType> = {
     rca: RcaPage,
     scoreboard: ScoreboardPage,
     replay: ReplayPage,
+    game: GamePage,
     findings: FindingsPage,
     readiness: ReadinessPage,
     trends: TrendsPage,
