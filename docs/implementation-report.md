@@ -11011,3 +11011,51 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Validation.** `mission.test.ts`: T4's CPU visible at 80 % for 2 intervals and not for one, with its words; the replica's lag visible at 120 s, and not from its catch-up after a restart; T5's storm by its 429s, not without them, and Not supported without a capture; idle-in-transaction Not supported by its title; and an episode a beat accounts for listed once, while a session with no T4 beat lists them all. On the old scoreboard, the 5 new and changed cases fail. The postmortem's page test takes its new note.
 
 **Risks.** The preview's sample session records no T4 or T5 beat, as before, so the preview shows them as measured episodes; the live proof shows them graded.
+
+#### (e) Wave 2's views, first layer: the executive summary, the FinOps lens, and item 10's app side
+
+**Why.** The owner's request, and the coordinator's go on the Wave 2 views design (2026-12-09): an executive view of a session (W2-c), the FinOps lens (W2-e) on S2's cost contract (0a0758ee, ADR 0030's section 3: `azure_costs`, `cost_reads`, `cost_estimates`), and T2's readiness at every session (item 10's app side, on section 2's `migration_readiness`). "Find the fault" (W2-d) follows in its own change.
+
+**Work summary.**
+
+- **The navigation:** **Executive summary** after Mission Control and **Costs** after Trends (`src/lib/view-state.ts`, `src/shell/AppShell.tsx`, `src/App.tsx`); the kiosk's fourth scene, **Executive summary**, 20 seconds (`src/mission/kiosk.ts`, `src/pages/KioskPage.tsx`).
+- **The executive view** (`src/pages/ExecutivePage.tsx`, `src/mission/use-executive.ts`, `src/mission/ExecutiveParts.tsx`, `src/lib/executive.ts`):
+  - the session's minutes (`causeWindow`), investigated blind with `find_incidents`;
+  - each service's minutes as Healthy, Incident, or No data, from its samples (`coverageOf`, `serviceHealth`), with its share of the measured minutes;
+  - the incidents in business words (`businessWhat` in `src/lib/business.ts`), the longest first, each with its time to clear;
+  - a headline (`headlineOf`);
+  - the band **Graded against the answer key** from the scoreboard's own scores (`gradedBand`): misses, and the Not supported faults apart.
+  - `useMission` takes `sessionsOnly`, so the page's picker lists sessions only.
+- **Item 10's app side:** the history's reads (`src/data/readiness-history.ts`, `src/data/use-readiness.ts`), up to the period's last day. `newestVerdict` picks the newer of the history's latest read and the verdict saved at deploy. The migration card (`src/components/MigrationCard.tsx`) shows it, labeled **From the history** or **Saved at deploy**, with one mark per read in the period.
+- **The FinOps lens** (`src/pages/CostsPage.tsx`, `src/visuals/CostByDay.tsx`, `src/data/cost-history.ts`, `src/data/use-costs.ts`, `src/lib/finops.ts`):
+  - the reads' windows decide each day: read, partly read, or not read, never a zero; the last 3 days of each resource group's newest read are still changing;
+  - each amount stays in its own currency;
+  - a session's day is shared by the sessions that ran that day;
+  - the month to date, and the newest estimate at list price;
+  - each empty state in words.
+  - None of the new queries is in `catalogForCheck`, because a model from before them has none of their tables. A read refused for a missing table (`isMissingInModel`) is said as such.
+- **The look:** `src/styles/wave2.css`, colored only from theme tokens; the band's sand is `--status-grading` (`src/theme/fluent.ts`), and `app.test.ts` checks the stylesheet with the others.
+- **The preview:** `src/preview/sample-wave2.ts` answers the new queries around the sample session: T2's readiness at three reads, and illustrative costs with two days not read yet and the session's own read refused.
+- **Docs:** ADR 0030's amendment on Wave 2's views, the app's README, the CHANGELOG, and this report.
+
+**Changed files.**
+
+- New: `fabric/app/src/lib/executive.ts`, `src/lib/finops.ts`, `src/data/readiness-history.ts`, `src/data/use-readiness.ts`, `src/data/cost-history.ts`, `src/data/use-costs.ts`, `src/mission/use-executive.ts`, `src/mission/ExecutiveParts.tsx`, `src/pages/ExecutivePage.tsx`, `src/pages/CostsPage.tsx`, `src/visuals/CostByDay.tsx`, `src/styles/wave2.css`, and `src/preview/sample-wave2.ts`.
+- Changed: `src/App.tsx`, `src/lib/view-state.ts`, `src/shell/AppShell.tsx`, `src/mission/kiosk.ts`, `src/pages/KioskPage.tsx`, `src/mission/use-mission.ts`, `src/components/MigrationCard.tsx`, `src/lib/business.ts`, `src/theme/fluent.ts`, and `src/preview/sample-data.ts`.
+- Tests: `src/lib/executive.test.ts`, `src/lib/finops.test.ts`, `src/data/readiness-history.test.ts`, and `src/pages/wave2.test.tsx` (new); `src/copilot/ask-blind.test.tsx`, `src/pages/mission.test.tsx`, `src/rca/view/app-rca.test.tsx`, and `src/lib/app.test.ts`.
+- `fabric/app/README.md`, `docs/adr/0030-insights-app-mission-control.md`, `CHANGELOG.md`, and this report.
+
+**Validation.**
+
+- `executive.test.ts`: a service's minutes (incident, healthy, no data) and its share of the measured minutes only; an incident without an end only while its data lasts; T4's points over their own span; the headline's words; the longest first; and the band's misses and Not supported faults apart.
+- `finops.test.ts`: a day no read covered never a zero; partly read days; still changing; currencies apart; a day shared between sessions; the month to date; each empty state; and a resource group that isn't a bare name left out.
+- `readiness-history.test.ts`: reads grouped and marked, and the newest verdict between the history and the deploy's.
+- `wave2.test.tsx`: the executive page's headline, strips, and band, a miss and a fault not in the evidence, nothing outside the band naming a fault, and no band without a session; the lens's not read days, still changing days, two currencies, the Fabric sentence once, and its empty states.
+- `ask-blind.test.tsx` clicks every Ask on both pages: measured data only. `app-rca.test.tsx` checks the navigation's places and the summary's blind investigation on the sample. The kiosk's reducer test rotates the fourth scene, and `app.test.ts` holds `--status-grading` to 4.5:1 and `wave2.css` to theme tokens.
+- The local preview, checked by eye in light, dark, and on the kiosk's stage.
+
+**Risks.**
+
+- The readiness reads match the model S2's 9c70ac62 adds (`Migration Readiness`). The cost queries follow ADR 0030's section 3, and S2's cost tables land with its W2-e build: until then, a deployed app's Costs page, and the summary's cost, say the model doesn't have the cost tables yet.
+- The live proof waits for those tables: the lens on the owner's environment first, then a net-new one a day after its session.
+- T4's and T5's strips read their latest capture's window, as their pages do, so an older session shows them as No data.

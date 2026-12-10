@@ -1,15 +1,15 @@
-// The kiosk (ADR 0030): a chrome-free, auto-rotating view of Mission Control, the scoreboard, and the replay for a booth
-// or NOC screen. Space pauses it (WCAG 2.2.2), the arrows switch scenes, and Esc leaves it. It goes full screen when the
-// frame allows it (Fullscreen API); inside a frame that doesn't, it says to press F11.
+// The kiosk (ADR 0030): a chrome-free, auto-rotating view of Mission Control, the scoreboard, the replay, and the executive
+// summary (Wave 2) for a booth or NOC screen. Space pauses it (WCAG 2.2.2), the arrows switch scenes, and Esc leaves it.
+// It goes full screen when the frame allows it (Fullscreen API); inside a frame that doesn't, it says to press F11.
 
-export type KioskScene = "mission" | "scoreboard" | "replay";
+export type KioskScene = "mission" | "scoreboard" | "replay" | "executive";
 
-export const KIOSK_SCENES: readonly KioskScene[] = ["mission", "scoreboard", "replay"];
+export const KIOSK_SCENES: readonly KioskScene[] = ["mission", "scoreboard", "replay", "executive"];
 
-export const SCENE_LABEL: Record<KioskScene, string> = { mission: "Mission Control", scoreboard: "Did we catch it?", replay: "Session replay" };
+export const SCENE_LABEL: Record<KioskScene, string> = { mission: "Mission Control", scoreboard: "Did we catch it?", replay: "Session replay", executive: "Executive summary" };
 
 /** How long each scene shows, in seconds: the replay plays the session through. */
-export const SCENE_SECONDS: Record<KioskScene, number> = { mission: 20, scoreboard: 20, replay: 45 };
+export const SCENE_SECONDS: Record<KioskScene, number> = { mission: 20, scoreboard: 20, replay: 45, executive: 20 };
 /** How often a kiosk whose history didn't load (or didn't refresh) asks again, while it keeps showing what it had. */
 export const RETRY_SECONDS = 30;
 

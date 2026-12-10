@@ -101,6 +101,22 @@ describe("the app with and without the Incident RCA's tables (ADR 0031)", () => 
         await waitFor(() => expect(fetch.mock.calls.filter(([spec]) => spec.id === "rca-presence")).toHaveLength(1));
     }, 20000);
 
+    // Wave 2's views (ADR 0030's amendment of 2026-12-09): the executive summary after Mission Control, Costs after Trends,
+    // and the summary's incidents from the blind investigation of its session's minutes, on the preview's sample.
+    it("lists the executive summary and Costs in the navigation, and investigates the session's minutes blind", async () => {
+        renderApp("#/executive", true);
+        const nav = await screen.findByRole("navigation", { name: "Pages" }, { timeout: 10000 });
+        // Each button's name is its label, as text or, with the navigation folded, as its aria-label.
+        const names = within(nav)
+            .getAllByRole("button")
+            .map((b) => b.getAttribute("aria-label") ?? b.textContent ?? "");
+        const at = (label: string) => names.findIndex((n) => n.includes(label));
+        expect(at("Mission Control")).toBeGreaterThanOrEqual(0);
+        expect(at("Executive summary")).toBe(at("Mission Control") + 1);
+        expect(at("Costs")).toBe(at("Trends") + 1);
+        expect(await screen.findByRole("heading", { level: 2, name: /The investigation found (no incident|\d+ incidents?) from the evidence alone/ }, { timeout: 20000 })).toBeInTheDocument();
+    }, 30000);
+
     // Live, 2026-11-21: one throttled check made Root cause say that no RCA capture was recorded, on a model with 643 RCA
     // Sessions rows, until a reload.
     it("waits out a check that a 5xx and then a 429 failed, and shows the incidents, never that no capture is recorded", async () => {

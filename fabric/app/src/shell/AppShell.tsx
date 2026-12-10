@@ -5,6 +5,8 @@ import { Button, Menu, MenuItemRadio, MenuList, MenuPopover, MenuTrigger, Toolti
 import {
     ArrowTrending20Filled,
     ArrowTrending20Regular,
+    Board20Filled,
+    Board20Regular,
     ClipboardTaskListLtr20Filled,
     ClipboardTaskListLtr20Regular,
     Database20Filled,
@@ -12,6 +14,8 @@ import {
     DarkTheme20Regular,
     Home20Filled,
     Home20Regular,
+    Money20Filled,
+    Money20Regular,
     Navigation20Regular,
     Open20Filled,
     Open20Regular,
@@ -52,6 +56,7 @@ const waveIcon = (page: WavePage) =>
 
 const ICONS: Record<NavPageId, ComponentType<{ className?: string }>> = {
     mission: waveIcon("mission"),
+    executive: bundleIcon(Board20Filled, Board20Regular),
     scoreboard: waveIcon("scoreboard"),
     replay: waveIcon("replay"),
     overview: bundleIcon(Home20Filled, Home20Regular),
@@ -62,6 +67,7 @@ const ICONS: Record<NavPageId, ComponentType<{ className?: string }>> = {
     findings: bundleIcon(ShieldCheckmark20Filled, ShieldCheckmark20Regular),
     readiness: bundleIcon(ClipboardTaskListLtr20Filled, ClipboardTaskListLtr20Regular),
     trends: bundleIcon(ArrowTrending20Filled, ArrowTrending20Regular),
+    costs: bundleIcon(Money20Filled, Money20Regular),
     manage: bundleIcon(Toolbox20Filled, Toolbox20Regular),
     links: bundleIcon(Open20Filled, Open20Regular),
 };

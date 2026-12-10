@@ -15,6 +15,7 @@ import { isEmbedded, loadSavedView, openView, parseHash, replaceAddress, saveVie
 import { AppShell } from "./shell/AppShell";
 
 const MissionControlPage = lazy(() => import("./pages/MissionControlPage"));
+const ExecutivePage = lazy(() => import("./pages/ExecutivePage"));
 const OverviewPage = lazy(() => import("./pages/OverviewPage"));
 const EstatePage = lazy(() => import("./pages/EstatePage"));
 const PerformancePage = lazy(() => import("./pages/PerformancePage"));
@@ -25,12 +26,14 @@ const ReplayPage = lazy(() => import("./pages/ReplayPage"));
 const FindingsPage = lazy(() => import("./pages/FindingsPage"));
 const ReadinessPage = lazy(() => import("./pages/ReadinessPage"));
 const TrendsPage = lazy(() => import("./pages/TrendsPage"));
+const CostsPage = lazy(() => import("./pages/CostsPage"));
 const ManagePage = lazy(() => import("./pages/ManagePage"));
 const LinksPage = lazy(() => import("./pages/LinksPage"));
 const KioskPage = lazy(() => import("./pages/KioskPage"));
 
 const PAGE_COMPONENTS: Record<PageId, ComponentType> = {
     mission: MissionControlPage,
+    executive: ExecutivePage,
     overview: OverviewPage,
     estate: EstatePage,
     performance: PerformancePage,
@@ -41,6 +44,7 @@ const PAGE_COMPONENTS: Record<PageId, ComponentType> = {
     findings: FindingsPage,
     readiness: ReadinessPage,
     trends: TrendsPage,
+    costs: CostsPage,
     manage: ManagePage,
     links: LinksPage,
     kiosk: KioskPage,

@@ -88,6 +88,23 @@ function forDuration(input: Pick<ImpactInput, "durationMin" | "ongoing">): strin
     return ` for ${input.ongoing ? "at least " : ""}${formatDuration(Math.max(1, input.durationMin))}`;
 }
 
+/**
+ * The blind detector's families that impactOf has no words for, or other words (rca/detector.ts): its connections are
+ * against 80 % of the limit, so near it, never at it.
+ */
+const BLIND_WHAT: Record<string, string> = {
+    deadlock: "transactions deadlocked",
+    errors: "a burst of errors",
+    throttling: "requests throttled",
+    ru: "at its provisioned throughput",
+    connections: "connections near the server's limit",
+};
+
+/** What a blind incident's family meant for its service, in business words (the executive view, W2-c). */
+export function businessWhat(family: string): string {
+    return BLIND_WHAT[family] ?? WORDING[family]?.what ?? "a signal above its usual level";
+}
+
 /** What a measured signal meant for the target's ContosoCare service, next to the measurement. */
 export function impactOf(input: ImpactInput): Impact {
     const service = serviceOf(input.target)?.service ?? input.target;

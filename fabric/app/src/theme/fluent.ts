@@ -190,6 +190,12 @@ const NEUTRAL_MARKS: Record<ThemeId, Record<"--mark-neutral" | "--mark-neutral-2
     contrast: { "--mark-neutral": "#FFFFFF", "--mark-neutral-2": "#A0A0A0" },
 };
 
+/**
+ * The sand of a block graded against the answer key (Wave 2's views): its dashed outline and its Grading badge, text at
+ * 4.5:1 on every surface and state, so it reads as its own block, never as a status.
+ */
+const GRADING: Record<ThemeId, string> = { light: "#6B5428", dark: "#D2BD94", contrast: "#FFFFFF" };
+
 export const APP_TOKENS: Record<ThemeId, AppTokens> = {
     light: {
         surfaces: [light.colorNeutralBackground1, light.colorNeutralBackground2, light.colorNeutralBackground3],
@@ -201,6 +207,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--status-pass": EARTH_STATUS.light.pass,
             "--status-muted": light.colorNeutralForeground3,
             "--chart-band-ink": EARTH_STATUS.light.fail,
+            "--status-grading": GRADING.light,
         },
         graphic: { ...accentTokens(EARTH_ACCENTS.light), ...NEUTRAL_MARKS.light },
         decor: {
@@ -219,6 +226,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--status-pass": EARTH_STATUS.dark.pass,
             "--status-muted": dark.colorNeutralForeground3,
             "--chart-band-ink": EARTH_STATUS.dark.fail,
+            "--status-grading": GRADING.dark,
         },
         graphic: { ...accentTokens(EARTH_ACCENTS.dark), ...NEUTRAL_MARKS.dark },
         decor: {
@@ -240,6 +248,7 @@ export const APP_TOKENS: Record<ThemeId, AppTokens> = {
             "--status-pass": "#3FF23F",
             "--status-muted": "#FFFFFF",
             "--chart-band-ink": "#FFFF00",
+            "--status-grading": GRADING.contrast,
         },
         graphic: {
             "--target-t1": "#FFFF00",

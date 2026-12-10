@@ -604,10 +604,14 @@ describe("Kiosk", () => {
         expect(state.scene).toBe("scoreboard");
         state = kioskReducer(state, { type: "tick", seconds: SCENE_SECONDS.scoreboard });
         state = kioskReducer(state, { type: "tick", seconds: SCENE_SECONDS.replay });
+        // The executive summary is the fourth scene (Wave 2), 20 seconds, then Mission Control again.
+        expect(state).toMatchObject({ scene: "executive", elapsed: 0 });
+        expect(kioskReducer(state, { type: "tick", seconds: 19 }).scene).toBe("executive");
+        state = kioskReducer(state, { type: "tick", seconds: SCENE_SECONDS.executive });
         expect(state).toMatchObject({ scene: "mission", elapsed: 0 });
         const paused = kioskReducer(KIOSK_START, { type: "key", key: " " });
         expect(kioskReducer(paused, { type: "tick", seconds: 600 })).toMatchObject({ scene: "mission", paused: true, elapsed: 0 });
-        expect(kioskReducer(KIOSK_START, { type: "key", key: "ArrowLeft" }).scene).toBe("replay");
+        expect(kioskReducer(KIOSK_START, { type: "key", key: "ArrowLeft" }).scene).toBe("executive");
         expect(kioskReducer(KIOSK_START, { type: "key", key: "Escape" }).exit).toBe(true);
         expect(kioskReducer(KIOSK_START, { type: "key", key: "Enter" })).toBe(KIOSK_START);
     });

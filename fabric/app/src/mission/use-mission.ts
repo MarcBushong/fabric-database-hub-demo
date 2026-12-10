@@ -176,8 +176,11 @@ function askWaitSpecsFor(plan: Plan | null, selected: readonly FilterTarget[]): 
     return (["T1", "T2", "T3"] as const).filter((target) => selected.includes(target)).map((target) => incidentWaitsQuery({ target, start, end }));
 }
 
-/** Everything the Wave 1 pages show, for the plan in focus and, for the scoreboard's aggregates, the newest `others` plans. */
-export function useMission(others = 0): MissionData {
+/**
+ * Everything the Wave 1 pages show, for the plan in focus and, for the scoreboard's aggregates, the newest `others` plans.
+ * With `sessionsOnly` (the executive view), the plans are the sessions alone, never a lone incident request.
+ */
+export function useMission(others = 0, { sessionsOnly = false }: { sessionsOnly?: boolean } = {}): MissionData {
     const { filters, view } = useApp();
     const sql = filters.targets.length > 0;
     const sessionsSpec = useMemo(() => sessionsQuery(filters), [filters]);
@@ -214,7 +217,10 @@ export function useMission(others = 0): MissionData {
     const cosmosFindingRows = rowsOf(cosmosFindingsState);
 
     const runs = useMemo(() => toSessions(sessionRows).filter((r) => !r.profile.startsWith("incident:") || keepTarget(r.target, view.targets)), [sessionRows, view.targets]);
-    const plans = useMemo(() => toPlans(runs), [runs]);
+    const plans = useMemo(() => {
+        const all = toPlans(runs);
+        return sessionsOnly ? all.filter((p) => p.kind === "session") : all;
+    }, [runs, sessionsOnly]);
     const allPlans = useMemo(() => toPlans(toSessions(sessionRows)), [sessionRows]);
     const sessionsLoaded = Boolean(sessions.data ?? sessions.stale);
     const requested = view.session ? (plans.find((p) => p.key === view.session) ?? null) : null;

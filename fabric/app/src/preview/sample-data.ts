@@ -4,6 +4,7 @@
 import type { QuerySpec } from "@/data/queries";
 import type { Row } from "@/data/query-client";
 import { withSession } from "./sample-session";
+import { sampleWave2Rows } from "./sample-wave2";
 
 /** The newest telemetry day: the sample's week ends here. */
 export const SAMPLE_LATEST_DAY = Date.UTC(2026, 10, 17);
@@ -546,7 +547,7 @@ function weekRows(spec: QuerySpec): Row[] {
         }
         default: {
             const make = staticRows()[spec.id];
-            return make ? make() : [];
+            return make ? make() : (sampleWave2Rows(spec) ?? []);
         }
     }
 }

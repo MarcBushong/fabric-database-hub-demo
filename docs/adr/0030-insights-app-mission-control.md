@@ -222,6 +222,70 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 - **Unit tests that fail without each part:** T4's and T5's beats in `scenario_runs` with T1 to T3's IDs unchanged, and their `incident_windows` verdicts; the readiness read, its rows, and its empty states; the costs' rows and reads, the latest-read replacement, the Fabric capacity left out, no ID kept or printed, the currency kept, the stop's 90 seconds, and the target mapping; the role's new actions and a Contributor's environment without them.
 - **The live proof:** a Run all session whose history has T4's and T5's beats in `scenario_runs`; a `migration_readiness` row from the session's stop; and `cost_reads` and `azure_costs` rows from the session control's read, a day or more after the session.
 
+## Amendment 2026-12-09: Wave 2's views (Feature Enhancements 2)
+
+- **Why:** the owner's request of 2026-12-09 ("Go ahead and do all the suggestions you provided"). The design passed the coordinator's gate the same day ("Go for the Wave 2 views design as written"), with one adjustment for the game, below. The views read the data contract of the amendment above.
+- **Where:** three pages, one line each in the navigation: **Executive summary** after Mission Control, **Find the fault** after Session replay, and **Costs** after Trends. The kiosk gets a fourth scene, **Executive summary**, for 20 seconds, after the replay.
+- **The honest-detection boundary:** what a view measures comes from the evidence alone: the telemetry, Azure Monitor's metrics, the RCA capture, and the blind investigation's `find_incidents`. Anything compared with what the demo injected sits in its own block, **Graded against the answer key**, outlined in sand with a **Grading** badge, and lists the misses; nothing outside it reads `scenario_runs`' beats, `incident_windows`, or the Database Agent finding. Each Ask on these pages hands the chat measured data only (ADR 0031, decision 7).
+- **Who, and what it costs:** every viewer sees all three; they write nothing anywhere but the game's scores in the player's own browser. They're DAX reads on `SM_DatabaseHub_History` as the signed-in viewer: no new Azure or Fabric resource, meter, role, or permission, and nothing to set. `./scripts/deploy.ps1` publishes them with the app. Until the history has a table a view reads, that part says so in words, never as a zero.
+- **The look:** the app's own, in light, dark, and high contrast. The band's sand is one token, `--status-grading`, held to 4.5:1 on every surface and state by `app.test.ts`, as the stage's are for the kiosk; every color in `src/styles/wave2.css` is a theme token, which the same test checks.
+
+### The executive view (W2-c)
+
+- **A session in plain words,** the latest by default, with Mission Control's **Session** picker (sessions only, never a lone incident request), and the global filter's period for the cost and readiness:
+  - **A headline:** "ContosoCare's 6 services ran 1 h 30 min on 17 Nov, from 13:30 UTC. The investigation found 9 incidents from the evidence alone; the longest, Scheduling's, cleared in 23 min."
+  - **Each service's health:** its strip over the session's minutes and the telemetry's 15 minutes after them (`causeWindow`), minute by minute: **Incident** where the blind investigation found one (from its first sample at its level to its first sample back under; without an end, only while its data lasts), **Healthy** where the telemetry or Azure Monitor has a sample (T1 to T3's bins over their own step, T4's and T5's points over their own span), and **No data** elsewhere, each with its glyph and word. Its share is of the measured minutes only, so a stretch without data counts as neither.
+  - **Incidents, found and cleared:** the investigation's incidents on the filter's targets, the three longest in business words with their time to clear, then all of them, and what wasn't captured, in the investigation's own words. Without the RCA tables, the view says the incidents aren't investigated, and why.
+  - **The band:** the scoreboard's own scores of the session's faults (`gradedBand`): caught *x* of the faults the evidence can show, with the median times to signal and to recover; every miss in words; and the faults the scoreboard marks **Not supported** listed apart, never as misses.
+  - **T2's readiness** and **the demo's cost:** below.
+- **The kiosk's scene:** the headline, the strips, the band with its label, the readiness, and the cost, in large type on the stage.
+
+### T2's readiness at every session (item 10's app side)
+
+- **The newest verdict,** in the migration card (Estate's T2 and Findings' optimization) and the executive view: Database Hub's live inventory when the app reads it; else the newer of the history's latest read (`Migration Readiness`, up to the period's last day, so it can be from before the period), labeled **From the history**, and the verdict saved at deploy, labeled **Saved at deploy**, as before.
+- **Its trend:** one mark per read in the period, oldest first: "Ready for 2 of 3", or "Not assessed yet" for a read before Azure assessed T2, with a glyph and the read's time.
+- **A model without the table** keeps the saved verdict, and the executive view says the reads aren't in the history yet.
+
+### The FinOps lens (W2-e), "Costs"
+
+- **Its heading, once:** "Actual cost, as Cost Management reports it", as of the newest read with costs and who read it, then "The Fabric capacity and licenses aren't included". The executive view says both the same way.
+- **What it shows, from section 3's rules:**
+  - **Tiles:** the period's total, a session day on average, the month to date, and the newest estimate for a session at list price, labeled an estimate. Each amount is in its own currency, side by side, never two added together.
+  - **Cost by day:** one column per UTC day, stacked by what each resource serves. A day no `Read` window of `Cost Reads` covered is a hatched gap labeled **Not read**, never a zero, and a read day with no `Azure Costs` row had no cost. A day some resource groups' reads covered and others' didn't is **Partly read**, naming the groups. The last 3 days of each resource group's newest read are lighter, **Still changing**. With two currencies, a chart each.
+  - **Cost by service:** Cost Management's service names over the period's read days.
+  - **Sessions:** each session's day (`scenario_runs`, profile `session`, its own row only) with that day's actual cost, labeled the day's, shared when two sessions ran that day, beside the estimate.
+- **Empty states, in words:**
+  - a model without the cost tables: `./scripts/deploy.ps1` updates it;
+  - no `Cost Reads` row: no read yet;
+  - only refused reads (`NotGranted`, `TimedOut`): an Owner's `./scripts/grant-safety-stop.ps1`;
+  - `Unsupported` or `Failed`;
+  - `Read` with no rows: no cost yet;
+  - no read covering the period;
+  - a newer read refused beside an older one with costs, which shows the costs and names the refusal.
+
+### "Find the fault", a workshop game (W2-d)
+
+- **The game:** a player picks a saved session (its own `scenario_runs` row only) and reads its evidence blind: the telemetry per target, T4's and T5's captures, and a replay of the service map from the telemetry alone. On request, **hints** show the blind investigation's incidents, a point each.
+- **Guesses:** a team names any number of faults, each by target, kind, and time.
+- **The reveal** ("Reveal: graded against the answer key") is the only step that reads the session's beats:
+  - a guess matches a fault on the same target whose window, widened by 5 minutes at each end, holds its time: 3 points with the same kind, 1 with another, each fault matched once;
+  - a fault the scoreboard marks **Not supported** (T4's idle-in-transaction, locking-blocking, io-pressure, and missing-index, for example) is listed as "not in the evidence", never as the players' miss (the coordinator's adjustment, 2026-12-09);
+  - the reveal lists every fault with its window and matching guess, every miss, and every false alarm, minus the hints used.
+- **Scores:** in the player's own browser's local storage, per session and team, as a leaderboard on the screen with **Clear scores**. Nothing is shared or sent (the coordinator's decision, 2026-12-09).
+- **When:** it lands in its own change, after the executive view and the lens.
+
+### Validation
+
+- **Unit tests that fail without each part:**
+  - **The executive view:** each service's minutes and share; an incident without an end; the headline's wording; the band's misses and the faults not in the evidence; the band labeled and absent without a session; nothing outside the band naming a fault; and its Asks blind (`executive.test.ts`, `wave2.test.tsx`, `ask-blind.test.tsx`).
+  - **The lens:** a day no read covered never a zero; partly read days; the last 3 days still changing; currencies apart; a day shared between its sessions; the month to date; each empty state; and no resource group that isn't a bare name (`finops.test.ts`, `wave2.test.tsx`).
+  - **The readiness:** the reads, their marks, and the newest verdict between the history and the deploy's (`readiness-history.test.ts`).
+  - **The rest:** the kiosk's fourth scene, the navigation's places, and the band's sand at 4.5:1 (`mission.test.tsx`, `app-rca.test.tsx`, `app.test.ts`).
+- **The live proof,** in the Final tests session, at the final SHA:
+  - the executive view and its kiosk scene on a net-new environment's session;
+  - the lens on the owner's environment first, where the update reads its 31 days, and then on the net-new environment a day after its session, when Cost Management has its costs;
+  - each in light, dark, and high contrast.
+
 ## Sources
 
 Checked 2026-11-19.

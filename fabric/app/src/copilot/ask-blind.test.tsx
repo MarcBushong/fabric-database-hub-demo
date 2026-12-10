@@ -2,7 +2,9 @@ import { cleanup, fireEvent, screen, waitFor } from "@testing-library/react";
 import type { ComponentType } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import CostsPage from "@/pages/CostsPage";
 import EstatePage from "@/pages/EstatePage";
+import ExecutivePage from "@/pages/ExecutivePage";
 import FindingsPage from "@/pages/FindingsPage";
 import IncidentsPage from "@/pages/IncidentsPage";
 import LinksPage from "@/pages/LinksPage";
@@ -57,6 +59,8 @@ const CASES: Case[] = [
     { name: "Scoreboard", Page: ScoreboardPage, postmortem: true },
     { name: "Scoreboard, a lone incident request among its newest plans", Page: ScoreboardPage, postmortem: true, lone: true },
     { name: "Session replay", Page: ReplayPage, postmortem: true },
+    { name: "Executive summary", Page: ExecutivePage },
+    { name: "Costs", Page: CostsPage },
 ];
 
 /**
@@ -84,6 +88,8 @@ const COVERED: Record<string, string[]> = {
     "/src/pages/ReplayPage.tsx": ["Session replay"],
     "/src/pages/ScoreboardPage.tsx": ["Scoreboard"],
     "/src/pages/TrendsPage.tsx": ["Trends"],
+    "/src/pages/ExecutivePage.tsx": ["Executive summary"],
+    "/src/pages/CostsPage.tsx": ["Costs"],
     // The Root cause view's own Ask reads only the capture: rca-view.test.tsx clicks it, and the contract's blind scan checks its code.
     "/src/pages/RcaPage.tsx": [],
 };

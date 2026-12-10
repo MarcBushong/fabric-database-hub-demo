@@ -1,5 +1,5 @@
-// The kiosk (ADR 0030): Mission Control, the scoreboard, and the replay, round and round, without the app's frame, for a
-// booth or NOC screen. Space pauses, the arrows switch scenes, and Esc leaves for Mission Control.
+// The kiosk (ADR 0030): Mission Control, the scoreboard, the replay, and the executive summary, round and round, without
+// the app's frame, for a booth or NOC screen. Space pauses, the arrows switch scenes, and Esc leaves for Mission Control.
 
 import { useCallback, useEffect, useMemo, useReducer, useState } from "react";
 import { Button } from "@fluentui/react-components";
@@ -8,21 +8,26 @@ import { ArrowExit16Regular, FullScreenMaximize16Regular, Pause16Filled, Play16F
 import { useApp } from "@/app-context";
 import { serviceOf } from "@/lib/business";
 import { formatDayUtc, formatTimeUtc } from "@/lib/format";
-import { minutesText, SCOREBOARD_SUBTITLE, summarize } from "@/lib/scoreboard";
+import type { DeployedMigration } from "@/lib/runtime-config";
+import { minutesText, SCOREBOARD_SUBTITLE, summarize, type Plan } from "@/lib/scoreboard";
 import { CinematicReplay, type CinematicReplayProps } from "@/mission/CinematicReplay";
+import { CostSummary, GradedBandView, ReadinessSummary, ServiceStrips } from "@/mission/ExecutiveParts";
 import { enterFullscreen, exitFullscreen, fullscreenAllowed, KIOSK_SCENES, KIOSK_START, kioskReducer, RETRY_SECONDS, SCENE_LABEL, SCENE_SECONDS } from "@/mission/kiosk";
 import { mapNodes } from "@/mission/nodes";
 import { BigStat } from "@/mission/parts";
 import { ServiceMap } from "@/mission/ServiceMap";
 import { SessionRibbon } from "@/mission/SessionRibbon";
 import { Stage } from "@/mission/Stage";
-import { useMission } from "@/mission/use-mission";
+import { useExecutive, type ExecutiveData } from "@/mission/use-executive";
+import { useMission, type MissionData } from "@/mission/use-mission";
 
 import "@/mission/mission.css";
+import "@/styles/wave2.css";
 
 export default function KioskPage() {
-    const { navigate, reducedMotion, view } = useApp();
+    const { navigate, reducedMotion, view, runtime } = useApp();
     const data = useMission();
+    const ex = useExecutive(data);
     const [state, dispatch] = useReducer(kioskReducer, KIOSK_START);
     const [fullscreen, setFullscreen] = useState(() => typeof document !== "undefined" && Boolean(document.fullscreenElement));
     const { plan, scores, episodes, health } = data;
@@ -157,8 +162,31 @@ export default function KioskPage() {
                         paused={state.paused}
                     />
                 ) : null}
+                {scene === "executive" && plan ? <KioskExecutive plan={plan} data={data} ex={ex} saved={runtime.t2Migration} /> : null}
             </main>
         </Stage>
+    );
+}
+
+/** The executive summary's scene: the headline, each service's strip, the graded band, T2's readiness, and the cost. */
+function KioskExecutive({ plan, data, ex, saved }: { plan: Plan; data: MissionData; ex: ExecutiveData; saved: DeployedMigration | undefined }) {
+    if (!ex.window) return <p className="kiosk-empty">The executive summary covers a whole session: pick a session in Mission Control for this kiosk.</p>;
+    return (
+        <div className="kiosk-exec">
+            <h2>{ex.headline}</h2>
+            <ServiceStrips services={ex.services} from={ex.window.from} to={ex.window.to} sessionEnd={plan.end} />
+            {ex.band ? <GradedBandView band={ex.band} loading={data.loading} scoreError={data.scoreError} faults={plan.faults.length} /> : null}
+            <div className="kiosk-exec-side">
+                <section aria-label="T2's migration readiness">
+                    <h3>T2's migration readiness</h3>
+                    <ReadinessSummary readiness={ex.readiness} saved={saved} compact />
+                </section>
+                <section aria-label="The demo's Azure cost">
+                    <h3>The demo's Azure cost</h3>
+                    <CostSummary costs={ex.costs} session={ex.sessionCost} />
+                </section>
+            </div>
+        </div>
     );
 }
 

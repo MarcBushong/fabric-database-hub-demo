@@ -5,7 +5,7 @@
 import { DEFAULT_RCA_FILTERS, isReadableWindow, RCA_CATEGORY_IDS, RCA_FACET_TARGETS, RCA_GROUPS, RCA_NEWEST_MINUTES, RCA_SEVERITY_IDS, RCA_SORTS, type RcaFilters, type RcaNewest, type RcaWindow } from "../rca/facet-ids";
 import type { DateWindow } from "./dax";
 
-export type PageId = "mission" | "overview" | "estate" | "performance" | "incidents" | "rca" | "scoreboard" | "replay" | "findings" | "readiness" | "trends" | "manage" | "links" | "kiosk";
+export type PageId = "mission" | "executive" | "overview" | "estate" | "performance" | "incidents" | "rca" | "scoreboard" | "replay" | "findings" | "readiness" | "trends" | "costs" | "manage" | "links" | "kiosk";
 /** The pages in the navigation: every page but the kiosk, which runs without the app's frame. */
 export type NavPageId = Exclude<PageId, "kiosk">;
 export type WindowId = "day" | "7d" | "30d" | "all";
@@ -47,6 +47,7 @@ export interface PageInfo {
 
 export const PAGES: readonly PageInfo[] = [
     { id: "mission", label: "Mission Control", description: "ContosoCare's services, the latest session, and what happened" },
+    { id: "executive", label: "Executive summary", description: "A session in plain words: ContosoCare's services, its incidents, T2's readiness, and the demo's cost" },
     { id: "scoreboard", label: "Scoreboard", description: "Did we catch it? Every injected fault: its signal in its window, and its recovery" },
     { id: "replay", label: "Session replay", description: "Play a session back across every engine" },
     { id: "overview", label: "Overview", description: "What needs attention now" },
@@ -58,6 +59,7 @@ export const PAGES: readonly PageInfo[] = [
     { id: "findings", label: "Findings", description: "Health, security, and optimization" },
     { id: "readiness", label: "Readiness", description: "Is the demo ready" },
     { id: "trends", label: "Trends", description: "History past the telemetry's 7 days" },
+    { id: "costs", label: "Costs", description: "The demo's own Azure cost, as Cost Management reports it, by day, service, and session" },
     { id: "manage", label: "Manage", description: "Sessions, incidents, and fixes" },
     { id: "links", label: "Live views", description: "Database Hub and the real-time dashboards" },
 ];

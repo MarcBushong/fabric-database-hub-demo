@@ -510,7 +510,7 @@ describe("themes", () => {
     });
 
     it("colors every stylesheet from the theme only: no literal color outside forced colors, and every app and stage token defined in every theme", () => {
-        const files = [["styles", "app.css"], ["mission", "mission.css"], ["rca", "view", "rca.css"], ["copilot", "copilot-dock.css"], ["visuals", "chart-view.css"]];
+        const files = [["styles", "app.css"], ["mission", "mission.css"], ["rca", "view", "rca.css"], ["copilot", "copilot-dock.css"], ["visuals", "chart-view.css"], ["styles", "wave2.css"]];
         for (const parts of files) {
             const css = readFileSync(join(process.cwd(), "src", ...parts), "utf8").replace(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/g, "");
             expect(css.match(/#[0-9a-f]{3,8}\b|\brgba?\(|\bhsla?\(/gi), parts.join("/")).toBeNull();

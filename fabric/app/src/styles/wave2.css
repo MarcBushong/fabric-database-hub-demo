@@ -1,0 +1,603 @@
+/* Wave 2's views (ADR 0030's amendment of 2026-12-09): the executive view, its kiosk scene, and the FinOps lens, in the
+   app's own look: creams and espresso, the earth accents for targets, and the earth-toned statuses, each with its glyph
+   and its word. Colors come only from the theme's tokens (src/theme/fluent.ts and stage.ts); on the kiosk's stage, the
+   stage's ink and panels. The block graded against the answer key has its own sand outline and its Grading badge. */
+
+/* On the kiosk's stage, the stage's ink and panels; elsewhere, each rule falls back to the app's own. */
+.stage.kiosk {
+    --ex-ink: var(--stage-ink);
+    --ex-ink-2: var(--stage-ink-2);
+    --ex-line: var(--stage-line);
+    --ex-panel: var(--stage-panel);
+    --ex-track: var(--stage-panel-2);
+}
+
+.ex-page .mc-picker {
+    color: var(--colorNeutralForeground2);
+}
+
+.ex-note {
+    margin: 0;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+    font-size: var(--fontSizeBase200);
+    line-height: var(--lineHeightBase200);
+}
+
+.ex-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+/* ---------- The headline ---------- */
+
+.ex-headline h2 {
+    margin: 0;
+    font-size: 20px;
+    line-height: 28px;
+    font-weight: 600;
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-kicker {
+    margin: 0;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--colorBrandForeground1);
+}
+
+/* ---------- Each service's strip ---------- */
+
+.ex-strips ul {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+}
+
+.ex-strip-row {
+    display: grid;
+    grid-template-columns: minmax(150px, 210px) minmax(0, 1fr) minmax(180px, 280px);
+    align-items: center;
+    gap: 6px 14px;
+}
+
+@container main (max-width: 900px) {
+    .ex-strip-row {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+.ex-strip-name {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-strip {
+    position: relative;
+    display: flex;
+    height: 18px;
+    border-radius: 4px;
+    overflow: hidden;
+    background: var(--ex-track, var(--colorNeutralBackground3));
+    border: 1px solid var(--ex-line, var(--colorNeutralStroke2));
+}
+
+.ex-seg {
+    display: block;
+    flex-basis: 0;
+    min-width: 1px;
+}
+
+.ex-seg-healthy {
+    background: var(--status-pass);
+}
+
+.ex-seg-incident {
+    background: var(--status-fail);
+}
+
+.ex-seg-nodata {
+    background: repeating-linear-gradient(135deg, var(--mark-neutral-2) 0 2px, transparent 2px 6px);
+}
+
+.ex-strip-end {
+    position: absolute;
+    top: -1px;
+    bottom: -1px;
+    width: 2px;
+    margin-left: -1px;
+    background: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-strip-share {
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+    font-variant-numeric: tabular-nums;
+}
+
+.ex-axis {
+    margin: 4px 0 0;
+    font-size: 11px;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.ex-axis-track {
+    position: relative;
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    padding-bottom: 15px;
+}
+
+/* The session's end, under its mark on the strips, a line below the strip's own ends so they never overlap. */
+.ex-axis-end {
+    position: absolute;
+    top: 15px;
+    transform: translateX(-50%);
+    white-space: nowrap;
+}
+
+.ex-legend,
+.cd-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 16px;
+    margin: 8px 0 0;
+    padding: 0;
+    list-style: none;
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.ex-legend span,
+.cd-legend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+}
+
+.ex-legend i,
+.cd-legend i {
+    display: inline-block;
+    flex: none;
+    width: 14px;
+    height: 10px;
+    border-radius: 2px;
+    border: 1px solid var(--ex-line, var(--colorNeutralStroke2));
+}
+
+/* ---------- Incidents ---------- */
+
+.ex-incidents {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ex-longest {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    display: grid;
+    gap: 8px;
+}
+
+.ex-longest li {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.ex-longest strong {
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-longest span {
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.ex-all summary {
+    cursor: pointer;
+    color: var(--colorBrandForegroundLink);
+}
+
+.ex-all ul {
+    margin: 6px 0 0;
+    padding-left: 20px;
+    display: grid;
+    gap: 4px;
+    font-size: var(--fontSizeBase200);
+}
+
+/* ---------- Graded against the answer key ---------- */
+
+.ex-band {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 14px 16px;
+    border-radius: var(--borderRadiusXLarge);
+    border: 2px dashed var(--status-grading);
+    background: var(--ex-panel, var(--colorNeutralBackground1));
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-band header {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+}
+
+.ex-band h3 {
+    margin: 0;
+    font-size: var(--fontSizeBase400);
+    line-height: var(--lineHeightBase400);
+    font-weight: var(--fontWeightSemibold);
+}
+
+.ex-band h4 {
+    margin: 4px 0 0;
+    font-size: var(--fontSizeBase300);
+    font-weight: var(--fontWeightSemibold);
+}
+
+.ex-band ul {
+    margin: 0;
+    padding-left: 20px;
+    display: grid;
+    gap: 4px;
+}
+
+.ex-band p {
+    margin: 0;
+}
+
+.ex-band-badge.ex-band-badge {
+    color: var(--status-grading);
+    border-color: var(--status-grading);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+}
+
+.ex-band-sub {
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+    font-size: var(--fontSizeBase200);
+}
+
+/* ---------- T2's readiness ---------- */
+
+.ex-readiness {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.ex-readiness-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin: 0;
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-trend {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+}
+
+.ex-trend li {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 2px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--ex-line, var(--colorNeutralStroke2));
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-mark-all span {
+    color: var(--status-pass);
+}
+
+.ex-mark-some span {
+    color: var(--status-warning);
+}
+
+.ex-mark-none span {
+    color: var(--status-muted);
+}
+
+/* ---------- The demo's cost ---------- */
+
+.ex-cost {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.ex-cost-head,
+.costs-head {
+    margin: 0;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.ex-cost-head strong,
+.costs-head strong {
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-costs,
+.costs-tiles {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+    gap: 12px;
+}
+
+.ex-costs > div,
+.costs-tile {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 14px;
+    border-radius: var(--borderRadiusLarge);
+    border: 1px solid var(--ex-line, var(--colorNeutralStroke2));
+    background: var(--ex-panel, var(--colorNeutralBackground1));
+}
+
+.ex-cost-label,
+.costs-tile-label {
+    font-size: 11px;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.ex-cost-value,
+.costs-tile-value {
+    font-size: 22px;
+    line-height: 30px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.ex-cost-sub,
+.costs-tile-sub {
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+/* ---------- The lens's cost by day ---------- */
+
+.cd {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.cd + .cd {
+    margin-top: 14px;
+}
+
+.cd-heading {
+    margin: 0;
+    font-size: var(--fontSizeBase300);
+    font-weight: var(--fontWeightSemibold);
+    color: var(--ex-ink, var(--colorNeutralForeground1));
+}
+
+.cd-max,
+.cd-note {
+    margin: 0;
+    font-size: var(--fontSizeBase200);
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.cd-plot {
+    display: flex;
+    align-items: stretch;
+    gap: 3px;
+    height: 200px;
+    padding: 4px;
+    border-bottom: 1px solid var(--ex-line, var(--colorNeutralStroke2));
+}
+
+.cd-day {
+    position: relative;
+    flex: 1 1 0;
+    min-width: 3px;
+    display: flex;
+    flex-direction: column-reverse;
+}
+
+.cd-seg {
+    display: block;
+    width: 100%;
+    min-height: 1px;
+}
+
+.cd-changing .cd-seg {
+    opacity: 0.5;
+}
+
+.cd-flag {
+    position: absolute;
+    top: -2px;
+    left: 0;
+    right: 0;
+    text-align: center;
+    font-size: 12px;
+    font-weight: 700;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.cd-gap,
+.cd-legend i.cd-gap {
+    display: block;
+    width: 100%;
+    height: 100%;
+    background: repeating-linear-gradient(135deg, var(--mark-neutral-2) 0 2px, transparent 2px 7px);
+    border: 1px dashed var(--mark-neutral-2);
+    border-radius: 2px;
+}
+
+.cd-legend i.cd-gap {
+    width: 14px;
+    height: 10px;
+}
+
+.cd-legend i.cd-swatch-changing {
+    background: var(--target-t1);
+    opacity: 0.5;
+}
+
+.cd-axis {
+    display: flex;
+    gap: 3px;
+    padding: 0 4px;
+    font-size: 11px;
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+}
+
+.cd-axis span {
+    flex: 1 1 0;
+    min-width: 3px;
+    white-space: nowrap;
+    overflow: visible;
+}
+
+/* ---------- The lens's services and sessions ---------- */
+
+.costs-services,
+.costs-sessions {
+    list-style: none;
+    margin: 0;
+    padding: 0;
+    display: grid;
+    gap: 8px;
+}
+
+.costs-services li {
+    display: grid;
+    grid-template-columns: minmax(120px, 220px) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 10px;
+}
+
+.costs-service-bar {
+    display: block;
+    height: 10px;
+    border-radius: 3px;
+    background: var(--ex-track, var(--colorNeutralBackground3));
+    overflow: hidden;
+}
+
+.costs-service-bar i {
+    display: block;
+    height: 100%;
+    background: var(--target-t1);
+}
+
+.costs-service-value {
+    font-variant-numeric: tabular-nums;
+}
+
+.costs-sessions li {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.costs-sessions span {
+    color: var(--ex-ink-2, var(--colorNeutralForeground3));
+    font-size: var(--fontSizeBase200);
+}
+
+/* ---------- The kiosk's executive scene ---------- */
+
+.kiosk-exec {
+    display: grid;
+    gap: 16px;
+}
+
+.kiosk-exec h2 {
+    margin: 0;
+    font-size: 28px;
+    line-height: 36px;
+    font-weight: 650;
+}
+
+.kiosk-exec .ex-strip {
+    height: 26px;
+}
+
+.kiosk-exec .ex-strip-name,
+.kiosk-exec .ex-strip-share {
+    font-size: 17px;
+}
+
+.kiosk-exec .ex-band {
+    background: var(--stage-panel);
+}
+
+.kiosk-exec-side {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+    gap: 16px;
+}
+
+.kiosk-exec-side > section {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    background: var(--stage-panel);
+    border: 1px solid var(--stage-line);
+}
+
+.kiosk-exec-side h3 {
+    margin: 0;
+    font-size: 18px;
+}
+
+.kiosk-exec .ex-cost-value {
+    font-size: 30px;
+    line-height: 38px;
+}
+
+/* Windows forced colors would drop the strips' and the chart's fills: they keep the theme's own colors on its own surface,
+   as the charts do (FE2 item 8), and the band's outline takes the system's text color. */
+@media (forced-colors: active) {
+    .ex-strip,
+    .cd-plot,
+    .costs-service-bar {
+        forced-color-adjust: none;
+        background: var(--colorNeutralBackground1);
+    }
+
+    .ex-legend i,
+    .cd-legend i {
+        forced-color-adjust: none;
+    }
+
+    .ex-band {
+        border-color: CanvasText;
+    }
+}

@@ -1,7 +1,9 @@
 // T2's migration assessment, the "ready to migrate" moment (2026-11-18): live from Database Hub's inventory, which
-// carries its readiness for each Azure SQL target; else as Azure had it when the app was last deployed (dbhub-app.json's
-// t2Migration, a documented Azure Resource Manager read; R924), with its time; else the Azure portal's path. Database Hub
-// doesn't raise a ready assessment as an issue, so this card is where it shows; it never says otherwise.
+// carries its readiness for each Azure SQL target; else the newest read outside it: the history's, at each session's
+// stop, stop-demo.ps1 -SaveHistory, and each deploy (item 10, ADR 0030's amendment of 2026-12-09), or as Azure had it
+// when the app was last deployed (dbhub-app.json's t2Migration, a documented Azure Resource Manager read; R924), with its
+// time; else the Azure portal's path. Its trend is one mark per read in the period. Database Hub doesn't raise a ready
+// assessment as an issue, so this card is where it shows; it never says otherwise.
 
 import { Badge, Button, MessageBar, MessageBarBody } from "@fluentui/react-components";
 import { Open16Regular, Sparkle16Filled } from "@fluentui/react-icons";
@@ -10,11 +12,15 @@ import { useApp } from "@/app-context";
 import { useCopilot } from "@/copilot/use-copilot";
 import type { ColumnSpec } from "@/data/queries";
 import { liveDataOf, liveOffOf, useLiveEstate } from "@/data/live-estate";
+import { newestVerdict, readMark } from "@/data/readiness-history";
+import { useReadinessReads } from "@/data/use-readiness";
 import { buildAskContext } from "@/lib/ask";
 import { formatDateTimeUtc, sentence } from "@/lib/format";
-import { liveMigrations, migrationSentence, savedMigration, type MigrationTargetRow } from "@/lib/live-findings";
+import { liveMigrations, migrationSentence, type MigrationTargetRow } from "@/lib/live-findings";
 import { ProvenanceBadge } from "./ProvenanceBadge";
 import { VisualCard } from "./VisualCard";
+
+import "@/styles/wave2.css";
 
 const COLUMNS: ColumnSpec[] = [
     { key: "azureTarget", label: "Azure SQL target", kind: "text" },
@@ -28,6 +34,9 @@ const ASK = "Which of my servers can move to Azure, and to what?";
 const SAVED_TIP =
     "Read from Azure when ./scripts/deploy.ps1 last deployed the app: the migration assessment of T2's SQL Server instance enabled by Azure Arc (properties.migration.assessment, a documented Azure Resource Manager read). The Azure portal has the newest one.";
 
+const historyTip = (by: string) =>
+    `Read from Azure at ${by} into the history: the migration assessment of T2's SQL Server instance enabled by Azure Arc (properties.migration.assessment, a documented Azure Resource Manager read). The Azure portal has the newest one.`;
+
 const badgeColor = (readiness: string) => (readiness === "Ready" ? "success" : readiness === "Not ready" ? "warning" : "informative");
 
 export function MigrationCard({ className = "span-12", resourceName = "arcsql01" }: { className?: string; resourceName?: string }) {
@@ -38,7 +47,10 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
     const all = liveMigrations(liveDataOf(answer));
     const liveM = all.find((x) => x.target === "T2") ?? all[0] ?? null;
     const deployed = runtime.t2Migration;
-    const saved = deployed ? savedMigration(deployed) : null;
+    // The newest verdict outside Database Hub: the history's latest read, or the one saved at deploy.
+    const history = useReadinessReads();
+    const verdict = newestVerdict(history.latest, deployed);
+    const saved = verdict?.migration ?? null;
     // While Database Hub refuses the app as a whole (R924), the card has no live line, and doesn't wait for a read.
     // That takes every view (cached and shared); inventory alone not answering keeps the card's line.
     const health = useLiveEstate("health");
@@ -77,7 +89,8 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
     }
 
     const live = !fromSaved && answer ? { at: answer.at, source: answer.source, errors: answer.errors } : null;
-    const savedAt = fromSaved && deployed ? deployed.readAt : null;
+    const savedAt = fromSaved && verdict ? verdict.atText : null;
+    const fromHistory = savedAt !== null && verdict?.origin === "history";
     const rows: MigrationTargetRow[] = m?.rows ?? [];
     const columns = rows.some((row) => row.recommended) ? COLUMNS_WITH_SIZE : COLUMNS;
     const results = m !== null && m.hasResults;
@@ -96,7 +109,12 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
             }),
         );
     const uploaded = m?.uploadedAt ? `; this assessment was uploaded ${formatDateTimeUtc(m.uploadedAt)}` : "";
-    const from = savedAt ? `Read from Azure when the app was deployed, as of ${formatDateTimeUtc(new Date(savedAt))}.` : "From Database Hub's inventory.";
+    const from = savedAt
+        ? fromHistory
+            ? `Read from Azure at ${verdict?.by}, as of ${formatDateTimeUtc(new Date(savedAt))}.`
+            : `Read from Azure when the app was deployed, as of ${formatDateTimeUtc(new Date(savedAt))}.`
+        : "From Database Hub's inventory.";
+    const trend = [...history.inPeriod].reverse().slice(-12);
 
     return (
         <VisualCard
@@ -104,9 +122,9 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
             className={className}
             title={results && m.ready.length > 0 ? `Ready to migrate: ${name}` : `Migration assessment: ${name}`}
             subtitle={results ? `${m.type} (T2), assessed by Azure Arc every week${uploaded}. ${from}` : `${name}'s readiness for each Azure SQL target, from Database Hub's inventory.`}
-            specs={[]}
+            specs={[history.spec]}
             live={live}
-            saved={savedAt ? { at: savedAt, label: "Saved at deploy", tip: SAVED_TIP } : null}
+            saved={savedAt ? (fromHistory ? { at: savedAt, label: "From the history", tip: historyTip(verdict?.by ?? "a read") } : { at: savedAt, label: "Saved at deploy", tip: SAVED_TIP }) : null}
             loading={inventory.loading}
             empty={!inventory.loading && !results}
             emptyText={
@@ -126,7 +144,7 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
                     {savedAt && !off ? (
                         <p className="muted live-off">
                             <ProvenanceBadge provenance="live" liveState="unavailable" />
-                            {` ${answer ? `Database Hub's inventory has no migration assessment for ${name} yet.` : sentence(inventory.unavailable ?? "this app has no live source")} This is the assessment as Azure had it when the app was deployed; the Azure portal has the newest one.`}
+                            {` ${answer ? `Database Hub's inventory has no migration assessment for ${name} yet.` : sentence(inventory.unavailable ?? "this app has no live source")} ${fromHistory ? `This is the assessment as Azure had it at ${verdict?.by}` : "This is the assessment as Azure had it when the app was deployed"}; the Azure portal has the newest one.`}
                         </p>
                     ) : null}
                     {/^stale$/i.test(m.dataStatus) ? (
@@ -152,6 +170,23 @@ export function MigrationCard({ className = "span-12", resourceName = "arcsql01"
                         ))}
                     </ul>
                     <p className="muted">{`A ready assessment isn't an issue, so Database Hub's issue lists don't show it. The details, with the recommended target, its size, and a monthly estimate: ${path.charAt(0).toLowerCase()}${path.slice(1)}`}</p>
+                    {trend.length > 0 ? (
+                        <>
+                            <p className="muted">{`At each read in the history, at a session's stop, stop-demo.ps1 -SaveHistory, and each deploy, oldest first: ${trend.length} read${trend.length === 1 ? "" : "s"} in this period.`}</p>
+                            <ol className="ex-trend" aria-label={`${name}'s readiness at each read in the period, oldest first`}>
+                                {trend.map((r) => {
+                                    const mark = readMark(r);
+                                    const glyph = mark.known === 0 ? "○" : mark.ready === mark.known ? "✓" : "▲";
+                                    return (
+                                        <li key={r.readId} className={mark.known === 0 ? "ex-mark-none" : mark.ready === mark.known ? "ex-mark-all" : "ex-mark-some"}>
+                                            <span aria-hidden="true">{glyph}</span>
+                                            {`${formatDateTimeUtc(r.readAt)}: ${mark.text}`}
+                                        </li>
+                                    );
+                                })}
+                            </ol>
+                        </>
+                    ) : null}
                 </div>
             ) : null}
         </VisualCard>
