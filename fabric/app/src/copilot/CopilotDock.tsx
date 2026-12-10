@@ -525,7 +525,7 @@ function Composer({ chat }: { chat: ChatController }) {
     }, [state.pending]);
     const submit = () => {
         if (blocked || state.busy || (!text.trim() && !state.pending)) return;
-        chat.send(text.trim(), state.pending);
+        chat.send(text.trim(), state.pending, true);
         setText("");
     };
     return (

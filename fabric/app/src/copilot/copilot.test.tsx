@@ -12,9 +12,10 @@ import { INVESTIGATION_TOOL_NAMES } from "@/rca/tools";
 import { AccountChips } from "@/shell/AccountChips";
 import { CopilotDock } from "./CopilotDock";
 import { CopilotProvider } from "./CopilotProvider";
+import { INCIDENT_NOT_NAMED } from "./actions";
 import { NEWEST_BIN_DAX } from "./investigations";
 import { Markdown } from "./markdown";
-import { linkView } from "./markdown-blocks";
+import { buttonLike, linkView } from "./markdown-blocks";
 import { SIDECAR_GUIDE } from "./model-guide.generated";
 import { COSMOS_PROBE_DAX } from "./starters";
 import { useCopilot, useCopilotAccount, useCopilotDock } from "./use-copilot";
@@ -649,6 +650,30 @@ describe("the end of a turn (R925)", () => {
         expect(within(card).queryByRole("button", { name: /confirm/i })).not.toBeInTheDocument();
     });
 
+    // The review of the built code (2026-12-09): a follow-up chip is Copilot's words, which text in a tool's result can steer,
+    // so it never names the incident a proposed run uses; only words the viewer typed in the composer do.
+    it("never takes a follow-up chip's words as the viewer's, so a chip can't pick the incident a proposal runs", async () => {
+        const CHIP = "Run Deep blocking chain and lock escalation on T1 for 30 minutes";
+        FakeSocket.script = (s, m) => {
+            if (m.type === "user" && m.text === "What happened on T1?") {
+                s.emit({ type: "message", messageId: "m1", text: "T1's CPU was high for 20 minutes." });
+                s.emit({ type: "tool_call", callId: "f1", name: "suggest_followups", arguments: { questions: [CHIP] } });
+            } else if (m.callId === "f1") s.emit({ type: "idle" });
+            else if (m.type === "user") s.emit({ type: "tool_call", callId: "p1", name: "propose_action", arguments: { action: "run", scenario: "blocking-chain", target: "T1", durationMinutes: 30, reason: "The viewer asked." } });
+            else if (m.callId === "p1") {
+                s.emit({ type: "message", messageId: "m2", text: "Name the incident you want, and I'll put it on screen." });
+                s.emit({ type: "idle" });
+            }
+        };
+        signedIn();
+        renderDock();
+        await ask("What happened on T1?");
+        fireEvent.click(await screen.findByRole("button", { name: CHIP }));
+        await screen.findByText("Name the incident you want, and I'll put it on screen.");
+        expect(resultOf(FakeSocket.last!, "p1")).toMatchObject({ ok: false, result: INCIDENT_NOT_NAMED });
+        expect(screen.queryByRole("region", { name: /^Proposed by Copilot/ })).not.toBeInTheDocument();
+    });
+
     // ADR 0032 (W2-b): the log is offered only where this viewer can read it, and its read is a labeled row, like a query's.
     it("offers read_incident_log only where the viewer can read the log, and shows its read as people's notes", async () => {
         setIncidentLogApi(sampleIncidentLog({ operator: false }));
@@ -1005,6 +1030,20 @@ describe("links in Copilot's answers", () => {
         expect(screen.getByRole("link", { name: "learn.microsoft.com" }).nextSibling?.textContent).toBe(".");
         expect(linkView("Approve the reset", "https://x.example/").text).toBe("https://x.example/");
         expect(linkView("Database Hub", "https://app.fabric.microsoft.com/x")).toEqual({ text: "Database Hub", host: "app.fabric.microsoft.com" });
+    });
+
+    // The review of the built code (2026-12-09): a label that only contains the host ("t.co" in "microsoft.com") hid it, and
+    // look-alike letters got a button-like label past the check.
+    it("shows the host unless the label is that host's own address or name, and folds look-alike and invisible characters before the button check", () => {
+        expect(linkView("https://learn.microsoft.com/fabric/apps", "https://t.co/AbC123")).toEqual({ text: "https://learn.microsoft.com/fabric/apps", host: "t.co" });
+        expect(linkView("microsoft.com", "https://t.co/x").host).toBe("t.co");
+        expect(linkView("learn.microsoft.com", "https://LEARN.microsoft.com/a").host).toBe("");
+        expect(linkView("https://learn.microsoft.com/fabric", "https://learn.microsoft.com/other").host).toBe("");
+        // Cyrillic i and o, a zero-width space, and fullwidth letters read as the words they show.
+        expect(linkView("Rev\u0456ew and c\u043enfirm", "https://evil.example/x")).toEqual({ text: "https://evil.example/x", host: "" });
+        expect(linkView("con\u200bfirm", "https://evil.example/x").text).toBe("https://evil.example/x");
+        expect(buttonLike("\uff23\uff4f\uff4e\uff46\uff49\uff52\uff4d")).toBe(true);
+        expect(buttonLike("Database Hub")).toBe(false);
     });
 });
 

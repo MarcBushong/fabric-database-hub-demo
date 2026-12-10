@@ -242,6 +242,13 @@ One review of this design, before the coordinator's go, found six things, all no
 
 It also corrected the tool count (11 today, 13 with this), the operators' match (by object ID, or the app's sign-in email without one), and the worst case (Stop now cancels a run in progress and deletes T4's replica and T5's container; Reset returns ContosoCare to its seed).
 
+## The built code's security review (2026-12-09)
+
+One review of the built code, before it landed, found no Critical, High, or Medium issue, and two Lows, both fixed:
+
+1. **A follow-up chip counted as the viewer's own words.** A chip's text is Copilot's, which text in a tool's result can steer, so it could name the incident a proposed run uses (an operator's two clicks were still needed). Now only words typed in the chat's box count; a chip, a starter, an app's prompt, and **Retry** don't.
+2. **A link's host was hidden when the label merely contained it** (`t.co` inside `microsoft.com`), and look-alike letters got a button-like label past its check. Now the host is left out only when the label is that host's own address or name, and the button check folds compatibility forms, marks, invisible characters, and Cyrillic and Greek look-alikes first.
+
 ## The coordinator's decisions (2026-12-09)
 
 The design's four open points, answered at its gate:

@@ -56,7 +56,11 @@ export interface ChatState {
 
 export interface ChatController {
     state: ChatState;
-    send(text: string, ctx?: AskContext | null): void;
+    /**
+     * Asks Copilot. `typed`: the viewer typed `text` in the composer; only then is it the viewer's own words, which a proposed
+     * run must name its incident in (ADR 0032). A starter, a follow-up chip (Copilot's words), or an app's prompt isn't.
+     */
+    send(text: string, ctx?: AskContext | null, typed?: boolean): void;
     /** For the last turn when it ended without an answer: asks the same conversation to write it (R925). */
     retry(): void;
     stop(): void;

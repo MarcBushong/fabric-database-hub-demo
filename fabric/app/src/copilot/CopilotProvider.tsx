@@ -520,15 +520,17 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
     );
 
     const send = useCallback(
-        (text: string, ctx?: AskContext | null) => {
+        (text: string, ctx?: AskContext | null, typed = false) => {
             const prompt = ctx ? contextPrompt({ ...ctx, prompt: text || ctx.prompt }) : text.trim();
             if (!prompt || busy || plan.ok === false) return;
             setAttached(null);
             const shown = (text || ctx?.prompt || (ctx?.title ? `Explain "${ctx.title}"` : prompt)).trim();
             dispatch({ type: "user", id: newId("u"), text: shown, from: ctx ? { title: ctx.title, page: ctx.page } : undefined, at: Date.now() });
             dispatch({ type: "assistant-start", id: newId("a"), at: Date.now() });
-            // The viewer's own words, never a visual's attached rows: a proposed run needs its incident named here (ADR 0032).
-            answerTurn.current = { ...answerTurn.current, viewerText: shown };
+            // The viewer's own words, typed in the composer: never a visual's attached rows, a starter, a follow-up chip, which
+            // Copilot wrote and text in a tool's result can steer, or an app's prompt. A proposed run needs its incident named
+            // here (ADR 0032; the review of the built code, 2026-12-09).
+            answerTurn.current = { ...answerTurn.current, viewerText: typed ? text.trim() : "" };
             deliver(prompt);
         },
         [busy, deliver, plan.ok],
