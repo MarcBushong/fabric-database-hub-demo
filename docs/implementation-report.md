@@ -10721,6 +10721,33 @@ New tests that fail without the change:
 - Azure Arc uploads the assessment weekly, so readings between two uploads repeat the same verdict. The trend changes at the read after an upload.
 - The live proof is a `migration_readiness` row from a Run all session's stop, with source `session` and that session's ID, and **Migration Readiness** in the model.
 
+#### (f) The sidecars' job minutes, measured (item 11a)
+
+**Work summary.** `docs/cost-management.md` gave Query Store's sidecars' extra job time as an estimate, "about 6 to 10 minutes longer". It now gives figures measured from recorded jobs:
+
+- **Read-only:** the owner's `aa-dbhub-control` job history (Jobs - List By Automation Account), then each job's stream (Job Stream - List By Job), with the Azure CLI's `az rest`, against the signed-in subscription. Nothing was changed. The sidecar phase runs from a job's first sidecar Run Command (`rca-<vm>-i01-`, then `s<NNNNN>`) to its next line; the evidence phase runs from its first RCA Run Command to the first sidecar.
+- **The owner's two 90-minute Run all sessions of 2026-12-04:**
+
+  | Job | Evidence (min) | Sidecars (min) | Job (min) |
+  |---|---|---|---|
+  | Session 1's start | | | 6.6 |
+  | Re-check 13:22 UTC | 3.6 | 4.5 | 8.3 |
+  | Re-check 13:52 | 2.9 | 5.2 | 8.4 |
+  | Stop 14:23 | 3.1 | 3.1 | 11.5 |
+  | Session 2's start, with the first stop's sidecars | | 6.3, with the acknowledgements | 13.2 |
+  | Re-check 15:33 | 3.5 | 4.7 | 8.5 |
+  | Re-check 16:02 | 3.8 | 5.0 | 8.9 |
+  | Stop 16:33 | 2.9 | 3.4 | 11.6 |
+
+- **What that comes to:** about 13 minutes of sidecars a session, and 6.3 more at the next start when a stop left sidecars on the VMs. The sessions' jobs took 34.8 and 42.2 minutes in all, under the 116 that the estimate counts as its ceiling.
+- **The Final tests' Run all of 2026-12-08** (its printed output, in that session's evidence) agrees: 4 and 5 minutes from each re-check's `RCA.EXPORT` line to its `RCA.SIDECAR.EXPORT` line.
+
+**Changed files.** `docs/cost-management.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** markdownlint found no issue. Documentation only, so no test changes.
+
+**Risks.** Two sessions on one environment, both on 2026-12-04: a session with more sidecars, or a slower Run Command, takes longer, up to the export's limits, which the estimate counts.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

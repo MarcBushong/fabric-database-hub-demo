@@ -15,6 +15,7 @@ All notable changes to this project are recorded here. The format follows [Keep 
 ### Changed
 
 - **Wave 2's data contract** ([ADR 0030's amendment](docs/adr/0030-insights-app-mission-control.md#amendment-2026-12-09-wave-2s-data-contract-feature-enhancements-2)): where the history keeps T4's and T5's faults, T2's migration readiness at every session, and the demo's own Azure costs, with their columns, before the code that writes them and the views that read them. The costs' part, approved with three conditions (the stop's read never delays its billable work, no subscription or tenant ID kept or printed, and each cost with its own currency), records each read and resource group in `cost_reads`, its window and its outcome, so a view tells a day that wasn't read from a day with no cost. Documentation only.
+- **The sidecars' job minutes, measured** (item 11a, [cost](docs/cost-management.md#the-session-control)): `docs/cost-management.md` gave Query Store's sidecars' extra job time as an estimate, "about 6 to 10 minutes longer". The owner's two Run all sessions of 2026-12-04, read from the session control's job streams, put it at about 13 minutes a 90-minute session (4.5 to 5.2 at each re-check and 3.1 to 3.4 at the stop), plus 6.3 at the next start when a stop left sidecars on the VMs; the sessions' jobs took 34.8 and 42.2 minutes in all, under the 116 the estimate counts. Documentation only.
 
 ### Fixed
 
