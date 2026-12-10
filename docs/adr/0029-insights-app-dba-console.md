@@ -89,3 +89,9 @@ Checked 2026-11-18.
 - [Database Hub overview](https://learn.microsoft.com/fabric/database/hub/overview)
 - [Manage and execute Fabric notebooks with public APIs](https://learn.microsoft.com/fabric/data-engineering/notebook-public-api) and [Job Scheduler - Run On Demand Item Job](https://learn.microsoft.com/rest/api/fabric/core/job-scheduler/run-on-demand-item-job)
 - [Fluent UI React v9](https://react.fluentui.dev/)
+
+## Amendment (2026-12-09): Ask's proposals reach Manage's dialog ([ADR 0032](0032-copilot-actions-and-incident-log.md))
+
+- **Manage's confirmation dialog is shared** with the card Copilot puts on screen in Ask: an operator's **Review and confirm** opens the same dialog, with the request in full, and **Confirm** sends it through the same function, checks, and fallback.
+- **`manageRequest` takes an `origin`,** `manage` or `ask`, which the app always sends: a label only, which changes no check. The control records `app/ask/<who>` for a proposal from Ask, and the function's log line has the verified caller's object ID, the origin, and the run.
+- **The incident log's functions** check callers with Manage's settings: a caller tied to this app reads, and an operator writes.
