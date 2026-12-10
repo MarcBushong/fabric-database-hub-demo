@@ -1,7 +1,7 @@
 // Wave 1's pages (ADR 0030) on the preview's sample session: Mission Control's map and numbers, the business lens, the
 // postmortem, the scoreboard, the replay's moment, the kiosk's keys, and the map without motion.
 
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 
 import type { QuerySpec } from "@/data/queries";
@@ -584,15 +584,32 @@ describe("Session replay", () => {
             const { setView, container } = renderWithApp(<ReplayPage />, { client: sampleClient(), view: { page: "replay", replay: 28 } });
             await screen.findByText("13:55", { selector: ".cr-time" }, { timeout: 15000 });
             const writes = () => setView.mock.calls.filter(([patch]) => "replay" in patch).length;
-            fireEvent.click(screen.getByRole("button", { name: "8×" }));
-            fireEvent.click(screen.getByRole("button", { name: "Play" }));
-            expect(screen.getByText("Playing at 8×.")).toBeInTheDocument();
-            // 10 steps of 87.5 ms each: WebKit refuses more than 100 address changes in 10 seconds.
-            await waitFor(() => expect((container.querySelector(".cr-time")?.textContent ?? "") >= "14:05").toBe(true), { timeout: 5000 });
-            expect(writes()).toBe(0);
-            fireEvent.click(screen.getByRole("button", { name: "Pause" }));
-            expect(screen.getByText(/^Paused at \d\d:\d\d UTC\.$/)).toBeInTheDocument();
-            await waitFor(() => expect(writes()).toBe(1), { timeout: 3000 });
+            const time = () => container.querySelector(".cr-time")?.textContent ?? "";
+            // From here the replay's steps and the address's delay run on fake timers, one step at a time, so a loaded machine
+            // can't make the steps outlast a wait (the coordinator's report, 2026-12-09: 13 s for ten 87.5 ms steps).
+            vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+            try {
+                fireEvent.click(screen.getByRole("button", { name: "8×" }));
+                fireEvent.click(screen.getByRole("button", { name: "Play" }));
+                expect(screen.getByText("Playing at 8×.")).toBeInTheDocument();
+                // 10 steps of 87.5 ms each: WebKit refuses more than 100 address changes in 10 seconds. Each step's render
+                // schedules the next, so each is advanced in its own act.
+                for (let step = 0; step < 10; step++) {
+                    await act(async () => {
+                        await vi.advanceTimersByTimeAsync(88);
+                    });
+                }
+                expect(time()).toBe("14:05");
+                expect(writes()).toBe(0);
+                fireEvent.click(screen.getByRole("button", { name: "Pause" }));
+                expect(screen.getByText(/^Paused at \d\d:\d\d UTC\.$/)).toBeInTheDocument();
+                await act(async () => {
+                    await vi.advanceTimersByTimeAsync(1000);
+                });
+                expect(writes()).toBe(1);
+            } finally {
+                vi.useRealTimers();
+            }
         },
         SLOW,
     );

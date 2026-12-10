@@ -11059,3 +11059,15 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 - The readiness reads match the model S2's 9c70ac62 adds (`Migration Readiness`). The cost queries follow ADR 0030's section 3, and S2's cost tables land with its W2-e build: until then, a deployed app's Costs page, and the summary's cost, say the model doesn't have the cost tables yet.
 - The live proof waits for those tables: the lens on the owner's environment first, then a net-new one a day after its session.
 - T4's and T5's strips read their latest capture's window, as their pages do, so an older session shows them as No data.
+
+#### (f) The replay's playback test, deterministic
+
+**Why.** The coordinator's report (2026-12-09): `mission.test.tsx`'s "plays back without writing the address at each step" failed twice in S1's run on a loaded PC. It waited 5 seconds on real timers for ten steps of 87.5 ms, which took 13 seconds there.
+
+**Work summary.** Once the session has loaded, the test runs the replay's steps and the address's delay on fake timers (`setTimeout` and `clearTimeout` only). It advances one step at a time, each in its own `act`, since each step's render schedules the next. Then it checks the exact moment reached (14:05), that no step wrote the address, and that pausing writes it once after the delay. The behavior it checks is unchanged.
+
+**Changed files.** `fabric/app/src/pages/mission.test.tsx`, and this report.
+
+**Validation.** `mission.test.tsx` passes, all 35 tests. The steps no longer depend on the machine's speed: only the session's first load waits on real time, as every page test's does.
+
+**Risks.** None: test only.
