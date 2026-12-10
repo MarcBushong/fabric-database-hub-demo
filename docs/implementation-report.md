@@ -11310,7 +11310,12 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 **Risks.**
 
 - The rule reads a read row's minutes as its own window, as the runner's rows do, so a row that read Query Store's intervals past its window trims nothing beyond it. Where nothing in the window read, the line stays: a real gap.
-- `run_dax` reads the table as it is, so a raw query still sees the old rows.
+- `run_dax` reads the table as it is, so a raw query still sees the old rows. The follow-up below tells Ask so.
+
+**Follow-up: Ask's guide** (the coordinator's, 2026-12-10, its own commit). The TMDL's description of RCA Query Coverage never reaches Ask: `build-model-guide.ts` leaves the sidecar's six tables out of `MODEL_GUIDE`, and Ask reads them in `SIDECAR_GUIDE`, which `src/copilot/sidecar-guide.ts` writes. So the one sentence went to that table's entry there, as a new optional `note` written after its columns: a no-read row that overlaps a row of the same target that read Query Store is an artifact of a history saved before 2026-12-10, the read covers the minutes they share, and Ask should prefer `explain_queries` for coverage. `npm run guide:build` regenerated `model-guide.generated.ts`, and `SIDECAR_GUIDE` is 4,449 characters, under its 5,000. The TMDL and `rca/history-tables.json` are unchanged.
+
+- **Changed files:** `fabric/app/src/copilot/sidecar-guide.ts`, `model-guide.generated.ts`, and `guide.test.ts`; the CHANGELOG; and this report.
+- **Validation:** a test in `guide.test.ts` checks the sentence on RCA Query Coverage's line and on no other; it fails on the old guide. `npm run verify`: 996 of 996 tests in 52 files, and the build. Pester's `Repo.NeutralWording.Tests.ps1`: 3 passed. markdownlint-cli2: 0 issues; gitleaks: no leaks.
 
 ### Feature Enhancements 2, S4: Ask proposes, an operator confirms; and the incident log (2026-12-09)
 

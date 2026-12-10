@@ -36,6 +36,8 @@ interface GuideTable {
     row: string;
     /** The columns to group or filter by, each with what its name doesn't say. */
     columns: ReadonlyArray<readonly [column: string, note?: string]>;
+    /** A sentence about the table's rows that a raw query of it needs, after its columns. */
+    note?: string;
 }
 
 /** Per sidecar table, what a row is and the columns the chat groups or filters by: no hidden column, and no number to sum. */
@@ -87,6 +89,7 @@ export const SIDECAR_GUIDE_TABLES: readonly GuideTable[] = [
             ["Pending To UTC"],
             ["Gaps", "one per line, each with why"],
         ],
+        note: "Where a row whose [Gaps] say no Query Store read of this target is recorded overlaps a row of the same target that read Query Store, the no-read row is an artifact of a history saved before 2026-12-10: the read covers the minutes they share, so prefer explain_queries for coverage.",
     },
     {
         model: "RCA Connections",
@@ -134,6 +137,6 @@ export function formatSidecarGuide(contract: HistoryContract, guide: readonly Gu
         "An interval counts for some minutes when it overlaps them. T3's top queries by CPU in them:",
         `EVALUATE TOPN ( 10, SUMMARIZECOLUMNS ( 'RCA Query Stats'[Query ID], 'RCA Query Stats'[Module], TREATAS ( { "T3" }, 'Target'[Target Key] ), FILTER ( ALL ( 'RCA Query Stats'[Interval Start UTC], 'RCA Query Stats'[Interval End UTC] ), 'RCA Query Stats'[Interval Start UTC] < <to> && 'RCA Query Stats'[Interval End UTC] > <from> ), "CpuMs", [Query CPU (ms)], "Executions", [Query Executions] ), [CpuMs], DESC )`,
         "Columns to group or filter by:",
-        ...guide.map((g) => `- '${g.model}', ${g.row}: ${g.columns.map(([c, note]) => `[${c}]${note ? ` (${note})` : ""}`).join(", ")}.`),
+        ...guide.map((g) => `- '${g.model}', ${g.row}: ${g.columns.map(([c, note]) => `[${c}]${note ? ` (${note})` : ""}`).join(", ")}.${g.note ? ` ${g.note}` : ""}`),
     ].join("\n");
 }

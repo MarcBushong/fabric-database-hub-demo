@@ -86,6 +86,14 @@ describe("the model guide", () => {
         expect(() => formatSidecarGuide(changed)).toThrow(/doesn't match rca\/history-tables\.json/);
     });
 
+    // The follow-up of 8995836d: loadSidecar trims an older history's no-read coverage rows, but run_dax reads the table as it is.
+    it("tells the chat, on RCA Query Coverage's line, that an older history's no-read row over a read's minutes is an artifact", () => {
+        const lines = SIDECAR_GUIDE.split("\n");
+        const coverage = lines.find((l) => l.startsWith("- 'RCA Query Coverage', "))!;
+        expect(coverage).toMatch(/\(one per line, each with why\)\. Where a row whose \[Gaps\] say no Query Store read .* is an artifact of a history saved before 2026-12-10: the read covers the minutes they share, so prefer explain_queries for coverage\.$/);
+        expect(lines.filter((l) => l.includes("artifact"))).toEqual([coverage]);
+    });
+
     it("names the model's tables, measures, and target keys exactly as DAX needs them", () => {
         for (const name of ["'Telemetry Snapshots'[Bucket UTC]", "[CPU (%)]", "[Wait Time (s)]", "'Validation Results'", "{ \"T4\", \"T4 · Azure Database for PostgreSQL\""]) {
             expect(MODEL_GUIDE).toContain(name);
