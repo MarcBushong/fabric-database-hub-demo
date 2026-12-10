@@ -138,6 +138,8 @@ function Invoke-DemoHistorySnapshotRun {
        and evidence (rca.sidecar), and its Warning makes a Pass a Warning too.
        T2's migration readiness (2026-12-09, item 10), read then, goes with the run as MIGRATION_READINESS for a copy of
        the notebook that declares it (Add-DemoMigrationReadinessParameter; the record's evidence migrationReadiness).
+       So do the demo's Azure costs (2026-12-09, W2-e), read then, as AZURE_COSTS, and -CostEstimate, this run's estimate
+       at list price, as COST_ESTIMATE (Add-DemoAzureCostParameter; the record's evidence azureCosts).
     4. The refresh (Find-DemoSemanticModel, Invoke-DemoSemanticModelRefresh with -TableRetryMinutes 0, at most
        -RefreshTimeoutSeconds): Direct Lake framing, so the report shows the new rows now. Pass (Saved) when it passed;
        otherwise a Warning (SavedNotRefreshed): the snapshots are saved, and Direct Lake picks them up by itself (Keep
@@ -161,6 +163,11 @@ function Invoke-DemoHistorySnapshotRun {
 
         [AllowEmptyString()]
         [string] $ProgressPath = '',
+
+        # This run's estimate at list price as COST_ESTIMATE (W2-e, 2026-12-09; ConvertTo-DemoCostEstimateParameter); ''
+        # sends none.
+        [AllowEmptyString()]
+        [string] $CostEstimate = '',
 
         [ValidateRange(1, 60)]
         [int] $TimeoutMinutes = 10,
@@ -258,6 +265,10 @@ function Invoke-DemoHistorySnapshotRun {
     # it: the history keeps one reading per save (migration_readiness).
     $readiness = Add-DemoMigrationReadinessParameter -Config $Config -Parameter $Parameter -WorkspaceId $workspaceId -Token $token -Source 'deploy'
     $evidence['migrationReadiness'] = [ordered]@{ sent = [bool]$readiness.Sent; status = [string]$readiness.Status; note = [string]$readiness.Note }
+    # The demo's Azure costs (W2-e, 2026-12-09), read now, as AZURE_COSTS, and this run's estimate at list price as
+    # COST_ESTIMATE, for a copy of the notebook that knows them: cost_reads, azure_costs, and cost_estimates.
+    $costs = Add-DemoAzureCostParameter -Config $Config -Parameter $Parameter -WorkspaceId $workspaceId -Token $token -Source 'deploy' -Estimate $CostEstimate
+    $evidence['azureCosts'] = [ordered]@{ sent = [bool]$costs.Sent; estimate = [bool]$costs.Estimate; reads = @($costs.Reads); note = [string]$costs.Note }
     $export = Invoke-DemoRcaScriptExport -Config $Config -CheckPrefix DEPLOY
     $sidecar = Invoke-DemoRcaSidecarFetch -Config $Config -CheckPrefix DEPLOY -Runs 3
     $rcaRun = $null
@@ -534,7 +545,9 @@ function Invoke-DemoHistorySnapshotStep {
     $modelChecked = @($Result | Where-Object { $null -ne $_ -and [string]$_.checkId -like 'FABRIC.SEMANTICMODEL.*' }).Count -gt 0
     try {
         Set-DemoProgressStep -Path $ProgressPath -Id $rowId -State 'Running' -Message ('{0} runs once, analyze-only (CONFIRM false: no activity request), and saves the last {1} minutes to the lakehouse; Spark''s start and the analysis take about 2 to 5 minutes, at most {2} here. Then the history model is refreshed. It doesn''t block DONE.' -f $script:HistorySnapshotNotebook, $WindowMinutes, $TimeoutMinutes)
-        $answer = Invoke-DemoHistorySnapshotRun -Config $Config -Parameter $parameters -ActivityProfile $ActivityProfile -ModelCheckedBefore:$modelChecked -ProgressPath $ProgressPath -TimeoutMinutes $TimeoutMinutes -RefreshTimeoutSeconds $RefreshTimeoutSeconds -PollSeconds $PollSeconds
+        # The estimate at list price that this run's preflight made, for cost_estimates (W2-e, 2026-12-09).
+        $costEstimate = ConvertTo-DemoCostEstimateParameter -Result $Result
+        $answer = Invoke-DemoHistorySnapshotRun -Config $Config -Parameter $parameters -ActivityProfile $ActivityProfile -ModelCheckedBefore:$modelChecked -ProgressPath $ProgressPath -CostEstimate $costEstimate -TimeoutMinutes $TimeoutMinutes -RefreshTimeoutSeconds $RefreshTimeoutSeconds -PollSeconds $PollSeconds
     }
     catch {
         # A stop of the run goes through; anything else is this step's own failure, which never blocks DONE.
@@ -558,6 +571,8 @@ function Invoke-DemoHistorySnapshotStep {
     $sent['RCA_EVIDENCE_FILE'] = if ($parameters.Contains('RCA_EVIDENCE_FILE')) { 'sent' } else { '' }
     $sent['RCA_SIDECAR_FILE'] = if ($parameters.Contains('RCA_SIDECAR_FILE')) { 'sent' } else { '' }
     $sent['MIGRATION_READINESS'] = if ($parameters.Contains('MIGRATION_READINESS')) { 'sent' } else { '' }
+    $sent['AZURE_COSTS'] = if ($parameters.Contains('AZURE_COSTS')) { 'sent' } else { '' }
+    $sent['COST_ESTIMATE'] = if ($parameters.Contains('COST_ESTIMATE')) { 'sent' } else { '' }
     $item = & $record $answer
     $state = switch ([string]$item.status) {
         'Pass' { 'Done' }

@@ -13148,9 +13148,299 @@ function Write-DbHubStopStatus {
     }
     # T2's migration readiness at each session's stop (item 10, 2026-12-09), after the stop's billable work, for the history.
     $status['t2Migration'] = Read-DbHubT2Migration -Context $Context -SessionId $session
+    # The demo resource group's Azure costs (W2-e, 2026-12-09): last, within about 90 seconds, its rows in bundles of the metrics
+    # secret, and their pointer here.
+    $status['costs'] = Read-DbHubAzureCost -Context $Context -SessionId $session
     $null = Write-DbHubSessionStatus -Context $Context -Status $status
 }
 
+# W2-e (2026-12-09; ADR 0030's amendment, section 3): the demo resource group's actual costs, daily, by resource and service.
+# Capacities that aren't the demo's are never kept, nor any ID: a row keeps its resource group, type, and name only.
+$script:DbHubCostSkippedTypes = @('microsoft.fabric/capacities', 'microsoft.powerbidedicated/capacities')
+$script:DbHubCostBundleChars = 23000
+$script:DbHubCostDocumentBytes = 60000
+
+function ConvertTo-DbHubCostResource {
+    # A Cost Management ResourceId as its resource group, type (<provider>/<type>[/<child type>...]), and name
+    # (<name>[/<child name>...]), lowercase, without the subscription. Empty parts for what isn't a resource ID, or holds
+    # characters a resource name can't. Pure.
+    param(
+        [AllowEmptyString()]
+        [string] $ResourceId = ''
+    )
+
+    $empty = [pscustomobject]@{ Group = ''; Type = ''; Name = '' }
+    $match = [regex]::Match($ResourceId.ToLowerInvariant(), '^/subscriptions/[^/]+/resourcegroups/([a-z0-9._()-]{1,90})/providers/([a-z0-9.]{1,80})/(.+)$')
+    if (-not $match.Success) {
+        return $empty
+    }
+    $segments = $match.Groups[3].Value.Split('/')
+    if ($segments.Count % 2 -ne 0) {
+        return $empty
+    }
+    $types = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $names = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    for ($index = 0; $index -lt $segments.Count; $index += 2) {
+        $types.Add($segments[$index])
+        $names.Add($segments[$index + 1])
+    }
+    $type = '{0}/{1}' -f $match.Groups[2].Value, ($types -join '/')
+    $name = $names -join '/'
+    if ($type -notmatch '^[a-z0-9.]+(/[a-z0-9]+){1,4}$' -or $name -notmatch '^[a-z0-9._()-]{1,260}(/[a-z0-9._()-]{1,260}){0,3}$') {
+        return [pscustomobject]@{ Group = $match.Groups[1].Value; Type = ''; Name = '' }
+    }
+    return [pscustomobject]@{ Group = $match.Groups[1].Value; Type = $type; Name = $name }
+}
+
+function ConvertTo-DbHubCostRead {
+    # One read's rows, dictionary-coded, from Cost Management's columns and rows (Query - Usage): resources ([type, name])
+    # and services and currencies listed once, then one row per day, resource, and service: [yyyymmdd, resource, service,
+    # currency, cost, costUsd or null]. The skipped capacities are left out. Returns the read's members and its row count.
+    # Pure.
+    param(
+        [AllowEmptyCollection()]
+        [object[]] $Columns = @(),
+
+        [AllowEmptyCollection()]
+        [object[]] $Rows = @()
+    )
+
+    $names = @($Columns | ForEach-Object { [string](Get-DbHubMember -InputObject $_ -Name 'name') })
+    $costAt = [array]::IndexOf($names, 'Cost')
+    if ($costAt -lt 0) {
+        $costAt = [array]::IndexOf($names, 'PreTaxCost')
+    }
+    $usdAt = [array]::IndexOf($names, 'CostUSD')
+    $dayAt = [array]::IndexOf($names, 'UsageDate')
+    $idAt = [array]::IndexOf($names, 'ResourceId')
+    $serviceAt = [array]::IndexOf($names, 'ServiceName')
+    $currencyAt = [array]::IndexOf($names, 'Currency')
+    $resources = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    $resourceIndex = @{}
+    $services = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $currencies = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    $coded = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    if ($costAt -lt 0 -or $dayAt -lt 0) {
+        return [pscustomobject]@{ Resources = @(); Services = @(); Currencies = @(); Rows = @() }
+    }
+    $needed = (@($costAt, $usdAt, $dayAt, $idAt, $serviceAt, $currencyAt) | Measure-Object -Maximum).Maximum
+    foreach ($row in $Rows) {
+        $values = @($row)
+        if ($values.Count -le $needed) {
+            continue
+        }
+        $day = [string]$values[$dayAt]
+        if ($day -notmatch '^20[0-9]{6}$') {
+            continue
+        }
+        $resource = ConvertTo-DbHubCostResource -ResourceId $(if ($idAt -ge 0) { [string]$values[$idAt] } else { '' })
+        if ($script:DbHubCostSkippedTypes -contains $resource.Type) {
+            continue
+        }
+        $key = '{0}|{1}' -f $resource.Type, $resource.Name
+        if (-not $resourceIndex.ContainsKey($key)) {
+            $resourceIndex[$key] = $resources.Count
+            $resources.Add(@($resource.Type, $resource.Name))
+        }
+        $service = if ($serviceAt -ge 0) { [string]$values[$serviceAt] } else { '' }
+        if ($service -notmatch '^[A-Za-z0-9 .,&()/+-]{0,100}$') {
+            $service = ''
+        }
+        if (-not $services.Contains($service)) {
+            $services.Add($service)
+        }
+        $currency = if ($currencyAt -ge 0) { ([string]$values[$currencyAt]).ToUpperInvariant() } else { '' }
+        if ($currency -notmatch '^[A-Z]{3}$') {
+            $currency = ''
+        }
+        if (-not $currencies.Contains($currency)) {
+            $currencies.Add($currency)
+        }
+        $usd = $null
+        if ($usdAt -ge 0 -and $null -ne $values[$usdAt]) {
+            $usd = [System.Math]::Round([double]$values[$usdAt], 6)
+        }
+        $coded.Add(@([int]$day, [int]$resourceIndex[$key], [int]$services.IndexOf($service), [int]$currencies.IndexOf($currency), [System.Math]::Round([double]$values[$costAt], 6), $usd))
+    }
+    return [pscustomobject]@{ Resources = $resources.ToArray(); Services = $services.ToArray(); Currencies = $currencies.ToArray(); Rows = $coded.ToArray() }
+}
+
+function Read-DbHubAzureCost {
+    <#
+    .SYNOPSIS
+    The demo resource group's actual costs at a session's stop (W2-e, 2026-12-09; ADR 0030's amendment, section 3), after
+    the stop's billable work: Cost Management's Query API (Query - Usage), ActualCost, daily, from midnight UTC 31 days
+    before today until now, grouped by ResourceId and ServiceName, with Cost and CostUSD (PreTaxCost when the offer answers
+    400 to them). Every request, its pages (at most 5) and one try again after a 429 included, ends within -BudgetSeconds
+    (about 90): what's left then is TimedOut, recorded as a refused read is, and the stop goes on. The rows, without any ID
+    (the resource group, type, and name only), go into bundles of the metrics secret, earlier versions as the
+    RCA's are, gzip and base64 in ContosoCare.CostBundle documents of at most 23,000 characters, at most 3; the oldest days
+    are dropped to fit, and the read's window says so. Returns the stopped status's costs member: version 1, status (Read,
+    NotGranted, TimedOut, Unsupported, or Failed), readAtUtc, resourceGroup, fromDate, toDate, rows, bundles (their version
+    IDs), sha256 (of the bundles' text), and message, never Azure's error text. Never throws.
+    https://learn.microsoft.com/rest/api/cost-management/query/usage
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Context,
+
+        [AllowEmptyString()]
+        [string] $SessionId = '',
+
+        [ValidateRange(10, 300)]
+        [int] $BudgetSeconds = 90
+    )
+
+    $settings = $Context.Settings
+    $now = Get-DbHubUtcNow
+    $deadline = $now.AddSeconds($BudgetSeconds)
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    $today = [datetime]::SpecifyKind($now.Date, [System.DateTimeKind]::Utc)
+    $pointer = [ordered]@{ version = 1; status = 'Failed'; readAtUtc = (ConvertTo-DbHubTimeText -Value $now); resourceGroup = ([string]$settings.demoResourceGroup).ToLowerInvariant(); fromDate = $today.AddDays(-31).ToString('yyyy-MM-dd', $culture); toDate = $today.ToString('yyyy-MM-dd', $culture); rows = 0; bundles = @(); sha256 = ''; message = '' }
+    $say = {
+        param([string] $Status, [string] $Message)
+        $pointer['status'] = $Status
+        $pointer['message'] = $Message
+        Write-DbHubLog -Context $Context -Message ('Azure costs for the history: {0}' -f $Message)
+        return $pointer
+    }
+    try {
+        $version = Get-DbHubApiVersion -Settings $settings -Type 'Microsoft.CostManagement/query'
+        $path = '{0}/providers/Microsoft.CostManagement/query' -f (Get-DbHubDemoPath -Settings $settings)
+        $prefix = '/subscriptions/{0}/' -f [string]$settings.subscriptionId
+        $grouping = @([ordered]@{ type = 'Dimension'; name = 'ResourceId' }, [ordered]@{ type = 'Dimension'; name = 'ServiceName' })
+        $aggregations = @(
+            [ordered]@{ totalCost = [ordered]@{ name = 'Cost'; function = 'Sum' }; totalCostUSD = [ordered]@{ name = 'CostUSD'; function = 'Sum' } }
+            [ordered]@{ totalCost = [ordered]@{ name = 'PreTaxCost'; function = 'Sum' } }
+        )
+        $columns = @()
+        $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
+        $read = $false
+        foreach ($aggregation in $aggregations) {
+            $body = [ordered]@{
+                type       = 'ActualCost'
+                timeframe  = 'Custom'
+                timePeriod = [ordered]@{ from = ('{0}T00:00:00Z' -f $pointer['fromDate']); to = $pointer['readAtUtc'] }
+                dataset    = [ordered]@{ granularity = 'Daily'; aggregation = $aggregation; grouping = $grouping }
+            }
+            $next = $path
+            $pages = 0
+            $retried = $false
+            $refused = $false
+            $rows.Clear()
+            while ($next -and $pages -lt 5) {
+                $remaining = ($deadline - (Get-DbHubUtcNow)).TotalSeconds
+                if ($remaining -lt 5) {
+                    return (& $say 'TimedOut' ('not read within its {0} seconds, so the stop went on without them; the next read takes the same days' -f $BudgetSeconds))
+                }
+                $answer = Invoke-DbHubArm -Context $Context -Method POST -Path $next -ApiVersion $version -Body $body -TimeoutSec ([int][System.Math]::Max(5, [System.Math]::Min(30, [System.Math]::Floor($remaining)))) -Attempts 1
+                if ($answer.StatusCode -eq 429 -and -not $retried -and ($deadline - (Get-DbHubUtcNow)).TotalSeconds -gt 25) {
+                    $retried = $true
+                    Start-Sleep -Seconds 15
+                    continue
+                }
+                if ($answer.StatusCode -in 401, 403) {
+                    return (& $say 'NotGranted' 'the session control''s role can''t read them yet (Microsoft.CostManagement/query/read); deploy.ps1 and stop-demo.ps1 -SaveHistory read them with your sign-in until an Owner runs ./scripts/grant-safety-stop.ps1 once')
+                }
+                # A second 429, or no answer at all (0: the request timed out or couldn't be sent).
+                if ($answer.StatusCode -in 0, 429) {
+                    return (& $say 'TimedOut' ('Cost Management didn''t answer within its {0} seconds, so the stop went on without them; the next read takes the same days' -f $BudgetSeconds))
+                }
+                if ($answer.StatusCode -eq 400 -and $pages -eq 0) {
+                    $refused = $true
+                    break
+                }
+                if ($answer.StatusCode -in 400, 404, 422) {
+                    return (& $say 'Unsupported' ('Cost Management has no data for this subscription or its offer yet (HTTP {0}); a subscription less than 48 hours old has none' -f $answer.StatusCode))
+                }
+                if ($answer.StatusCode -ne 200) {
+                    return (& $say 'Failed' ('Cost Management answered HTTP {0}; the next read takes the same days' -f $answer.StatusCode))
+                }
+                $properties = Get-DbHubMember -InputObject $answer.Body -Name 'properties'
+                if ($pages -eq 0) {
+                    $columns = @(Get-DbHubMember -InputObject $properties -Name 'columns')
+                }
+                foreach ($row in @(Get-DbHubMember -InputObject $properties -Name 'rows')) {
+                    if ($null -ne $row) {
+                        $rows.Add($row)
+                    }
+                }
+                $pages++
+                $link = [string](Get-DbHubMember -InputObject $properties -Name 'nextLink')
+                $next = ''
+                if ($link) {
+                    # The next page is the same query at nextLink, with its own api-version, which Invoke-DbHubArm adds back.
+                    $relative = $link
+                    if ($relative.StartsWith($script:DbHubArmRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $relative = $relative.Substring($script:DbHubArmRoot.Length)
+                    }
+                    $relative = $relative -replace '([?&])api-version=[^&]*&?', '$1'
+                    $relative = $relative.TrimEnd('&', '?')
+                    if ($relative.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase)) {
+                        $next = $relative
+                    }
+                }
+            }
+            if (-not $refused) {
+                $read = $true
+                break
+            }
+        }
+        if (-not $read) {
+            return (& $say 'Unsupported' 'Cost Management refused the query''s cost columns for this subscription''s offer (HTTP 400)')
+        }
+        $coded = ConvertTo-DbHubCostRead -Columns $columns -Rows $rows.ToArray()
+        $document = [ordered]@{ version = 1; source = 'session'; sessionId = $SessionId; reads = @([ordered]@{ resourceGroup = $pointer['resourceGroup']; readAtUtc = $pointer['readAtUtc']; fromDate = $pointer['fromDate']; toDate = $pointer['toDate']; outcome = 'Read'; resources = $coded.Resources; services = $coded.Services; currencies = $coded.Currencies; rows = $coded.Rows }) }
+        $json = ConvertTo-Json -InputObject $document -Depth 8 -Compress
+        # The oldest days go first while the document is larger than the activity notebook's parameter takes.
+        $kept = @($coded.Rows)
+        while ([System.Text.Encoding]::UTF8.GetByteCount($json) -gt $script:DbHubCostDocumentBytes -and $kept.Count -gt 0) {
+            $oldest = ($kept | ForEach-Object { [int]$_[0] } | Measure-Object -Minimum).Minimum
+            $kept = @($kept | Where-Object { [int]$_[0] -ne $oldest })
+            $first = [datetime]::ParseExact([string]($oldest), 'yyyyMMdd', $culture).AddDays(1)
+            $pointer['fromDate'] = $first.ToString('yyyy-MM-dd', $culture)
+            $document['reads'][0]['fromDate'] = $pointer['fromDate']
+            $document['reads'][0]['rows'] = $kept
+            $json = ConvertTo-Json -InputObject $document -Depth 8 -Compress
+        }
+        $pointer['rows'] = $kept.Count
+        if ($kept.Count -eq 0) {
+            return (& $say 'Read' 'no cost in the days read')
+        }
+        $buffer = New-Object -TypeName 'System.IO.MemoryStream'
+        $zip = New-Object -TypeName 'System.IO.Compression.GZipStream' -ArgumentList $buffer, ([System.IO.Compression.CompressionMode]::Compress)
+        $bytes = [System.Text.Encoding]::UTF8.GetBytes($json)
+        $zip.Write($bytes, 0, $bytes.Length)
+        $zip.Dispose()
+        $text = [System.Convert]::ToBase64String($buffer.ToArray())
+        $sha = [System.Security.Cryptography.SHA256]::Create()
+        $pointer['sha256'] = (($sha.ComputeHash([System.Text.Encoding]::ASCII.GetBytes($text)) | ForEach-Object { $_.ToString('x2') }) -join '')
+        $sha.Dispose()
+        $parts = [int][System.Math]::Ceiling($text.Length / [double]$script:DbHubCostBundleChars)
+        if ($parts -gt 3) {
+            return (& $say 'Failed' ('{0} rows don''t fit 3 bundles; the next read takes the same days' -f $kept.Count))
+        }
+        $name = [string](Get-DbHubMember -InputObject $settings -Name 'metricsName')
+        if (-not $name) {
+            $name = 'dbhub-session-metrics'
+        }
+        $versions = New-Object -TypeName 'System.Collections.Generic.List[string]'
+        for ($part = 0; $part -lt $parts; $part++) {
+            $chunk = $text.Substring($part * $script:DbHubCostBundleChars, [System.Math]::Min($script:DbHubCostBundleChars, $text.Length - $part * $script:DbHubCostBundleChars))
+            $bundle = ConvertTo-Json -InputObject ([ordered]@{ kind = 'ContosoCare.CostBundle'; version = 1; sessionId = $SessionId; part = $part + 1; parts = $parts; sha256 = $pointer['sha256']; data = $chunk }) -Compress
+            $written = Set-DbHubVaultSecret -Context $Context -Name $name -Value $bundle -Tags @{ sessionId = $SessionId; kind = 'costs' }
+            if (-not $written.Ok -or $written.Version -notmatch '^[0-9a-f]{32}$') {
+                return (& $say 'Failed' ('its bundle couldn''t be written to the control vault (HTTP {0})' -f $written.StatusCode))
+            }
+            $versions.Add($written.Version)
+        }
+        $pointer['bundles'] = $versions.ToArray()
+        return (& $say 'Read' ('{0} rows from {1} to {2}, in {3} bundle(s)' -f $kept.Count, $pointer['fromDate'], $pointer['toDate'], $parts))
+    }
+    catch {
+        return (& $say 'Failed' ('the read stopped ({0})' -f $_.Exception.GetType().Name))
+    }
+}
 $script:DbHubT2MigrationTargets = @('azureSqlManagedInstance', 'azureSqlVirtualMachine', 'azureSqlDatabase')
 
 function Read-DbHubT2Migration {

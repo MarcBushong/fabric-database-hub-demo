@@ -476,7 +476,8 @@ function Save-DemoFabricHistory {
     (2026-11-23, -RcaSidecar) go with the run as RCA_SIDECAR_FILE, for a copy of the notebook that declares it; the caller
     reads what came of them in -RcaSidecar and says so in STOP.RCA.SIDECAR. T2's migration readiness (2026-12-09, item 10) is
     read then, and goes as MIGRATION_READINESS to a copy of the notebook that declares it (Add-DemoMigrationReadinessParameter;
-    the evidence's migrationReadiness says whether). Returns Result,
+    the evidence's migrationReadiness says whether); so do the demo's Azure costs (2026-12-09, W2-e), as AZURE_COSTS
+    (Add-DemoAzureCostParameter; the evidence's azureCosts), read after the stop's billable work. Returns Result,
     StillRunning (the run hadn't finished when the wait ended, so the capacity mustn't be paused under it),
     PostgresDropped, CosmosDropped, RcaSaved (the evidence was passed, the run completed, and the notebook wrote it), and
     RcaNote (why not).
@@ -599,6 +600,8 @@ function Save-DemoFabricHistory {
     # T2's migration readiness (item 10, 2026-12-09), read now with your sign-in, for a copy of the notebook that knows
     # MIGRATION_READINESS: the history keeps one reading per save.
     $readiness = Add-DemoMigrationReadinessParameter -Config $Config -Parameter $parameters -WorkspaceId ([string](Get-DemoMemberValue -InputObject $resolved['fabric'] -Name 'workspaceId')) -Token $token -Source 'stop'
+    # The demo's Azure costs (W2-e, 2026-12-09), the same way, as AZURE_COSTS: cost_reads and azure_costs.
+    $costs = Add-DemoAzureCostParameter -Config $Config -Parameter $parameters -WorkspaceId ([string](Get-DemoMemberValue -InputObject $resolved['fabric'] -Name 'workspaceId')) -Token $token -Source 'stop'
     $rcaRun = Invoke-DemoRcaNotebookRun -Config $resolved -Parameter $parameters -Token $token -Evidence $RcaEvidence -TimeoutMinutes $TimeoutMinutes -Sidecar $RcaSidecar
     $run = $rcaRun.Run
     $jobStatus = [string](Get-DemoMemberValue -InputObject $run.evidence -Name 'status')
@@ -611,6 +614,7 @@ function Save-DemoFabricHistory {
         $evidence['cosmosMetrics'] = 'withheld'
     }
     $evidence['migrationReadiness'] = [ordered]@{ sent = [bool]$readiness.Sent; status = [string]$readiness.Status; note = [string]$readiness.Note }
+    $evidence['azureCosts'] = [ordered]@{ sent = [bool]$costs.Sent; reads = @($costs.Reads); note = [string]$costs.Note }
     # The RCA evidence that wasn't passed: a copy of the notebook from before the Incident RCA, or a file that couldn't be
     # staged. The documents' list is kept for the next save (STOP.RCA.PENDING).
     $rcaWithheld = if ($RcaEvidence -and -not $rcaRun.RcaSent) { [string]$rcaRun.RcaNote } else { '' }

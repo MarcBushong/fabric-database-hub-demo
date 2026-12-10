@@ -759,6 +759,12 @@ function Get-DemoCostEstimate {
     # didn't assume.
     $evidence['lightUseMonthly'] = $lightUseMonthly
     $evidence['monthlyWorstCase'] = [System.Math]::Round($lightUseMonthly + [double]$t4WorstCase, 2)
+    # The rest of the estimate's figures (W2-e, 2026-12-09): deploy.ps1's history snapshot keeps them in cost_estimates.
+    $evidence['sessionHours'] = $DemoHours
+    $evidence['sessionCost'] = $sessionCost
+    $evidence['hourlyRunning'] = $hourlyRunning
+    $evidence['idleMonthly'] = $idleMonthly
+    $evidence['pricesOn'] = [System.DateTime]::UtcNow.ToString('yyyy-MM-dd', [System.Globalization.CultureInfo]::InvariantCulture)
     $evidence['bastionHours'] = $BastionHours
     if ($defenderIncluded) {
         $evidence['defenderSession'] = $defenderSession

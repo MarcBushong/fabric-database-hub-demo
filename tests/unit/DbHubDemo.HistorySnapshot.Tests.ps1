@@ -156,6 +156,9 @@ Describe 'Invoke-DemoHistorySnapshotStep (2026-11-06)' {
         # T2's migration readiness (item 10, 2026-12-09): a read that didn't work, unless a test says otherwise.
         $script:readiness = [ordered]@{ version = 1; source = 'deploy'; sessionId = ''; status = 'Failed'; readAtUtc = '2026-12-09T16:00:00Z' }
         Mock -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -MockWith { $script:readiness }
+        # The demo's Azure costs (W2-e, 2026-12-09): nothing read, unless a test says otherwise.
+        $script:azureCosts = [pscustomobject]@{ Json = ''; Reads = @() }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -MockWith { $script:azureCosts }
 
         $script:progress = Join-Path -Path $TestDrive -ChildPath ('progress-' + [guid]::NewGuid().ToString('N') + '.json')
         InModuleScope DbHubDemo -Parameters @{ Path = $script:progress } { Initialize-DemoProgress -Path $Path -Model (New-DemoProgressModel -Catalog (Get-DemoProgressCatalog)) -Confirm:$false }
@@ -246,6 +249,37 @@ Describe 'Invoke-DemoHistorySnapshotStep (2026-11-06)' {
         $record.evidence.parameters.MIGRATION_READINESS | Should -Be ''
         $record.evidence.migrationReadiness.status | Should -Be 'Failed'
         Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 2 -Exactly -ParameterFilter { $Parameter -eq 'MIGRATION_READINESS' }
+        @($script:warned).Count | Should -Be 0
+    }
+    It 'sends the demo''s Azure costs, read at the snapshot, as AZURE_COSTS, and preflight''s estimate as COST_ESTIMATE, to a copy of the notebook that knows them (W2-e, 2026-12-09)' {
+        $script:azureCosts = [pscustomobject]@{ Json = '{"version":1,"source":"deploy","sessionId":"","reads":[]}'; Reads = @([pscustomobject]@{ ResourceGroup = 'rg-dbhub-demo'; Outcome = 'Read'; Rows = 12 }, [pscustomobject]@{ ResourceGroup = 'rg-dbhub-control'; Outcome = 'NotGranted'; Rows = 0 }) }
+        $script:knows = $true
+        Mock -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -MockWith { [pscustomobject]@{ Known = $true; Has = $script:knows; Error = '' } }
+        $estimate = New-DemoResult -CheckId 'PREFLIGHT.COST.SESSION' -Area 'preflight' -Target 'subscription' -Status 'Pass' -Message 'estimate' -Evidence @{ profile = 'standard'; location = 'eastus2'; currency = 'USD'; pricesOn = '2026-12-09'; sessionHours = 4; sessionCost = 6.4; hourlyRunning = 1.6; idleMonthly = 55.5; lightUseMonthly = 120.25; monthlyWorstCase = 900; defenderIncluded = $true }
+        $record = & $script:invoke @{ Result = @($script:done) + @($estimate) }
+        $record.status | Should -Be 'Pass'
+        $record.evidence.parameters.AZURE_COSTS | Should -Be 'sent'
+        $record.evidence.parameters.COST_ESTIMATE | Should -Be 'sent'
+        $record.evidence.azureCosts.sent | Should -BeTrue
+        $record.evidence.azureCosts.estimate | Should -BeTrue
+        @($record.evidence.azureCosts.reads | ForEach-Object { '{0}={1}' -f $_['resourceGroup'], $_['outcome'] }) | Should -Be @('rg-dbhub-demo=Read', 'rg-dbhub-control=NotGranted')
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -Times 1 -Exactly -ParameterFilter { $Source -eq 'deploy' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 1 -Exactly -ParameterFilter {
+            $sent = $Parameter['COST_ESTIMATE'] | ConvertFrom-Json
+            $Parameter['AZURE_COSTS'] -match '"source":"deploy"' -and $sent.sessionCost -eq 6.4 -and $sent.region -eq 'eastus2' -and $Parameter['COST_ESTIMATE'] -match '"estimatedAtUtc":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"'
+        }
+        # A run without preflight's estimate sends the costs alone.
+        $record = & $script:invoke
+        $record.evidence.parameters.AZURE_COSTS | Should -Be 'sent'
+        $record.evidence.parameters.COST_ESTIMATE | Should -Be ''
+        # A copy of the notebook from before them: nothing read or sent, said in the evidence only, and the run goes on.
+        $script:knows = $false
+        $record = & $script:invoke @{ Result = @($script:done) + @($estimate) }
+        $record.status | Should -Be 'Pass'
+        $record.evidence.parameters.AZURE_COSTS | Should -Be ''
+        $record.evidence.parameters.COST_ESTIMATE | Should -Be ''
+        $record.evidence.azureCosts.note | Should -Match 'from before the Azure costs in the history \(2026-12-09\)'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -Times 2 -Exactly
         @($script:warned).Count | Should -Be 0
     }
     It 'says the earlier measure check came before this snapshot, and what stays blank with the baseline profile' {
@@ -1065,4 +1099,121 @@ Describe 'T2''s migration readiness for the history''s saves (item 10, 2026-12-0
         $reading['status'] | Should -Be 'Failed'
         (ConvertTo-Json -InputObject $reading -Compress) | Should -Not -Match 'AuthorizationFailed|11111111'
     }
+}
+
+Describe 'The demo''s Azure costs for the history''s saves (W2-e, 2026-12-09)' {
+    BeforeEach {
+        $script:config = New-TestConfig
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { }
+        $script:sub = '11111111-2222-3333-4444-555555555555'
+        $script:calls = [System.Collections.Generic.List[object]]::new()
+        # Cost Management's answers per resource group: a list of answers, one per call (Invoke-DemoAz's -AllowFailure result).
+        $script:answers = @{}
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAz -MockWith {
+            $url = [string]$ArgumentList[4]
+            $group = [regex]::Match($url, '/resourceGroups/([^/]+)/').Groups[1].Value
+            $raw = Get-Content -LiteralPath ([string]$ArgumentList[6]).Substring(1) -Raw
+            $body = $raw | ConvertFrom-Json
+            $script:calls.Add([pscustomobject]@{ Group = $group; Url = $url; Aggregation = @($body.dataset.aggregation.PSObject.Properties.Name) -join ','; From = [regex]::Match($raw, '"from":\s*"([^"]+)"').Groups[1].Value; Timeout = $TimeoutSeconds })
+            $queue = $script:answers[$group]
+            if ($null -eq $queue -or $queue.Count -eq 0) {
+                return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'ERROR: (ResourceGroupNotFound) Resource group ''x'' could not be found.' }
+            }
+            $answer = $queue[0]
+            $queue.RemoveAt(0)
+            return $answer
+        }
+        function New-CostAnswer([object[]] $Rows = @(), [string] $Next = '', [switch] $PreTax) {
+            $columns = if ($PreTax) { @(@{ name = 'PreTaxCost' }, @{ name = 'UsageDate' }, @{ name = 'ResourceId' }, @{ name = 'ServiceName' }, @{ name = 'Currency' }) } else { @(@{ name = 'Cost' }, @{ name = 'CostUSD' }, @{ name = 'UsageDate' }, @{ name = 'ResourceId' }, @{ name = 'ServiceName' }, @{ name = 'Currency' }) }
+            [pscustomobject]@{ ExitCode = 0; StdErr = ''; StdOut = (ConvertTo-Json -InputObject @{ properties = @{ columns = $columns; rows = $Rows; nextLink = $Next } } -Depth 8 -Compress) }
+        }
+        function New-CostFailure([string] $Text, [int] $Code = 1) {
+            [pscustomobject]@{ ExitCode = $Code; StdOut = ''; StdErr = $Text }
+        }
+        $script:vm = '/subscriptions/{0}/resourceGroups/rg-dbhub-demo/providers/Microsoft.Compute/virtualMachines/sqlvm01' -f $script:sub
+        $script:capacity = '/subscriptions/{0}/resourceGroups/rg-dbhub-demo/providers/Microsoft.Fabric/capacities/fcdbhub' -f $script:sub
+        $script:db = '/subscriptions/{0}/resourceGroups/rg-dbhub-demo/providers/Microsoft.Sql/servers/azuresql01-abc/databases/ContosoCare' -f $script:sub
+    }
+
+    It 'reads each of the demo''s resource groups, every page, and codes its rows without an ID, as the runbook does' {
+        $next = 'https://management.azure.com/subscriptions/{0}/resourceGroups/rg-dbhub-demo/providers/Microsoft.CostManagement/query?api-version=2026-06-01&$skiptoken=abc' -f $script:sub
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@(
+            (New-CostAnswer -Rows @(, @(1.5, 1.6, 20261208, $script:vm, 'Virtual Machines', 'EUR')) -Next $next),
+            (New-CostAnswer -Rows @(@(9.0, 9.0, 20261208, $script:capacity, 'Microsoft Fabric', 'EUR'), @(0.25, 0.27, 20261209, $script:db, 'SQL Database', 'EUR'), @(1.0, 1.0, 'bad', $script:vm, 'Virtual Machines', 'EUR'))))
+        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Forbidden({"error":{"code":"AuthorizationFailed","message":"The client ''x'' with object id ''11111111-2222-3333-4444-555555555555'' does not have authorization"}})'))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'stop' }
+        @($script:calls | ForEach-Object Group) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-demo', 'rg-dbhub-control', 'rg-dbhub-golden')
+        $script:calls[1].Url | Should -Be $next
+        $script:calls[0].Aggregation | Should -Be 'totalCost,totalCostUSD'
+        $script:calls[0].From | Should -Match '^\d{4}-\d{2}-\d{2}T00:00:00Z$'
+        $document = $read.Json | ConvertFrom-Json
+        $document.version | Should -Be 1
+        $document.source | Should -Be 'stop'
+        # The golden resource group doesn't exist: no read at all.
+        @($document.reads | ForEach-Object resourceGroup) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control')
+        $demo = $document.reads[0]
+        $demo.outcome | Should -Be 'Read'
+        ([datetime]::ParseExact($demo.toDate, 'yyyy-MM-dd', $null) - [datetime]::ParseExact($demo.fromDate, 'yyyy-MM-dd', $null)).TotalDays | Should -Be 31
+        @($demo.resources | ForEach-Object { $_ -join ' ' }) | Should -Be @('microsoft.compute/virtualmachines sqlvm01', 'microsoft.sql/servers/databases azuresql01-abc/contosocare')
+        @($demo.rows) | Should -HaveCount 2
+        @($demo.rows[1]) | Should -Be @(20261209, 1, 1, 0, 0.25, 0.27)
+        $document.reads[1].outcome | Should -Be 'NotGranted'
+        $document.reads[1].PSObject.Properties.Name | Should -Not -Contain 'rows'
+        $read.Json | Should -Not -Match '11111111|/subscriptions/|AuthorizationFailed' -Because 'no ID and no error text'
+        @($read.Reads | ForEach-Object { '{0}={1}/{2}' -f $_.ResourceGroup, $_.Outcome, $_.Rows }) | Should -Be @('rg-dbhub-demo=Read/2', 'rg-dbhub-control=NotGranted/0')
+    }
+
+    It 'asks for PreTaxCost when the offer refuses Cost and CostUSD, tries a 429 again once, and records a time-out, a 404, and a failure as outcomes' {
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Bad Request({"error":{"code":"BadRequest"}})'), (New-CostAnswer -PreTax -Rows @(, @(2.0, 20261208, $script:vm, 'Virtual Machines', 'USD'))))
+        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Too Many Requests({})'), (New-CostFailure 'ERROR: Too Many Requests({})'))
+        $script:answers['rg-dbhub-golden'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'The Azure CLI did not finish within 60 seconds and was stopped.' -1))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+        $script:calls[1].Aggregation | Should -Be 'totalCost'
+        $document = $read.Json | ConvertFrom-Json
+        @($document.reads | ForEach-Object outcome) | Should -Be @('Read', 'TimedOut', 'TimedOut')
+        @($document.reads[0].rows[0]) | Should -Be @(20261208, 0, 0, 0, 2.0, $null)
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 15 }
+        foreach ($case in @(@('ERROR: Not Found({"error":{"code":"NotFound"}})', 'Unsupported'), @('ERROR: Internal Server Error', 'Failed'), @('ERROR: Unauthorized', 'NotGranted'))) {
+            $script:calls.Clear()
+            $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostFailure $case[0]))
+            $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+            ($read.Json | ConvertFrom-Json).reads[0].outcome | Should -Be $case[1] -Because $case[0]
+        }
+        # No resource group at all: nothing to send.
+        $script:answers.Clear()
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+        $read.Json | Should -Be ''
+    }
+
+    It 'ends within its budget, and keeps the document within 60,000 bytes by leaving out the oldest days, whose read''s window then starts later' {
+        $rows = foreach ($day in 1..30) { foreach ($vm in 1..60) { , @(1.234567, 1.234567, (20261100 + $day), ('/subscriptions/{0}/resourceGroups/rg-dbhub-demo/providers/Microsoft.Compute/disks/disk{1:d3}' -f $script:sub, $vm), 'Storage', 'USD') } }
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostAnswer -Rows @($rows)))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+        [System.Text.Encoding]::UTF8.GetByteCount($read.Json) | Should -BeLessOrEqual 60000
+        $demo = ($read.Json | ConvertFrom-Json).reads[0]
+        $first = (@($demo.rows | ForEach-Object { $_[0] }) | Measure-Object -Minimum).Minimum
+        $demo.fromDate | Should -Be ('{0}-{1}-{2}' -f ([string]$first).Substring(0, 4), ([string]$first).Substring(4, 2), ([string]$first).Substring(6, 2))
+        @($demo.rows).Count | Should -BeLessThan 1800
+        # Every call gets at most the time that's left, and none once it's gone.
+        @($script:calls | Where-Object { $_.Timeout -gt 60 -or $_.Timeout -lt 5 }).Count | Should -Be 0
+        $script:calls.Clear()
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostAnswer))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' -BudgetSeconds 10 }
+        @($script:calls).Count | Should -BeLessOrEqual 3
+    }
+
+    It 'makes COST_ESTIMATE from preflight''s estimate only, with its time and figures' {
+        $estimate = New-DemoResult -CheckId 'PREFLIGHT.COST.SESSION' -Area 'preflight' -Target 'subscription' -Status 'Warning' -Message 'estimate' -Evidence @{ profile = 'standard'; location = 'eastus2'; currency = 'USD'; pricesOn = '2026-12-09'; sessionHours = 4; sessionCost = 6.4; hourlyRunning = 1.6; idleMonthly = 55.5; lightUseMonthly = 120.25; monthlyWorstCase = 900; defenderIncluded = $false }
+        $text = InModuleScope DbHubDemo -Parameters @{ R = @($estimate) } { ConvertTo-DemoCostEstimateParameter -Result $R }
+        $document = $text | ConvertFrom-Json
+        @($document.PSObject.Properties.Name) | Should -Be @('version', 'estimatedAtUtc', 'profile', 'region', 'currency', 'pricesOn', 'sessionHours', 'sessionCost', 'hourlyRunning', 'idleMonthly', 'lightUseMonthly', 'monthlyWorstCase', 'defenderIncluded')
+        $text | Should -Match '"estimatedAtUtc":"\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z"'
+        $document.monthlyWorstCase | Should -Be 900
+        $document.defenderIncluded | Should -BeFalse
+        InModuleScope DbHubDemo { ConvertTo-DemoCostEstimateParameter -Result @() } | Should -Be ''
+        $failed = New-DemoResult -CheckId 'PREFLIGHT.COST.SESSION' -Area 'preflight' -Target 'subscription' -Status 'Warning' -Message 'The cost estimate couldn''t be computed: no prices'
+        InModuleScope DbHubDemo -Parameters @{ R = @($failed) } { ConvertTo-DemoCostEstimateParameter -Result $R } | Should -Be ''
+    }
+
 }

@@ -70,6 +70,22 @@ relationship 'Migration Readiness to Date'
     fromColumn: 'Migration Readiness'.'Report Date UTC'
     toColumn: Date.Date
 
+relationship 'Azure Costs to Target'
+    fromColumn: 'Azure Costs'.'Target Key'
+    toColumn: Target.'Target Key'
+
+relationship 'Azure Costs to Date'
+    fromColumn: 'Azure Costs'.'Report Date UTC'
+    toColumn: Date.Date
+
+relationship 'Cost Reads to Date'
+    fromColumn: 'Cost Reads'.'Report Date UTC'
+    toColumn: Date.Date
+
+relationship 'Cost Estimates to Date'
+    fromColumn: 'Cost Estimates'.'Report Date UTC'
+    toColumn: Date.Date
+
 relationship 'RCA Sessions to Target'
     fromColumn: 'RCA Sessions'.'Target Key'
     toColumn: Target.'Target Key'

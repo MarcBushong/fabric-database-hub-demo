@@ -824,7 +824,7 @@ assert dropped == [] and removed == [], (dropped, removed)
 ns, dropped, removed = run(PURGE_DEMO_TABLES=True)
 # The five history tables and the Incident RCA's fourteen (rca/history-tables.json, purge), then its two folders (purgeFiles),
 # each followed by Files/rca once it's empty, which this stand-in always says it is.
-assert dropped == ["DROP TABLE IF EXISTS " + table for table in ns["DEMO_TABLES"]] and len(dropped) == 20, dropped
+assert dropped == ["DROP TABLE IF EXISTS " + table for table in ns["DEMO_TABLES"]] and len(dropped) == 23, dropped
 assert removed == [("Files/rca/inbox", True), ("Files/rca", False), ("Files/rca/acks", True), ("Files/rca", False)], removed
 workspace, lakehouse = "-".join(("1" * 8, "2" * 4, "3" * 4, "4" * 4, "5" * 12)), "-".join(("6" * 8, "7" * 4, "8" * 4, "9" * 4, "a" * 12))
 ns, dropped, removed = run(PURGE_DEMO_TABLES=True, WORKSPACE_ID=workspace, LAKEHOUSE_ID=lakehouse)
@@ -1971,6 +1971,315 @@ print(json.dumps(cases))
         }
     }
 
+    It 'turns AZURE_COSTS into cost_reads and azure_costs rows, each resource group''s day from its latest read only, and COST_ESTIMATE into a cost_estimates row (W2-e, 2026-12-09)' {
+        # Needs Python 3 with pandas: set DBHUB_TEST_PYTHON to its python.
+        $interpreter = $pandasPython
+        $PSNativeCommandUseErrorActionPreference = $false
+        if (-not $interpreter) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $null = & $interpreter -c 'import pandas' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Set-ItResult -Skipped -Because 'pandas is not installed for that Python (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $script = Join-Path -Path $TestDrive -ChildPath 'azure-costs.py'
+        Set-Content -LiteralPath $script -Encoding utf8NoBOM -Value @'
+import contextlib, datetime as dt, io, json, re, sys, types
+import pandas as pd
+
+sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
+# Spark isn't here: the schema's types and unix_timestamp as stand-ins, and the default lakehouse's tables in memory (Lake).
+spark_types = types.ModuleType("pyspark.sql.types")
+for name in ("StringType", "BooleanType", "TimestampType", "DoubleType", "LongType", "IntegerType", "DateType"):
+    setattr(spark_types, name, type(name, (), {}))
+spark_types.StructField = lambda name, kind, nullable: name
+spark_types.StructType = list
+
+
+class Epoch:
+    def __init__(self, column):
+        self.column = self.name = column
+
+    def alias(self, name):
+        self.name = name
+        return self
+
+    def value(self, row):
+        return int(pd.Timestamp(row[self.column]).timestamp())
+
+
+spark_functions = types.ModuleType("pyspark.sql.functions")
+spark_functions.unix_timestamp = Epoch
+pyspark_sql = types.ModuleType("pyspark.sql")
+pyspark_sql.types, pyspark_sql.functions = spark_types, spark_functions
+sys.modules.update({"pyspark": types.ModuleType("pyspark"), "pyspark.sql": pyspark_sql, "pyspark.sql.types": spark_types,
+                    "pyspark.sql.functions": spark_functions})
+
+
+class Frame:
+    def __init__(self, rows):
+        self.rows = rows
+
+    def filter(self, condition):
+        column, operator, value = re.fullmatch(r"(\w+) (=|<>) '([^']*)'", condition).groups()
+        return Frame([row for row in self.rows if (row.get(column) == value) == (operator == "=")])
+
+    def select(self, *columns):
+        return Frame([{(column if isinstance(column, str) else column.name): (row[column] if isinstance(column, str) else column.value(row))
+                       for column in columns} for row in self.rows])
+
+    def limit(self, count):
+        return Frame(self.rows[:count])
+
+    def count(self):
+        return len(self.rows)
+
+    def collect(self):
+        return self.rows
+
+
+class Lake:
+    def __init__(self):
+        self.tables, self.log = {}, []
+        self.catalog = types.SimpleNamespace(tableExists=lambda name: name in self.tables)
+
+    def table(self, name):
+        return Frame(self.tables[name])
+
+    def createDataFrame(self, data, schema):
+        lake, rows = self, [dict(zip(schema, values)) for values in data]
+
+        class Writer:
+            def format(self, name):
+                return self
+
+            def mode(self, name):
+                return self
+
+            def option(self, key, value):
+                return self
+
+            def saveAsTable(self, table):
+                lake.log.append("append %s %d" % (table, len(rows)))
+                lake.tables.setdefault(table, []).extend(rows)
+
+        return types.SimpleNamespace(coalesce=lambda count: types.SimpleNamespace(write=Writer()))
+
+    def sql(self, statement):
+        run = re.fullmatch(r"DELETE FROM (\w+) WHERE run_id = '([^']*)'", statement)
+        days = re.fullmatch(r"DELETE FROM (\w+) WHERE resource_group = '([^']*)' AND usage_date IN \((.*)\)", statement)
+        table = self.tables[(run or days).group(1)]
+        if run:
+            kept = [row for row in table if row["run_id"] != run.group(2)]
+        else:
+            wanted = set(re.findall(r"DATE'([0-9-]{10})'", days.group(3)))
+            kept = [row for row in table if row["resource_group"] != days.group(2) or row["usage_date"].isoformat() not in wanted]
+        self.log.append("delete %s %d" % ((run or days).group(1), len(table) - len(kept)))
+        table[:] = kept
+
+
+cells = ["".join(cell["source"]) for cell in json.load(open(sys.argv[1], encoding="utf-8"))["cells"] if cell["cell_type"] == "code"]
+setup = [cell for cell in cells if cell.startswith(("# Parameters cell", "# Helpers, part"))]
+
+
+def notebook(lake=None, costs="", estimate="", session="", run_id=None):
+    ns = {}
+    exec(setup[0], ns)
+    ns.update(SESSION_ID=session, AZURE_COSTS=costs, COST_ESTIMATE=estimate, RESOURCE_GROUP="rg-dbhub-demo")
+    with contextlib.redirect_stdout(io.StringIO()):
+        for index, cell in enumerate(setup[1:]):
+            exec(compile(cell, "cell-%d" % index, "exec"), ns)
+    if run_id:
+        ns["RUN_ID"] = run_id
+    ns.update(_spark=lambda: lake, runtime_context=lambda: {"defaultLakehouseId": "lakehouse"})
+    return ns
+
+
+RESOURCES = [["microsoft.compute/virtualmachines", "sqlvm01"], ["microsoft.compute/disks", "sqlvm01-osdisk"],
+             ["microsoft.network/networkinterfaces", "nic-archost01"], ["microsoft.hybridcompute/machines", "arcsql01"],
+             ["microsoft.sql/servers/databases", "azuresql01-abc/contosocare"], ["microsoft.network/privateendpoints", "pe-dbhub-demo-azuresql01"],
+             ["microsoft.dbforpostgresql/flexibleservers", "pgflex01-abc"], ["microsoft.dbforpostgresql/flexibleservers", "pgreplica01-abc"],
+             ["microsoft.documentdb/databaseaccounts", "cosmos01-abc"], ["microsoft.app/containerapps", "ca-dbhub-demo-ask"],
+             ["microsoft.network/bastionhosts", "bas-dbhub-demo"], ["microsoft.fabric/capacities", "fcdbhub"], ["", ""]]
+
+
+def read(group, at, start, end, outcome="Read", rows=()):
+    return {"resourceGroup": group, "readAtUtc": at, "fromDate": start, "toDate": end, "outcome": outcome, "resources": RESOURCES,
+            "services": ["Virtual Machines", "<script>"], "currencies": ["EUR", "eur!"], "rows": list(rows)}
+
+
+def document(source, reads, session=""):
+    return json.dumps({"version": 1, "source": source, "sessionId": session, "reads": reads})
+
+
+A, B = "a" * 32, "b" * 32
+STOP = document("session", [read("rg-dbhub-demo", "2026-12-09T18:00:00Z", "2026-11-08", "2026-12-09", rows=[
+    [20261108, 0, 0, 0, 1.5, 1.6], [20261209, 6, 0, 0, 2.25, 2.4], [20261108, 11, 0, 0, 9.0, 9.0], [20261107, 0, 0, 0, 1.0, 1.0],
+    [20261108, 99, 0, 0, 1.0, 1.0], [20261108, 0, 0, 0, float("nan"), 1.0], [20261108, 1, 1, 1, 0.5, None], "bad", [20261108, 0, 0],
+    [20261108, True, 0, 0, 1.0, 1.0], [20261108, 12, 0, 0, 0.25, 0.25]])], A)
+DEPLOY = document("deploy", [
+    read("rg-dbhub-demo", "2026-12-10T09:00:00Z", "2026-11-09", "2026-12-10", rows=[[20261109, 0, 0, 0, 3.0, 3.2], [20261210, 8, 0, 0, 0.75, 0.8]]),
+    read("rg-dbhub-golden", "2026-12-10T09:00:00Z", "2026-11-09", "2026-12-10", "Unsupported"),
+    read("rg-dbhub-control", "2026-12-10T09:00:00Z", "2026-11-09", "2026-12-10", "NotGranted")])
+LATER = document("session", [read("rg-dbhub-demo", "2026-12-11T18:00:00Z", "2026-11-10", "2026-12-11", rows=[[20261210, 8, 0, 0, 1.0, 1.1]])], B)
+ESTIMATE = {"version": 1, "estimatedAtUtc": "2026-12-10T08:55:00Z", "profile": "standard", "region": "eastus2", "currency": "USD",
+            "pricesOn": "2026-12-10", "sessionHours": 4, "sessionCost": 6.4, "hourlyRunning": 1.6, "idleMonthly": 55.5,
+            "lightUseMonthly": 120.25, "monthlyWorstCase": 900.0, "defenderIncluded": False}
+ns = notebook()
+
+
+def text(value):
+    return None if value is None else str(value) if isinstance(value, dt.datetime) else value.isoformat() if isinstance(value, dt.date) else value
+
+
+def plan(reads, existing=(), saved=()):
+    read_rows, cost_rows, replaced = ns["cost_plan"](reads, list(existing), set(saved))
+    return {"reads": [{key: text(value) for key, value in row.items()} for row in read_rows],
+            "costs": [[text(row["usage_date"]), row["read_id"], row["target"], row["resource_name"], row["service_name"], row["currency"],
+                       row["cost"], row["cost_usd"]] for row in cost_rows],
+            "replaced": [[group, len(days), text(days[0])] for group, days in replaced]}
+
+
+stop, _ = ns["parse_azure_costs"](STOP)
+deploy, _ = ns["parse_azure_costs"](DEPLOY)
+newer = [("rg-dbhub-demo", pd.Timestamp("2026-12-10T09:00:00Z"), dt.date(2026, 11, 9), dt.date(2026, 12, 10))]
+cases = {
+    "columns": {table: [name for name, _ in ns["TABLE_COLUMNS"][table]] for table in ("azure_costs", "cost_reads", "cost_estimates")},
+    "dateSources": {table: list(ns["REPORT_DATE_SOURCES"][table]) for table in ("azure_costs", "cost_reads", "cost_estimates")},
+    "targets": [ns["cost_target"]("rg-dbhub-demo", kind, name) for kind, name in RESOURCES]
+               + [ns["cost_target"](group, "microsoft.automation/automationaccounts", "aa-dbhub-control")
+                  for group in ("rg-dbhub-control", "rg-dbhub-golden", "rg-other")],
+    "stopRows": [[text(row[0])] + list(row[1:]) for row in stop[0]["rows"]],
+    "alone": plan(stop), "older": plan(stop, newer), "together": plan(stop + deploy), "saved": plan(stop, (), [("rg-dbhub-demo", "session:20261209T180000Z")]),
+    "errors": {case: ns["parse_azure_costs"](value)[1] for case, value in {
+        "notJson": "{", "version2": json.dumps({"version": 2, "source": "session", "reads": []}),
+        "badSource": document("portal", []), "badSession": document("session", [], "nope"),
+        "badGroup": document("deploy", [read("/subscriptions/x", "2026-12-10T09:00:00Z", "2026-11-09", "2026-12-10")]),
+        "badWindow": document("deploy", [read("rg-dbhub-demo", "2026-12-10T09:00:00Z", "2026-12-10", "2026-11-09")]),
+        "badOutcome": document("deploy", [read("rg-dbhub-demo", "2026-12-10T09:00:00Z", "2026-11-09", "2026-12-10", "Maybe")]),
+        "badTime": document("deploy", [read("rg-dbhub-demo", "yesterday", "2026-11-09", "2026-12-10")])}.items()},
+    "empty": list(ns["parse_azure_costs"]("")),
+}
+estimates = {case: ns["parse_cost_estimate"](json.dumps(dict(ESTIMATE, **change)) if change is not None else "") for case, change in {
+    "good": {}, "lowercase": {"currency": "usd"}, "negative": {"sessionCost": -1}, "empty": None}.items()}
+cases["estimates"] = {case: [{key: text(value) for key, value in (row or {}).items()}, error] for case, (row, error) in estimates.items()}
+
+# One lakehouse, four saves: deploy's reads, then an older read of the stop's that comes after them, that run again, and a newer read.
+lake, printed, steps = Lake(), [], []
+for costs, estimate, session, run_id in ((DEPLOY, json.dumps(ESTIMATE), "", "20261210T090000Z-deadbeef"), (STOP, "", A, None),
+                                         (STOP, "", A, None), (LATER, "", B, None)):
+    run = notebook(lake, costs, estimate, session, run_id)
+    out, before = io.StringIO(), len(lake.log)
+    with contextlib.redirect_stdout(out):
+        written = run["save_azure_costs"]()
+        run["save_cost_estimates"]()
+    printed.append(out.getvalue())
+    steps.append({"written": written, "log": lake.log[before:]})
+cases["printed"], cases["steps"] = printed, steps
+cases["lake"] = {"costs": sorted([text(row["usage_date"]), row["read_id"], row["target"], row["cost"]] for row in lake.tables["azure_costs"]),
+                 "reads": sorted([row["read_id"], row["resource_group"], row["outcome"], row["cost_rows"], text(row["report_date_utc"])]
+                                 for row in lake.tables["cost_reads"]),
+                 "estimates": [[row["profile"], row["currency"], row["session_cost"], text(row["report_date_utc"])] for row in lake.tables["cost_estimates"]]}
+# Without Spark: one line per read, and one that nothing was saved.
+quiet = notebook(None, STOP, "", A)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    quiet["save_azure_costs"]()
+cases["noSpark"] = out.getvalue()
+print(json.dumps(cases))
+'@
+        $output = & $interpreter $script $nb.Path 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+        $result = ($output | Select-Object -Last 1) | ConvertFrom-Json -AsHashtable
+
+        $result['columns']['azure_costs'] | Should -Be @('run_id', 'read_id', 'source', 'read_at_utc', 'usage_date', 'resource_group', 'resource_name', 'resource_type', 'service_name', 'target', 'cost', 'currency', 'cost_usd', 'report_date_utc')
+        $result['columns']['cost_reads'] | Should -Be @('run_id', 'read_id', 'source', 'read_at_utc', 'resource_group', 'read_from_date', 'read_to_date', 'outcome', 'cost_rows', 'report_date_utc')
+        $result['columns']['cost_estimates'] | Should -Be @('run_id', 'estimated_at_utc', 'profile', 'region', 'currency', 'prices_on', 'session_hours', 'session_cost', 'hourly_running', 'idle_monthly', 'light_use_monthly', 'monthly_worst_case', 'defender_included', 'report_date_utc')
+        $result['dateSources']['azure_costs'] | Should -Be @('usage_date')
+        $result['dateSources']['cost_reads'] | Should -Be @('read_at_utc')
+        $result['dateSources']['cost_estimates'] | Should -Be @('estimated_at_utc')
+        # Each resource's target, from its group, type, and name; the capacity's never gets this far.
+        $result['targets'] | Should -Be @('T1', 'T1', 'T2', 'T2', 'T3', 'T3', 'T4', 'T4-replica', 'T5', 'ask', 'shared', 'shared', 'shared', 'control', 'golden', 'shared')
+        # The stop's read keeps its window's rows that it can trust, without the capacity, and blanks a word that isn't one.
+        $result['stopRows'] | Should -HaveCount 4
+        $result['stopRows'][0] | Should -Be @('2026-11-08', 'microsoft.compute/virtualmachines', 'sqlvm01', 'Virtual Machines', 'EUR', 1.5, 1.6)
+        $result['stopRows'][2][3..6] | Should -Be @('', '', 0.5, $null)
+        $result['stopRows'][3][1..2] | Should -Be @('', '')
+        # Alone, it owns its whole window; after a newer read, only the day that read didn't cover.
+        $result['alone']['costs'] | Should -HaveCount 4
+        $result['alone']['replaced'] | Should -Be @(, @('rg-dbhub-demo', 32, '2026-11-08'))
+        $result['alone']['reads'][0]['read_id'] | Should -Be 'session:20261209T180000Z'
+        $result['alone']['reads'][0]['cost_rows'] | Should -Be 4
+        $result['older']['costs'] | ForEach-Object { $_[0] } | Should -Be @('2026-11-08', '2026-11-08', '2026-11-08')
+        $result['older']['replaced'] | Should -Be @(, @('rg-dbhub-demo', 1, '2026-11-08'))
+        $result['older']['reads'][0]['cost_rows'] | Should -Be 3
+        $result['together']['reads'] | Should -HaveCount 4
+        $result['together']['costs'] | Should -HaveCount 5
+        @($result['together']['replaced'] | ForEach-Object { $_[1] }) | Should -Be @(1, 32)
+        @($result['together']['reads'] | Where-Object { $_['outcome'] -ne 'Read' } | ForEach-Object { $_['cost_rows'] }) | Should -Be @(0, 0)
+        $result['saved']['reads'] | Should -HaveCount 0
+        $result['saved']['costs'] | Should -HaveCount 0
+        foreach ($case in 'notJson', 'version2', 'badSource', 'badSession', 'badGroup', 'badWindow', 'badOutcome', 'badTime') {
+            $result['errors'][$case] | Should -Not -BeNullOrEmpty -Because $case
+        }
+        $result['empty'][0] | Should -HaveCount 0
+        $result['empty'][1] | Should -BeNullOrEmpty
+        # The estimate: a row as deploy.ps1 made it; an invalid currency is an error, and a negative figure is left empty.
+        $good = $result['estimates']['good'][0]
+        $good['profile'] | Should -Be 'standard'
+        $good['estimated_at_utc'] | Should -Be '2026-12-10 08:55:00+00:00'
+        $good['prices_on'] | Should -Be '2026-12-10'
+        $good['session_hours'] | Should -Be 4
+        $good['monthly_worst_case'] | Should -Be 900
+        $good['defender_included'] | Should -BeFalse
+        $result['estimates']['lowercase'][1] | Should -Not -BeNullOrEmpty
+        $result['estimates']['negative'][0]['session_cost'] | Should -BeNullOrEmpty
+        $result['estimates']['negative'][0]['idle_monthly'] | Should -Be 55.5
+        $result['estimates']['empty'][1] | Should -BeNullOrEmpty
+        $result['estimates']['empty'][0].Count | Should -Be 0
+        # The lakehouse: the older read replaces only its own day, the same session's second run keeps what the first saved,
+        # and the newer read replaces deploy's day that it read again; every day's cost once.
+        $result['steps'][0]['written'] | Should -Be 2
+        $result['steps'][1]['written'] | Should -Be 3
+        $result['steps'][1]['log'] | Should -Contain 'delete azure_costs 0'
+        $result['steps'][2]['written'] | Should -Be 0
+        $result['steps'][2]['log'] | Should -HaveCount 0
+        $result['steps'][3]['log'] | Should -Contain 'delete azure_costs 1'
+        $result['lake']['costs'] | Should -Be @(
+            @('2026-11-08', 'session:20261209T180000Z', 'T1', 0.5),
+            @('2026-11-08', 'session:20261209T180000Z', 'T1', 1.5),
+            @('2026-11-08', 'session:20261209T180000Z', 'shared', 0.25),
+            @('2026-11-09', 'deploy:20261210T090000Z', 'T1', 3.0),
+            @('2026-12-10', 'session:20261211T180000Z', 'T5', 1.0))
+        $result['lake']['reads'] | Should -HaveCount 5
+        $result['lake']['reads'][0] | Should -Be @('deploy:20261210T090000Z', 'rg-dbhub-control', 'NotGranted', 0, '2026-12-10')
+        $result['lake']['estimates'] | Should -Be @(, @('standard', 'USD', 6.4, '2026-12-10'))
+        $result['printed'][0] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-demo, read at 2026-12-10 09:00 UTC (deploy): 2 row(s) from 2026-11-09 to 2026-12-10.'))
+        $result['printed'][0] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-control, read at 2026-12-10 09:00 UTC (deploy): refused: the sign-in that ran deploy.ps1 can''t read them.'))
+        $result['printed'][0] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-golden, read at 2026-12-10 09:00 UTC (deploy): Cost Management has no data for it yet.'))
+        $result['printed'][2] | Should -Match ([regex]::Escape('cost_reads: an earlier run already saved session aaaaaaaa''s reads, so this run keeps them.'))
+        $result['noSpark'] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-demo, read at 2026-12-09 18:00 UTC (session): 4 row(s) from 2026-11-08 to 2026-12-09.'))
+        $result['noSpark'] | Should -Match 'nothing was saved'
+        @($result['noSpark'] -split "`n" | Where-Object { $_ }).Count | Should -Be 2
+        foreach ($line in @($result['printed']) + $result['noSpark']) {
+            $line | Should -Not -Match '/subscriptions/|[0-9a-f]{8}-[0-9a-f]{4}-' -Because 'no ID is ever printed'
+        }
+    }
+
+    It 'takes the Azure costs and the estimate from parameters, and makes no network call for them (W2-e)' {
+        $parameters = @($nb.Code | Where-Object { $_.Source.StartsWith('# Parameters cell') })[0].Source
+        $parameters | Should -Match '(?m)^AZURE_COSTS = ""$'
+        $parameters | Should -Match '(?m)^COST_ESTIMATE = ""$'
+        $helpers = (@($nb.Code | Where-Object { $_.Source.StartsWith('# Helpers, part') }) | ForEach-Object Source) -join "`n"
+        foreach ($name in 'parse_azure_costs', 'cost_target', 'cost_days_to_own', 'cost_plan', 'parse_cost_estimate', 'save_azure_costs', 'save_cost_estimates') {
+            $body = [regex]::Match($helpers, ('(?ms)^def {0}\(.*?(?=^\S)' -f $name)).Value
+            $body | Should -Not -BeNullOrEmpty -Because $name
+            $body | Should -Not -Match 'https://|requests\.|get_token|getSecret' -Because $name
+        }
+    }
+
     It 'turns the document Get-DemoPostgresHistoryParameter writes into postgresql rows and findings, and says so in one line without one (ADR 0025)' {
         # Get-DemoPostgresHistoryParameter's own JSON, from a fake Azure CLI, goes through the notebook's helpers and its T4
         # cell. Needs Python 3 with pandas: set DBHUB_TEST_PYTHON to its python.
@@ -3025,7 +3334,7 @@ Describe 'Report tables for the Power BI history report (Phase 19)' {
         # The RCA evidence first, so its RCA.EVIDENCE finding is saved with the others (ADR 0031). The kept values come after
         # the session's rows (F35), and before a reference run that was passed evidence ends with RCA.EVIDENCE as its exit
         # value, since the exit ends the run.
-        $persist[0].Source | Should -Match '(?s)if SAVE_RESULTS:\s+#[^\n]*\n\s+save_rca_evidence\(\)\s+write_delta\("telemetry_snapshots", SNAPSHOT_ROWS\)\s+write_delta\("analysis_findings", FINDINGS\)\s+#[^\n]*\n\s+save_migration_readiness\(\)\s+REPORT_TABLES = prepare_report_tables\(\)\s+#[^\n]*\n\s+SESSION_ROWS = [^\n]*\n\s+if SESSION_ROWS:\s+write_delta\("scenario_runs", SESSION_ROWS\)\s+#[^\n]*\n\s+KEPT_VALUES = save_kept_values\(\)\s+if REFERENCE_RUN and RCA_STATE\["passed"\] and _notebookutils\(\) is not None:\s+#[^\n]*\n\s+_notebookutils\(\)\.notebook\.exit\(rca_exit_value\(\)\)\s+else:'
+        $persist[0].Source | Should -Match '(?s)if SAVE_RESULTS:\s+#[^\n]*\n\s+save_rca_evidence\(\)\s+write_delta\("telemetry_snapshots", SNAPSHOT_ROWS\)\s+write_delta\("analysis_findings", FINDINGS\)\s+#[^\n]*\n\s+save_migration_readiness\(\)\s+#[^\n]*\n\s+save_azure_costs\(\)\s+save_cost_estimates\(\)\s+REPORT_TABLES = prepare_report_tables\(\)\s+#[^\n]*\n\s+SESSION_ROWS = [^\n]*\n\s+if SESSION_ROWS:\s+write_delta\("scenario_runs", SESSION_ROWS\)\s+#[^\n]*\n\s+KEPT_VALUES = save_kept_values\(\)\s+if REFERENCE_RUN and RCA_STATE\["passed"\] and _notebookutils\(\) is not None:\s+#[^\n]*\n\s+_notebookutils\(\)\.notebook\.exit\(rca_exit_value\(\)\)\s+else:'
     }
 
     It 'creates missing tables, adds and backfills report_date_utc in UTC, and compacts tables with many files' {
@@ -3096,12 +3405,12 @@ Describe 'Report tables for the Power BI history report (Phase 19)' {
         }
     }
 
-    It 'drops incident_windows, migration_readiness, and every Incident RCA table in the deployment notebook''s cleanup, with the staged evidence and the acknowledgements, and says the semantic model needs the tables back' {
+    It 'drops incident_windows, migration_readiness, the Azure costs'' tables, and every Incident RCA table in the deployment notebook''s cleanup, with the staged evidence and the acknowledgements, and says the semantic model needs the tables back' {
         $cleanup = @($deployment.Code | Where-Object { $_.Source -match '^# RESOURCE-CHANGING CELL: drops' })[0].Source
         $tables = @([regex]::Matches([regex]::Match($cleanup, '(?s)DEMO_TABLES = \((.*?)\)\n').Groups[1].Value, '"(\w+)"') | ForEach-Object { $_.Groups[1].Value })
         $purge = (Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'rca/history-tables.json') -Raw | ConvertFrom-Json).purge
-        # migration_readiness since 2026-12-09 (item 10): T2's migration readiness at each read.
-        $tables | Should -Be (@('validation_results', 'scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'migration_readiness') + @($purge))
+        # migration_readiness since 2026-12-09 (item 10): T2's migration readiness at each read; and the Azure costs' tables (W2-e).
+        $tables | Should -Be (@('validation_results', 'scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + @($purge))
         $cleanup | Should -Match ('DEMO_FOLDERS = \({0}\)' -f [regex]::Escape((@((Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'rca/history-tables.json') -Raw | ConvertFrom-Json).purgeFiles) | ForEach-Object { '"{0}"' -f $_ }) -join ', '))
         $cleanup | Should -Match 'SM_DatabaseHub_History'
         $cleanup | Should -Match 'NB_DatabaseHub_LiveActivity runs with SAVE_RESULTS = True and recreates the tables'

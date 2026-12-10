@@ -10748,6 +10748,69 @@ New tests that fail without the change:
 
 **Risks.** Two sessions on one environment, both on 2026-12-04: a session with more sidecars, or a slower Run Command, takes longer, up to the export's limits, which the estimate counts.
 
+#### (g) The demo's Azure costs in the history (W2-e)
+
+**Work summary.** The history had the repository's estimate at list price, never what the demo cost. The approved FinOps design (2026-12-09, three conditions: the stop's read never delays its billable work, no subscription or tenant ID kept or printed, and each cost with its own currency) adds the demo's actual costs, as Cost Management reports them, beside each deploy's estimate. S3's cost lens reads them.
+
+- **The runbook** (`DbHubControl.Common.ps1`):
+  - `Read-DbHubAzureCost` is the stop's last step (`Write-DbHubStopStatus`), after T2's readiness and so after the VMs' deallocation, T4's stop, and the replica's delete.
+  - One query of Cost Management's Query API at the demo resource group: `ActualCost`, daily, from midnight UTC 31 days ago until now, by `ResourceId` and `ServiceName`. It asks for `Cost` and `CostUSD`, and for `PreTaxCost` when the offer answers 400.
+  - At most 5 pages, and a 429 tried again once after 15 seconds while more than 25 seconds remain, all within 90 seconds: each request gets only the time left.
+  - Outcomes: 401 or 403 `NotGranted`; a second 429 or no answer `TimedOut`; 400, 404, or 422 `Unsupported`; anything else `Failed`. Azure's error text is never kept.
+  - `ConvertTo-DbHubCostResource` keeps a resource ID's group, type, and name, lowercase, without the subscription, and `ConvertTo-DbHubCostRead` codes the rows with dictionaries. Fabric's and Power BI's capacities are left out.
+  - The rows go into at most three bundles, versions of the metrics secret as the RCA's are (`ContosoCare.CostBundle`, gzip and base64, 23,000 characters each), with their pointer in the stopped status (`costs`). The oldest days are dropped while the document is over 60,000 bytes, and the window moves with them.
+- **The role:** "DbHub Demo Activity Operator" gains `Microsoft.CostManagement/query/read` (34 actions), optional as item 10's read is: `CONTROL.ROLE.DEFINITION`'s lacking text and **DONE**'s first note name it, and ADR 0020, `docs/permissions.md`, and the grant script's help follow.
+- **Run all** (`NB_DatabaseHub_Control`):
+  - `session_costs` reads the bundles by version, checks their kind, session, parts, and SHA-256, and passes the document as `AZURE_COSTS`, from `finish_session` and from `resave_parameters` when a later Run all saves the session.
+  - A read without rows, or refused, goes as the read's window and outcome alone, so the history records it. A refused read prints one line; bundles it can't trust are a **Warning**, and nothing is passed.
+  - `stopped_metrics` skips the cost bundles, which the stop writes after the metrics' final version, as it skips the RCA's.
+- **The activity notebook** (`NB_DatabaseHub_LiveActivity`):
+  - New parameters `AZURE_COSTS` and `COST_ESTIMATE`, and three tables registered as `migration_readiness` is, so every history save creates them: `cost_reads`, `azure_costs`, and `cost_estimates`.
+  - `parse_azure_costs` and `parse_cost_estimate` check every name, date, number, and currency against a pattern. `cost_target` maps each resource to `T1` to `T5`, `T4-replica`, `ask`, `shared`, `control`, or `golden`.
+  - `cost_plan` works out the days each read replaces: those of its window that no newer read of its resource group covered, among earlier runs' reads and this run's. A read an earlier run saved is left out.
+  - `save_azure_costs` deletes those days' rows of the read's resource group, appends the read's rows for them, then writes `cost_reads`, and prints one line per read, with no ID.
+  - The deployment notebook's purge drops the three tables.
+- **The scripts** (`CostHistoryHelpers.ps1`):
+  - `Get-DemoAzureCostRead` reads the demo resource group, `rg-<prefix>-control`, and `rg-<prefix>-golden` through `Invoke-DemoAz`'s `az rest`, with the same columns, pages, retry, 90 seconds, and 60,000 bytes. A resource group that doesn't exist is left out.
+  - `Add-DemoAzureCostParameter` passes it as `AZURE_COSTS` to a copy of the notebook that declares it, from `deploy.ps1`'s history snapshot and from `stop-demo.ps1 -SaveHistory`, which reads after the stop's billable work. The record's evidence `azureCosts` says what it read.
+  - `deploy.ps1` also passes `COST_ESTIMATE`, from that run's `PREFLIGHT.COST.SESSION` evidence (`ConvertTo-DemoCostEstimateParameter`). `Get-DemoCostEstimate`'s evidence now holds the session's hours and cost, the running hour, the idle month, and the prices' date.
+- **The history model:** **Azure Costs**, **Cost Reads**, and **Cost Estimates**, with S3's names, no measures, and four relationships (50 in all). **Target** gains `ask`, `shared`, `control`, and `golden`. `Get-DemoHistoryExtraTable` lists the three tables, so `FABRIC.SEMANTICMODEL.HISTORY` covers them. The Insights app's model guide was regenerated.
+- **Docs:** ADR 0030's amendment (W2-e as built), `fabric/README.md`, `fabric/powerbi/README.md`, `fabric/control/README.md`, `docs/cost-management.md` (the read costs nothing), `docs/troubleshooting.md`, and `AGENTS.md`.
+
+**Changed files.**
+
+- `automation/runbooks/DbHubControl.Common.ps1`
+- `fabric/control/NB_DatabaseHub_Control.ipynb`, `fabric/notebooks/NB_DatabaseHub_LiveActivity.ipynb`, `fabric/notebooks/NB_DatabaseHub_Deployment.ipynb`, and `fabric/notebooks/published-versions.json`
+- `fabric/powerbi/SM_DatabaseHub_History.SemanticModel/definition/` (`model.tmdl`, `relationships.tmdl`, `tables/Target.tmdl`, and the new `tables/Azure Costs.tmdl`, `tables/Cost Reads.tmdl`, and `tables/Cost Estimates.tmdl`), and `fabric/app/src/copilot/model-guide.generated.ts`
+- `scripts/grant-safety-stop.ps1`
+- In `scripts/modules/DbHubDemo/`:
+  - Private: `ActivityControlHelpers.ps1`, `DeployExperience.ps1`, `FabricCapacityHelpers.ps1`, `HistoryModelHelpers.ps1`, `HistorySnapshotHelpers.ps1`, and the new `CostHistoryHelpers.ps1`;
+  - Public: `Get-DemoCostEstimate.ps1` and `Get-DemoRcaModelTablePlan.ps1`.
+- Tests: `Automation.Runbooks`, `DbHubDemo.ActivityControl`, `DbHubDemo.Cost`, `DbHubDemo.FirstRun`, `DbHubDemo.HistorySnapshot`, `DbHubDemo.PowerBI`, `Fabric.ControlNotebook`, `Fabric.Notebooks`, and `Fabric.PowerBI`.
+- `AGENTS.md`, ADR 0020, ADR 0030, `docs/permissions.md`, the docs above, `CHANGELOG.md`, and this report.
+
+**Validation.** Pester in strict mode with the Azure CLI guard (no test reached the Azure CLI), with Python 3.11 and pandas:
+
+- `Automation.Runbooks`, `DbHubDemo.ActivityControl`, `DbHubDemo.OneCommand`, `DbHubDemo.Cost`, `DbHubDemo.EstimateCost`, `DbHubDemo.Preflight`, `DbHubDemo.T4Fallback`, `DbHubDemo.Tracks`, and `DbHubDemo.Validation`: 1,401 passed.
+- `Fabric.Notebooks`, `Fabric.ControlNotebook`, `Fabric.PowerBI`, `DbHubDemo.PowerBI`, `DbHubDemo.Fabric`, `DbHubDemo.HistorySnapshot`, `DbHubDemo.FirstRun`, `DbHubDemo.FabricItem`, and `DbHubDemo.Lifecycle`: 895 passed and 1 skipped, as before; one count in `DbHubDemo.FirstRun` now counts T4's parameter checks only, since every save also checks `AZURE_COSTS`, and that file passed again whole.
+- `Repo.Conventions`, `DbHubDemo.OneClick`, `DbHubDemo.FabricApp`, and `DbHubDemo.SafetyStop`: 383 passed.
+
+The Insights app's `npm run guide:build`, then `npm run verify` (types, lint, tests, licenses, and build), passed. PSScriptAnalyzer found nothing in the changed PowerShell files, which are ASCII, and markdownlint found no issue.
+
+New tests that fail without the change:
+
+- The runbook's read: its rows and bundle, decoded; each outcome; the `PreTaxCost` fallback; and the 90 seconds.
+- Run all passes the stop's bundle as `AZURE_COSTS`, and a refused read as its window alone.
+- The notebook: its tables' columns and dates, the target of each resource, the rows it keeps, and the latest-read replacement in a lakehouse of four saves, with no ID printed.
+- The scripts' read: every page, no ID or error text, the fallback, the retry, the time-out, a missing resource group, the 60,000 bytes, and `COST_ESTIMATE` from preflight's evidence.
+- The wiring in `deploy.ps1`'s snapshot and `stop-demo.ps1 -SaveHistory`, and the model's tables and plan.
+
+**Risks.**
+
+- **Unproven live:** a Run all stop's read, its bundles, and the history's rows. The live proof is a Run all session that writes `cost_reads` and `azure_costs` with source `session` for `rg-<prefix>-demo`, and a read a day later that has the session's day. A deploy's read should cover the three resource groups and write a `cost_estimates` row.
+- **The role's action alone:** the provider lists both `Microsoft.CostManagement/query/read` and `query/action`. The built-in Cost Management Reader, which runs the Query API, has `Microsoft.CostManagement/*/read` and no `query/action` ([built-in roles](https://learn.microsoft.com/azure/role-based-access-control/built-in-roles/management-and-governance#cost-management-reader)), so the read action should be enough; a live stop confirms it. Until an Owner's grant adds it, the stop's read is `NotGranted`, and the scripts' reads stand in.
+- **Large resource groups:** a month of a busy resource group can pass 60,000 bytes, and then its oldest days are left out of that read, and say so in its window.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

@@ -38,6 +38,8 @@ BeforeAll {
         'Microsoft.Insights/metrics/read'
         # T2's migration readiness, which a session's stop reads for the history (2026-12-09, item 10).
         'Microsoft.AzureArcData/sqlServerInstances/read'
+        # The demo resource group's costs, which a session's stop reads for the history (2026-12-09, W2-e).
+        'Microsoft.CostManagement/query/read'
         'Microsoft.Resources/tags/write'
         'Microsoft.Automation/automationAccounts/read'
         'Microsoft.Automation/automationAccounts/runbooks/read'

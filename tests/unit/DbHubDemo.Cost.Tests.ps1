@@ -199,6 +199,15 @@ Describe 'Get-DemoCostEstimate' {
         @($estimate.MissingPrices) | Should -BeNullOrEmpty
         $off = Get-DemoCostEstimate -Config (New-TestConfig) -ProfileName 'lowest-cost' -DemoHours 5 -LightUseHoursPerMonth 10 -BastionHours 1 -NetworkMode public -DefenderPlans $defenderPlans
         @($off.Components | Where-Object { $_.Name -like 'Ask relay*' }) | Should -BeNullOrEmpty
+        # The session check's evidence holds every figure that the history's cost_estimates keeps (W2-e, 2026-12-09).
+        $evidence = (@($off.Results | Where-Object { $_.checkId -eq 'PREFLIGHT.COST.SESSION' }) | Select-Object -First 1).evidence
+        $evidence['sessionHours'] | Should -Be 5
+        $evidence['sessionCost'] | Should -Be $off.SessionCost
+        $evidence['hourlyRunning'] | Should -Be $off.HourlyRunning
+        $evidence['idleMonthly'] | Should -Be $off.IdleMonthly
+        $evidence['lightUseMonthly'] | Should -Be $off.LightUseMonthly
+        $evidence['monthlyWorstCase'] | Should -Be $off.MonthlyWorstCase
+        $evidence['pricesOn'] | Should -Be $off.QueriedOn
     }
 
     It 'prices T4''s default, General Purpose Standard_D4ds_v5, as 4 vCore-hours, and the fallback''s Standard_D4ads_v5 from its own series (2026-11-04)' {

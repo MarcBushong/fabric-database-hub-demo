@@ -1,7 +1,7 @@
-/// The demo's targets and platform scopes. T1, T2, and T3 are the SQL targets; T4 and T4-replica are the PostgreSQL flexible server and its read replica, whose Azure Monitor metrics the live-activity notebook saves when the scripts pass them (ADR 0025); T5 is the Azure Cosmos DB account, whose Azure Monitor metrics it saves the same way (ADR 0027); the other rows are the scopes that validation checks report on. Sorted in a fixed T1-to-T5 order; never colored by hue in the report.
+/// The demo's targets and platform scopes. T1, T2, and T3 are the SQL targets; T4 and T4-replica are the PostgreSQL flexible server and its read replica, whose Azure Monitor metrics the live-activity notebook saves when the scripts pass them (ADR 0025); T5 is the Azure Cosmos DB account, whose Azure Monitor metrics it saves the same way (ADR 0027); the other rows are the scopes that validation checks report on, and the ones that the demo's Azure costs are attributed to (ask, shared, control, golden). Sorted in a fixed T1-to-T5 order; never colored by hue in the report.
 table Target
 
-    /// Join key, the target value the notebooks write (T1, T2, T3, T4, T4-replica, T5, all, fabric, subscription, tenant, github, repo).
+    /// Join key, the target value the notebooks write (T1, T2, T3, T4, T4-replica, T5, all, fabric, subscription, tenant, github, repo; and ask, shared, control, and golden, which only Azure Costs uses).
     column 'Target Key'
         dataType: string
         isHidden
@@ -59,6 +59,10 @@ table Target
                         { "subscription", "Azure subscription", "Subscription", "Platform scope", "Azure subscription and resource group", 9 },
                         { "tenant", "Fabric tenant", "Tenant", "Platform scope", "Tenant settings", 10 },
                         { "github", "GitHub", "GitHub", "Platform scope", "GitHub repository and Actions", 11 },
-                        { "repo", "Repository", "Repo", "Platform scope", "Static checks", 12 }
+                        { "repo", "Repository", "Repo", "Platform scope", "Static checks", 12 },
+                        { "ask", "Ask relay", "Ask", "Platform scope", "The Insights app's Ask relay on Azure Container Apps", 13 },
+                        { "shared", "Shared resources", "Shared", "Platform scope", "The demo resource group's network, Bastion, and monitoring", 14 },
+                        { "control", "Session control", "Control", "Platform scope", "The session control's resource group, rg-<prefix>-control", 15 },
+                        { "golden", "Golden images", "Golden", "Platform scope", "T2's golden snapshots, rg-<prefix>-golden", 16 }
                     }
                 )

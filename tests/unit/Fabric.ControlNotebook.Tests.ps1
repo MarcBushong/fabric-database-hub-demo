@@ -396,6 +396,25 @@ def stopped_status(session_id, ended, running=None, kept=None):
     return status
 
 
+def cost_pointer(session, read, status="Read"):
+    """The demo's Azure costs as the runbook's stop keeps them (Read-DbHubAzureCost, W2-e, 2026-12-09): with a read that has
+    rows, one bundle, an earlier version of the metrics secret (ContosoCare.CostBundle, gzip and base64), which this adds to
+    VERSIONS; the pointer for the stopped status."""
+    import base64 as _b64, gzip as _gzip, hashlib as _hash
+    pointer = {"version": 1, "status": status, "readAtUtc": iso(read), "resourceGroup": "rg-dbhub-demo", "fromDate": "2026-10-14",
+               "toDate": iso(read)[:10], "rows": 0, "bundles": [], "sha256": "", "message": "x"}
+    if status == "Read":
+        document = {"version": 1, "source": "session", "sessionId": session, "reads": [dict(
+            {key: pointer[key] for key in ("resourceGroup", "readAtUtc", "fromDate", "toDate")}, outcome="Read",
+            resources=[["microsoft.compute/virtualmachines", "sqlvm01"]], services=["Virtual Machines"], currencies=["USD"],
+            rows=[[20261113, 0, 0, 0, 1.5, 1.5], [20261114, 0, 0, 0, 1.25, 1.25]])]}
+        data = _b64.b64encode(_gzip.compress(json.dumps(document).encode("utf-8"))).decode("ascii")
+        pointer.update(rows=2, bundles=["c" * 32], sha256=_hash.sha256(data.encode("utf-8")).hexdigest())
+        VERSIONS["c" * 32] = json.dumps({"kind": "ContosoCare.CostBundle", "version": 1, "sessionId": session, "part": 1, "parts": 1,
+                                         "sha256": pointer["sha256"], "data": data})
+    return pointer
+
+
 def readiness_reading(session, read, status="Read"):
     """T2's migration readiness as the runbook's stop reads it (Read-DbHubT2Migration, item 10, 2026-12-09)."""
     reading = {"version": 1, "source": "session", "sessionId": session, "status": status, "readAtUtc": iso(read)}
@@ -432,7 +451,8 @@ if scenario in ("stoppedend", "stoppedold"):
     # 2026-11-19 wrote its stopped status, with no plan.
     ended = Clock.now - (real_dt.timedelta(days=10) if scenario == "stoppedold" else real_dt.timedelta(minutes=5))
     # A stop whose role couldn't read T2's migration readiness yet (item 10, 2026-12-09): nothing to pass for it.
-    VAULT["dbhub-session-status"] = json.dumps(dict(stopped_status("b" * 32, ended), t2Migration=readiness_reading("b" * 32, ended, "NotGranted")))
+    VAULT["dbhub-session-status"] = json.dumps(dict(stopped_status("b" * 32, ended), t2Migration=readiness_reading("b" * 32, ended, "NotGranted"),
+                                                    costs=cost_pointer("b" * 32, ended, "NotGranted")))
     VAULT["dbhub-session-metrics"] = json.dumps({"version": 1, "sessionId": "b" * 32, "capturedUtc": iso(ended), "startUtc": iso(ended - real_dt.timedelta(minutes=90)),
                                                  "endUtc": iso(ended), "windowMinutes": 90, "intervalMinutes": 1, "servers": [], "series": [{"metric": "cpu_percent"}]}, separators=(",", ":"))
 if scenario in ("stoppedplan", "stoppedplannometrics"):
@@ -549,7 +569,8 @@ def runbook(body):
             VAULT["dbhub-session-status"] = json.dumps(stopped)
         if session and scenario == "sessioncosmos":
             # A runbook with T2's migration readiness (item 10, 2026-12-09): the stop's read, in its stopped status.
-            VAULT["dbhub-session-status"] = json.dumps(dict(json.loads(VAULT["dbhub-session-status"]), t2Migration=readiness_reading(session, Clock.now)))
+            VAULT["dbhub-session-status"] = json.dumps(dict(json.loads(VAULT["dbhub-session-status"]), t2Migration=readiness_reading(session, Clock.now),
+                                                            costs=cost_pointer(session, Clock.now)))
         if session:
             accepted = RUNBOOK["accepted"] or Clock.now
             document = {"version": 1, "sessionId": session, "capturedUtc": iso(Clock.now), "startUtc": iso(accepted), "endUtc": iso(Clock.now),
@@ -2511,6 +2532,12 @@ print(json.dumps({
         $readiness.sessionId | Should -Be $job.SESSION_ID
         $readiness.status | Should -Be 'Read'
         $readiness.targets.azureSqlManagedInstance.readiness | Should -Be 'Ready'
+        # The demo's Azure costs that the stop read (W2-e, 2026-12-09): its bundle's document, as AZURE_COSTS.
+        $costs = $job.AZURE_COSTS | ConvertFrom-Json
+        $costs.sessionId | Should -Be $job.SESSION_ID
+        $costs.reads[0].outcome | Should -Be 'Read'
+        @($costs.reads[0].rows).Count | Should -Be 2
+        $report.printed | Should -Not -Match 'Azure costs'
     }
 
     It 'leaves T5''s ACTIVITIES entry out when T5 isn''t one of the demo''s targets, and lists T5''s beats only until its own end' {
@@ -2682,6 +2709,10 @@ print(json.dumps(out))
             # Its stop couldn't read T2's migration readiness (NotGranted, item 10): nothing goes for it, and nothing warns.
             $report.refs[0].args.PSObject.Properties.Name | Should -Not -Contain 'MIGRATION_READINESS'
             $report.printed | Should -Not -Match 'migration readiness'
+            # Its costs' read was refused too: the history records that read, with no rows (W2-e).
+            $costs = $report.refs[0].args.AZURE_COSTS | ConvertFrom-Json
+            $costs.reads[0].outcome | Should -Be 'NotGranted'
+            $costs.reads[0].PSObject.Properties.Name | Should -Not -Contain 'rows'
             # Its window from its metrics, five minutes either side (ConvertFrom-Json reads the times as dates).
             ([datetime]$report.refs[0].args.WINDOW_START_UTC).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-11-14T12:20:00Z'
             ([datetime]$report.refs[0].args.WINDOW_END_UTC).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-11-14T14:00:00Z'

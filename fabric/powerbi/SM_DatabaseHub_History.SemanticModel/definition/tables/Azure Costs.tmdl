@@ -1,0 +1,89 @@
+/// The demo's actual costs, as Cost Management reports them: one row per day, resource, and service of each read of a resource group (Cost Reads), in the currency Cost Management returned. Each resource group's day keeps its latest read's rows only, so a sum counts each cost once. Read at each session's stop (the demo resource group), each stop-demo.ps1 -SaveHistory, and each deploy (also rg-<prefix>-control and rg-<prefix>-golden). Never an ID; never converted between currencies (ADR 0030's amendment of 2026-12-09, W2-e).
+table 'Azure Costs'
+
+    /// The notebook's RUN_ID: session-<SESSION_ID> for a control session, as the other history tables.
+    column 'Run ID'
+        dataType: string
+        isHidden
+        sourceColumn: run_id
+
+    /// The read the row came from: <source>:<yyyymmddThhmmssZ>, with its resource group in Cost Reads.
+    column 'Read ID'
+        dataType: string
+        sourceColumn: read_id
+
+    /// Who read it: session (the session control at a session's stop), stop (stop-demo.ps1 -SaveHistory), or deploy.
+    column Source
+        dataType: string
+        sourceColumn: source
+
+    /// When Cost Management was read (UTC).
+    column 'Read At UTC'
+        dataType: dateTime
+        formatString: yyyy-mm-dd hh:nn
+        sourceColumn: read_at_utc
+
+    /// The day the cost was incurred, as Cost Management dates it (UTC).
+    column 'Usage Date'
+        dataType: dateTime
+        formatString: yyyy-mm-dd
+        sourceColumn: usage_date
+
+    /// The resource group, lowercase.
+    column 'Resource Group'
+        dataType: string
+        sourceColumn: resource_group
+
+    /// The resource's name, lowercase, with its parent's for a child resource (for example azuresql01-<id>/contosocare); empty when Cost Management names no resource.
+    column 'Resource Name'
+        dataType: string
+        sourceColumn: resource_name
+
+    /// The resource's type, lowercase, for example microsoft.compute/virtualmachines.
+    column 'Resource Type'
+        dataType: string
+        sourceColumn: resource_type
+
+    /// Cost Management's service name, for example Virtual Machines.
+    column 'Service Name'
+        dataType: string
+        sourceColumn: service_name
+
+    /// What the resource serves: T1 to T5, T4-replica, ask (the Insights app's Ask relay), shared (the rest of the demo resource group), control, or golden.
+    column 'Target Key'
+        dataType: string
+        isHidden
+        sourceColumn: target
+
+    /// Actual cost, as Cost Management reports it, in Currency. Add it up within one currency only.
+    column Cost
+        dataType: double
+        formatString: #,0.00##
+        summarizeBy: sum
+        sourceColumn: cost
+
+    /// The currency Cost Management returned for Cost, for example USD or EUR.
+    column Currency
+        dataType: string
+        sourceColumn: currency
+
+    /// Cost Management's own figure in USD, when it reports one; empty otherwise. Never a conversion of this repository's.
+    column 'Cost USD'
+        dataType: double
+        formatString: #,0.00##
+        summarizeBy: sum
+        sourceColumn: cost_usd
+
+    /// The usage date; relates the table to Date, as the other history tables.
+    column 'Report Date UTC'
+        dataType: dateTime
+        isHidden
+        formatString: yyyy-mm-dd
+        sourceColumn: report_date_utc
+
+    partition 'Azure Costs' = entity
+        mode: directLake
+        source
+            entityName: azure_costs
+            schemaName: dbo
+            expressionSource: 'DirectLake - LH_DatabaseHub'

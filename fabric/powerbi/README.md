@@ -4,7 +4,7 @@ This folder holds the demo's history surface: a Direct Lake semantic model over 
 
 | Item | What it is |
 |---|---|
-| `SM_DatabaseHub_History` | Semantic model, Direct Lake on OneLake, over the twenty Delta tables that the notebooks write to `LH_DatabaseHub`: `validation_results`, `scenario_runs`, `telemetry_snapshots`, `analysis_findings`, `incident_windows`, and `migration_readiness` ([below](#t2s-migration-readiness-2026-12-09)), and the Incident RCA's fourteen (`rca_*`, [below](#the-incident-rcas-tables-2026-11-20)). It has five calculated dimensions (Target, Status, Analysis, Signal, Date), 46 relationships, and 128 measures. |
+| `SM_DatabaseHub_History` | Semantic model, Direct Lake on OneLake, over the twenty-three Delta tables that the notebooks write to `LH_DatabaseHub`: `validation_results`, `scenario_runs`, `telemetry_snapshots`, `analysis_findings`, `incident_windows`, `migration_readiness` ([below](#t2s-migration-readiness-2026-12-09)), `azure_costs`, `cost_reads`, and `cost_estimates` ([below](#the-demos-azure-costs-2026-12-09)), and the Incident RCA's fourteen (`rca_*`, [below](#the-incident-rcas-tables-2026-11-20)). It has five calculated dimensions (Target, Status, Analysis, Signal, Date), 50 relationships, and 128 measures. |
 | `RPT_DatabaseHub_History` | Report with four pages: **Estate at a glance**, **The incident, minute by minute** (also the drillthrough target on a target), **Signal explorer**, and **Readiness checks**, in the dark "DbHub Cockpit Dark" theme. Every page says it's history and gives its times in UTC. |
 
 The approved design is [`_brief/report-spec.md`](_brief/report-spec.md); its `Design Brief:` block is the contract that the report is generated from.
@@ -35,6 +35,10 @@ Direct Lake can't read a table the lakehouse doesn't have, so `configure-powerbi
 ### T2's migration readiness (2026-12-09)
 
 **Migration Readiness** (`migration_readiness`, [the history](../README.md#t2s-migration-readiness-in-the-history-2026-12-09)) has one row per read of T2's migration assessment and Azure SQL target type: at each session's stop, each `stop-demo.ps1 -SaveHistory`, and each deploy. It relates to Target (`T2`) and Date (the read's day), has no measure, and the report's pages don't show it; the Insights app reads it for T2's readiness and its trend, and its model guide lists it. A lakehouse that doesn't have the table yet gets it as the RCA's tables come: the model leaves it out, and `FABRIC.SEMANTICMODEL.HISTORY` is a **Warning** that says what adds it, until the activity notebook's next run creates it.
+
+### The demo's Azure costs (2026-12-09)
+
+**Azure Costs** (`azure_costs`), **Cost Reads** (`cost_reads`), and **Cost Estimates** (`cost_estimates`) hold the demo's actual costs, as Cost Management reports them, each read's window and outcome, and each deploy's estimate at list price ([the history](../README.md#the-demos-azure-costs-in-the-history-2026-12-09)). Azure Costs relates to Target, whose rows `ask`, `shared`, `control`, and `golden` are its own, and to Date (the usage date); Cost Reads and Cost Estimates relate to Date. They have no measure, and the report's pages don't show them; the Insights app's cost lens reads them, in each cost's own currency, and its model guide lists them. A lakehouse that doesn't have the tables yet gets them as Migration Readiness does (`FABRIC.SEMANTICMODEL.HISTORY`).
 
 ## History and live
 
@@ -76,7 +80,7 @@ The script runs unattended: no prompts, and re-runs converge. It finds each item
 
 | Step | What runs | Records |
 |---|---|---|
-| 1. Semantic model | `Get-DemoRcaModelTablePlan` (the RCA tables the lakehouse has, `FABRIC.SEMANTICMODEL.RCA`, and `migration_readiness`, `FABRIC.SEMANTICMODEL.HISTORY`), then `Get-DemoFabricSemanticModelDefinition` (TMDL, lakehouse filled in, a missing RCA table left out), then `Import-DemoFabricItem`: List Items, then Create Item or Update Item Definition | `FABRIC.IMPORT.SM_DATABASEHUB_HISTORY` |
+| 1. Semantic model | `Get-DemoRcaModelTablePlan` (the RCA tables the lakehouse has, `FABRIC.SEMANTICMODEL.RCA`, and `migration_readiness` and the costs' three, `FABRIC.SEMANTICMODEL.HISTORY`), then `Get-DemoFabricSemanticModelDefinition` (TMDL, lakehouse filled in, a missing RCA table left out), then `Import-DemoFabricItem`: List Items, then Create Item or Update Item Definition | `FABRIC.IMPORT.SM_DATABASEHUB_HISTORY` |
 | 2. Refresh | `Invoke-DemoSemanticModelRefresh`: one enhanced refresh (Direct Lake framing), polled until it finishes. Tables that a notebook has just created in a new lakehouse take a while to reach Direct Lake (about 20 minutes on 2026-10-27), so a refresh that can't see some of them (0xC14700DF) is sent again every 2 minutes for up to 30 minutes (`-RefreshRetryMinutes`) | `FABRIC.SEMANTICMODEL.REFRESH` |
 | 3. Data | `Test-DemoSemanticModelData`: row counts of the five tables and of the RCA tables the model has (one probe finds which), then every measure with `EVALUATE ROW(...)`, and `INFO.MEASURES()` | `FABRIC.SEMANTICMODEL.ROWS`, `.MEASURE.<TABLE>.<MEASURE>`, `.INFOMEASURES`, `.DATA` |
 | 4. Report | `Get-DemoFabricReportDefinition` (the minimal `byConnection` form), `Import-DemoFabricItem`, then `Test-DemoPowerBIReport` | `FABRIC.IMPORT.RPT_DATABASEHUB_HISTORY`, `FABRIC.REPORT.BINDING`, `FABRIC.REPORT.PAGES` |

@@ -158,7 +158,7 @@ Describe 'Get-DemoFabricSemanticModelDefinition' {
         $paths | Should -Contain 'definition/tables/Telemetry Snapshots.tmdl'
         $paths | Should -Not -Contain '.platform'
         @($paths | Where-Object { $_ -match '\\' }) | Should -BeNullOrEmpty
-        $model.Evidence.tables | Should -Be 25
+        $model.Evidence.tables | Should -Be 28
         $model.Evidence.measures | Should -Be 128
         @($model.Evidence.excludedTables) | Should -BeNullOrEmpty
         $expressions = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String((@($model.Definition.parts) | Where-Object { $_.path -eq 'definition/expressions.tmdl' }).payload))
@@ -240,16 +240,16 @@ Describe 'Get-DemoFabricSemanticModelDefinition' {
         $paths = @($model.Definition.parts | ForEach-Object { $_.path })
         @($paths | Where-Object { $_ -like 'definition/tables/RCA *' }) | Should -BeNullOrEmpty
         $paths | Should -Contain 'definition/tables/Telemetry Snapshots.tmdl'
-        # The ten tables the release had before the Incident RCA, and Migration Readiness (2026-12-09).
-        $model.Evidence.tables | Should -Be 11
+        # The ten tables the release had before the Incident RCA, Migration Readiness (2026-12-09), and the Azure costs' three (W2-e).
+        $model.Evidence.tables | Should -Be 14
         $model.Evidence.measures | Should -Be 114
         @($model.Evidence.excludedTables) | Should -Be $rca
         $modelTmdl = & $decode 'definition/model.tmdl'
         $modelTmdl | Should -Not -Match 'RCA '
-        @([regex]::Matches($modelTmdl, '(?m)^ref table ')).Count | Should -Be 11
+        @([regex]::Matches($modelTmdl, '(?m)^ref table ')).Count | Should -Be 14
         $relationships = & $decode 'definition/relationships.tmdl'
         $relationships | Should -Not -Match 'RCA '
-        @([regex]::Matches($relationships, '(?m)^relationship ')).Count | Should -Be 18
+        @([regex]::Matches($relationships, '(?m)^relationship ')).Count | Should -Be 22
         $relationships | Should -Match "(?m)^relationship 'Incident Windows to Date'$"
         $relationships | Should -Match '\n$'
         # The model the release had before the Incident RCA, part for part.
@@ -269,7 +269,7 @@ Describe 'Get-DemoRcaModelTablePlan (ADR 0031)' {
     }
 
     It 'reads every RCA table when the lakehouse has them: one read-only list on OneLake, with the token it was given' {
-        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + $script:rcaNames)) })
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + $script:rcaNames)) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
         @($plan.Excluded) | Should -BeNullOrEmpty
         $plan.Result.checkId | Should -Be 'FABRIC.SEMANTICMODEL.RCA'
@@ -281,7 +281,7 @@ Describe 'Get-DemoRcaModelTablePlan (ADR 0031)' {
     }
 
     It 'leaves out the RCA tables a current-release lakehouse doesn''t have yet, and says what adds them' {
-        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'rca_sessions')) })
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates', 'rca_sessions')) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
         @($plan.Excluded) | Should -Be @($script:rcaModelTables | Where-Object { $_ -ne 'RCA Sessions' })
         $plan.Result.status | Should -Be 'Warning'
@@ -292,7 +292,7 @@ Describe 'Get-DemoRcaModelTablePlan (ADR 0031)' {
 
     It 'leaves out only the sidecar''s six for a lakehouse from the release before the sidecar, whose notebook hasn''t run since the update (2026-11-23)' {
         $evidence = @($script:rcaLakeTables | Where-Object { $_ -notlike 'rca_query_*' -and $_ -ne 'rca_connections' })
-        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + $evidence)) })
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + $evidence)) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
         @($plan.Excluded) | Should -Be @('RCA Query Stats', 'RCA Query Waits', 'RCA Query Plans', 'RCA Query Events', 'RCA Query Coverage', 'RCA Connections')
         $plan.Result.status | Should -Be 'Warning'
@@ -302,31 +302,31 @@ Describe 'Get-DemoRcaModelTablePlan (ADR 0031)' {
     It 'leaves all of them out when the lakehouse has no table folder yet, or OneLake refuses the list, or there''s no token' {
         Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-WebResponse 404 @{ error = @{ code = 'PathNotFound'; message = 'The specified path does not exist.' } }) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
-        # The RCA's fourteen, and Migration Readiness (2026-12-09).
-        @($plan.Excluded).Count | Should -Be 15
+        # The RCA's fourteen, Migration Readiness (2026-12-09), and the Azure costs' three (W2-e).
+        @($plan.Excluded).Count | Should -Be 18
         [bool]$plan.Result.evidence['listed'] | Should -BeTrue
         $plan.Listed | Should -BeTrue
 
         Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-WebResponse 403 @{ error = @{ code = 'AuthorizationPermissionMismatch'; message = 'This request is not authorized.' } }) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
-        @($plan.Excluded).Count | Should -Be 15
+        @($plan.Excluded).Count | Should -Be 18
         $plan.Result.status | Should -Be 'Warning'
         $plan.Result.message | Should -Match 'couldn''t be listed \(HTTP 403 AuthorizationPermissionMismatch'
         [bool]$plan.Result.evidence['listed'] | Should -BeFalse
         $plan.Listed | Should -BeFalse
         $plan.History.checkId | Should -Be 'FABRIC.SEMANTICMODEL.HISTORY'
         $plan.History.status | Should -Be 'Warning'
-        $plan.History.message | Should -Match '^The lakehouse''s tables couldn''t be listed, so the history model leaves out migration_readiness too'
+        $plan.History.message | Should -Match '^The lakehouse''s tables couldn''t be listed, so the history model leaves out migration_readiness, cost_reads, azure_costs, cost_estimates too, in case they aren''t there yet'
 
         Set-WebMock @()
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId
-        @($plan.Excluded).Count | Should -Be 15
+        @($plan.Excluded).Count | Should -Be 18
         $plan.Result.message | Should -Match 'no OneLake \(Storage\) token was requested'
         $script:requests.Count | Should -Be 0
     }
 
     It 'reads Migration Readiness once the lakehouse has migration_readiness, and leaves it out with a Warning and the same fix until then (item 10, 2026-12-09)' {
-        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results') + $script:rcaNames)) })
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'cost_reads', 'azure_costs', 'cost_estimates') + $script:rcaNames)) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
         @($plan.Excluded) | Should -Be @('Migration Readiness')
         @($plan.Missing) | Should -Be @('migration_readiness')
@@ -335,12 +335,22 @@ Describe 'Get-DemoRcaModelTablePlan (ADR 0031)' {
         $plan.History.status | Should -Be 'Warning'
         $plan.History.message | Should -Match '^The lakehouse doesn''t have migration_readiness yet, so the history model leaves Migration Readiness out until it does: Direct Lake can''t read a missing table\. It holds T2''s migration readiness at each read, so the Insights app shows it as of the last deploy until then\.'
         $plan.History.remediation | Should -Match 'configure-fabric\.ps1 -SkipHubChecks -Notebook NB_DatabaseHub_LiveActivity -RunLiveActivity'
-        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + $script:rcaNames)) })
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + $script:rcaNames)) })
         $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
         @($plan.Excluded) | Should -BeNullOrEmpty
         $plan.History.status | Should -Be 'Pass'
         # The data check counts it as an optional table, as the RCA's.
         (InModuleScope -ModuleName DbHubDemo { (Get-Command Test-DemoSemanticModelData).Parameters['OptionalTable'] }) | Should -Not -BeNullOrEmpty
+    }
+    It 'reads the Azure costs'' three tables once the lakehouse has them, and leaves them out with one Warning until then (W2-e, 2026-12-09)' {
+        Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing (@('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + $script:rcaNames)) })
+        $plan = Get-DemoRcaModelTablePlan -WorkspaceId $script:workspaceId -LakehouseId $script:lakehouseId -Token $script:token
+        @($plan.Excluded) | Should -Be @('Cost Reads', 'Azure Costs', 'Cost Estimates')
+        @($plan.Missing) | Should -Be @('cost_reads', 'azure_costs', 'cost_estimates')
+        $plan.Result.status | Should -Be 'Pass'
+        $plan.History.status | Should -Be 'Warning'
+        $plan.History.message | Should -Match '^The lakehouse doesn''t have cost_reads, azure_costs, cost_estimates yet, so the history model leaves Cost Reads, Azure Costs, Cost Estimates out until it does: Direct Lake can''t read a missing table\. It holds each read of the demo''s Azure costs'
+        $plan.History.message | Should -Match 'creates them on its next history save'
     }
     It 'asks the Azure CLI for a Storage token only, and requests or assigns no role (no new grant)' {
         Set-WebMock @(@{ Method = 'Get'; Match = $script:oneLakeList; Responses = @(New-TableListing $script:rcaNames) })
@@ -659,7 +669,7 @@ Describe 'configure-powerbi.ps1' {
         $pages = $script:pages
         # The lakehouse's tables, which decide whether the model reads the Incident RCA's (ADR 0031) and Migration Readiness:
         # all twenty here.
-        $tables = @{ paths = @(foreach ($table in @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + $script:rcaLakeTables) { @{ name = "$script:lakehouseId/Tables/dbo/$table"; isDirectory = 'true' } }) }
+        $tables = @{ paths = @(foreach ($table in @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + $script:rcaLakeTables) { @{ name = "$script:lakehouseId/Tables/dbo/$table"; isDirectory = 'true' } }) }
         Mock -ModuleName DbHubDemo -CommandName Get-DemoStorageToken -MockWith { [System.Net.NetworkCredential]::new('', ('tok' + ('s' * 40))).SecurePassword }
         # Static, ordered responses only: while configure-powerbi.ps1 runs, "$script:" in a responder would be its scope.
         Set-WebMock @(
@@ -761,7 +771,7 @@ Describe 'configure-powerbi.ps1' {
         for ($index = 0; $index -lt $script:rcaLakeTables.Count; $index++) {
             $rcaTables[$script:rcaLakeTables[$index]] = $script:rcaModelTables[$index]
         }
-        $tables = @{ paths = @(foreach ($table in @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness') + @($rcaTables.Keys)) { @{ name = "$script:lakehouseId/Tables/dbo/$table"; isDirectory = 'true' } }) }
+        $tables = @{ paths = @(foreach ($table in @('scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'validation_results', 'migration_readiness', 'cost_reads', 'azure_costs', 'cost_estimates') + @($rcaTables.Keys)) { @{ name = "$script:lakehouseId/Tables/dbo/$table"; isDirectory = 'true' } }) }
         $empty = @{}
         foreach ($name in $rcaTables.Values) {
             $empty[$name] = 0

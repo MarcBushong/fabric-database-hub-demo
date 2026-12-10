@@ -1,0 +1,67 @@
+/// Each read of the demo's Azure costs, one row per read and resource group: the days it covered and its outcome, so a day without rows in Azure Costs can be told apart from a day that wasn't read. Read, NotGranted, TimedOut, Unsupported, or Failed; only a read with outcome Read has rows (ADR 0030's amendment of 2026-12-09, W2-e).
+table 'Cost Reads'
+
+    /// The notebook's RUN_ID: session-<SESSION_ID> for a control session, as the other history tables.
+    column 'Run ID'
+        dataType: string
+        isHidden
+        sourceColumn: run_id
+
+    /// The read: <source>:<yyyymmddThhmmssZ>, the same for each resource group it read.
+    column 'Read ID'
+        dataType: string
+        sourceColumn: read_id
+
+    /// Who read it: session (the session control at a session's stop), stop (stop-demo.ps1 -SaveHistory), or deploy.
+    column Source
+        dataType: string
+        sourceColumn: source
+
+    /// When Cost Management was read (UTC).
+    column 'Read At UTC'
+        dataType: dateTime
+        formatString: yyyy-mm-dd hh:nn
+        sourceColumn: read_at_utc
+
+    /// The resource group, lowercase.
+    column 'Resource Group'
+        dataType: string
+        sourceColumn: resource_group
+
+    /// The first day the read covered (UTC). A read keeps a day's rows only while no later read of its resource group covered that day.
+    column 'Read From Date'
+        dataType: dateTime
+        formatString: yyyy-mm-dd
+        sourceColumn: read_from_date
+
+    /// The last day the read covered (UTC): the day it was read, whose costs Cost Management can still add to.
+    column 'Read To Date'
+        dataType: dateTime
+        formatString: yyyy-mm-dd
+        sourceColumn: read_to_date
+
+    /// Read, NotGranted (the reader's role can't read costs), TimedOut, Unsupported (Cost Management has no data for the scope yet), or Failed.
+    column Outcome
+        dataType: string
+        sourceColumn: outcome
+
+    /// The rows the read added to Azure Costs.
+    column 'Cost Rows'
+        dataType: int64
+        formatString: #,0
+        summarizeBy: none
+        sourceColumn: cost_rows
+
+    /// The UTC date of the read; relates the table to Date, as the other history tables.
+    column 'Report Date UTC'
+        dataType: dateTime
+        isHidden
+        formatString: yyyy-mm-dd
+        sourceColumn: report_date_utc
+
+    partition 'Cost Reads' = entity
+        mode: directLake
+        source
+            entityName: cost_reads
+            schemaName: dbo
+            expressionSource: 'DirectLake - LH_DatabaseHub'

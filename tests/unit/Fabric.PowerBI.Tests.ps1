@@ -87,11 +87,11 @@ Describe 'Semantic model SM_DatabaseHub_History (Phase 19)' {
         $model | Should -Match 'culture: en-US'
         $model | Should -Match 'discourageImplicitMeasures'
         # The ten tables before the Incident RCA, and its fourteen (ADR 0031): the evidence document's eight and the sidecar's
-        # six (2026-11-23), and Migration Readiness (2026-12-09, item 10), each with a ref in model.tmdl.
-        $tableFiles.Count | Should -Be 25
-        @([regex]::Matches($model, '(?m)^ref table ')).Count | Should -Be 25
+        # six (2026-11-23), Migration Readiness (2026-12-09, item 10), and the Azure costs' three (2026-12-09, W2-e), each with a ref in model.tmdl.
+        $tableFiles.Count | Should -Be 28
+        @([regex]::Matches($model, '(?m)^ref table ')).Count | Should -Be 28
         @($script:measures).Count | Should -Be 128
-        ([regex]::Matches((Get-Content -LiteralPath (Join-Path -Path $modelRoot -ChildPath 'definition/relationships.tmdl') -Raw), '(?m)^relationship ')).Count | Should -Be 46
+        ([regex]::Matches((Get-Content -LiteralPath (Join-Path -Path $modelRoot -ChildPath 'definition/relationships.tmdl') -Raw), '(?m)^relationship ')).Count | Should -Be 50
     }
 
     It 'commits no real ID: the only GUIDs are the all-zero OneLake placeholder, twice' {
@@ -107,7 +107,7 @@ Describe 'Semantic model SM_DatabaseHub_History (Phase 19)' {
         $text = ($tableFiles | ForEach-Object { [System.IO.File]::ReadAllText($_.FullName) }) -join "`n"
         $entities = @([regex]::Matches($text, '(?m)^\s+entityName:\s*(\S+)\s*$') | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
         $rca = (Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'rca/history-tables.json') -Raw | ConvertFrom-Json).tables.name
-        $entities | Should -Be @(@('analysis_findings', 'incident_windows', 'migration_readiness', 'scenario_runs', 'telemetry_snapshots', 'validation_results') + @($rca) | Sort-Object)
+        $entities | Should -Be @(@('analysis_findings', 'azure_costs', 'cost_estimates', 'cost_reads', 'incident_windows', 'migration_readiness', 'scenario_runs', 'telemetry_snapshots', 'validation_results') + @($rca) | Sort-Object)
         @([regex]::Matches($text, '(?m)^\s+schemaName:\s*(\S+)\s*$') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @('dbo')
         @([regex]::Matches($text, "(?m)^\s+expressionSource:\s*(.+?)\s*$") | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique) | Should -Be @("'DirectLake - LH_DatabaseHub'")
     }

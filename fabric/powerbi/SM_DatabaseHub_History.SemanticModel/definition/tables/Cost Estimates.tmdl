@@ -1,0 +1,96 @@
+/// The repository's estimate at list price that each deploy made (Get-DemoCostEstimate, from the Azure Retail Prices API), one row per deploy: an estimate, never a cost. Compare it with Azure Costs only within one currency (ADR 0030's amendment of 2026-12-09, W2-e).
+table 'Cost Estimates'
+
+    /// The notebook's RUN_ID of the deploy's history snapshot.
+    column 'Run ID'
+        dataType: string
+        isHidden
+        sourceColumn: run_id
+
+    /// When preflight made the estimate (UTC).
+    column 'Estimated At UTC'
+        dataType: dateTime
+        formatString: yyyy-mm-dd hh:nn
+        sourceColumn: estimated_at_utc
+
+    /// The sizing profile the estimate priced.
+    column Profile
+        dataType: string
+        sourceColumn: profile
+
+    /// The Azure region the estimate priced.
+    column Region
+        dataType: string
+        sourceColumn: region
+
+    /// The currency of the estimate's list prices.
+    column Currency
+        dataType: string
+        sourceColumn: currency
+
+    /// The day of the list prices.
+    column 'Prices On'
+        dataType: dateTime
+        formatString: yyyy-mm-dd
+        sourceColumn: prices_on
+
+    /// The hours of a demo session that the estimate priced.
+    column 'Session Hours'
+        dataType: double
+        formatString: #,0.##
+        summarizeBy: none
+        sourceColumn: session_hours
+
+    /// The estimated cost of one session.
+    column 'Session Cost'
+        dataType: double
+        formatString: #,0.00
+        summarizeBy: none
+        sourceColumn: session_cost
+
+    /// The estimated cost of an hour with the demo running.
+    column 'Hourly Running'
+        dataType: double
+        formatString: #,0.00
+        summarizeBy: none
+        sourceColumn: hourly_running
+
+    /// The estimated month with the demo stopped throughout.
+    column 'Idle Monthly'
+        dataType: double
+        formatString: #,0.00
+        summarizeBy: none
+        sourceColumn: idle_monthly
+
+    /// The estimated month of light use.
+    column 'Light Use Monthly'
+        dataType: double
+        formatString: #,0.00
+        summarizeBy: none
+        sourceColumn: light_use_monthly
+
+    /// The estimated worst month, which preflight checks against the monthly ceiling.
+    column 'Monthly Worst Case'
+        dataType: double
+        formatString: #,0.00
+        summarizeBy: none
+        sourceColumn: monthly_worst_case
+
+    /// Whether the estimate includes Microsoft Defender for Cloud's plans.
+    column 'Defender Included'
+        dataType: boolean
+        sourceColumn: defender_included
+
+    /// The UTC date of the estimate; relates the table to Date, as the other history tables.
+    column 'Report Date UTC'
+        dataType: dateTime
+        isHidden
+        formatString: yyyy-mm-dd
+        sourceColumn: report_date_utc
+
+    partition 'Cost Estimates' = entity
+        mode: directLake
+        source
+            entityName: cost_estimates
+            schemaName: dbo
+            expressionSource: 'DirectLake - LH_DatabaseHub'

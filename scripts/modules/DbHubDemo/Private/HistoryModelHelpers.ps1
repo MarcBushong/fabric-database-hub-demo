@@ -13,4 +13,8 @@ function Get-DemoHistoryExtraTable {
     param()
 
     [pscustomobject]@{ Name = 'migration_readiness'; Model = 'Migration Readiness'; What = 'T2''s migration readiness at each read, so the Insights app shows it as of the last deploy until then' }
+    # The demo's Azure costs (W2-e, 2026-12-09): each read's window and outcome, its rows, and each deploy's estimate.
+    [pscustomobject]@{ Name = 'cost_reads'; Model = 'Cost Reads'; What = 'each read of the demo''s Azure costs, so the Insights app has no costs until then' }
+    [pscustomobject]@{ Name = 'azure_costs'; Model = 'Azure Costs'; What = 'the demo''s Azure costs as Cost Management reports them, so the Insights app has no costs until then' }
+    [pscustomobject]@{ Name = 'cost_estimates'; Model = 'Cost Estimates'; What = 'each deploy''s estimate at list price, so the Insights app has no estimate until then' }
 }

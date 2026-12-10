@@ -1576,6 +1576,26 @@ Describe 'stop-demo.ps1 -SaveHistory (Save-DemoFabricHistory)' {
         # T2's migration readiness (item 10, 2026-12-09): a read that didn't work, unless a test says otherwise.
         $script:readiness = [ordered]@{ version = 1; source = 'stop'; sessionId = ''; status = 'Failed'; readAtUtc = '2026-12-09T16:00:00Z' }
         Mock -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -MockWith { $script:readiness }
+        # The demo's Azure costs (W2-e, 2026-12-09): nothing read, unless a test says otherwise.
+        $script:azureCosts = [pscustomobject]@{ Json = ''; Reads = @() }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -MockWith { $script:azureCosts }
+    }
+
+    It 'sends the demo''s Azure costs, read now, as AZURE_COSTS to a copy of the notebook that knows them, without an estimate (W2-e, 2026-12-09)' {
+        $script:azureCosts = [pscustomobject]@{ Json = '{"version":1,"source":"stop","sessionId":"","reads":[]}'; Reads = @([pscustomobject]@{ ResourceGroup = 'rg-dbhub-demo'; Outcome = 'Read'; Rows = 3 }) }
+        $saved = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
+        $saved.Result.status | Should -Be 'Pass'
+        $saved.Result.evidence['azureCosts']['sent'] | Should -BeTrue
+        @($saved.Result.evidence['azureCosts']['reads'])[0]['outcome'] | Should -Be 'Read'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -Times 1 -Exactly -ParameterFilter { $Source -eq 'stop' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 1 -Exactly -ParameterFilter { $Parameter['AZURE_COSTS'] -match '"source":"stop"' -and -not $Parameter.Contains('COST_ESTIMATE') }
+        # A copy of the notebook from before them: nothing read or sent, and the save is a Pass as before.
+        $script:notebookKnows = [pscustomobject]@{ Known = $true; Has = $false; Error = '' }
+        $saved = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
+        $saved.Result.status | Should -Be 'Pass'
+        $saved.Result.evidence['azureCosts']['sent'] | Should -BeFalse
+        $saved.Result.evidence['azureCosts']['note'] | Should -Match 'from before the Azure costs in the history'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoAzureCostRead -Times 1 -Exactly
     }
 
     It 'sends T2''s migration readiness, read now, as MIGRATION_READINESS to a copy of the notebook that knows it, and nothing for a read that didn''t work (item 10, 2026-12-09)' {
@@ -1628,9 +1648,9 @@ Describe 'stop-demo.ps1 -SaveHistory (Save-DemoFabricHistory)' {
         }
         Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 2 -Exactly -ParameterFilter { $Parameter['POSTGRES_METRICS'] -eq '{"version":1}' }
 
-        # Without metrics, nothing is read.
+        # Without metrics, nothing is read for them (the Azure costs' check, W2-e, is each save's own).
         $null = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
-        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 4 -Exactly
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 4 -Exactly -ParameterFilter { $Parameter -eq 'POSTGRES_METRICS' }
     }
 
     It 'sends T5''s metrics as COSMOS_METRICS only to a copy of the notebook that knows it, and otherwise says that Azure Monitor keeps them (2026-11-18)' {

@@ -170,8 +170,27 @@ BeforeAll {
         # stop reads it for T2's migration readiness, or the HTTP status Azure answers it with instead.
         $script:arcStatus = 200
         $script:arcInstances = @(New-ArcInstance)
+        # The demo resource group's Azure costs (2026-12-09, W2-e): Cost Management's answers in order, else one page with no cost;
+        # the requests it got; and the seconds each request takes on the clock.
+        $script:costAnswers = [System.Collections.Generic.List[object]]::new()
+        $script:costRequests = [System.Collections.Generic.List[object]]::new()
+        $script:costSeconds = 0
     }
 
+    # One page of Cost Management's Query - Usage answer (W2-e, 2026-12-09): Daily, grouped by ResourceId and ServiceName, with
+    # Cost and CostUSD (or PreTaxCost alone), and nextLink to a next page when -Next names its skip token.
+    function New-CostPage([object[]] $Rows = @(), [string] $Next = '', [switch] $PreTax) {
+        $columns = @(if ($PreTax) { @{ name = 'PreTaxCost'; type = 'Number' } } else { @{ name = 'Cost'; type = 'Number' }; @{ name = 'CostUSD'; type = 'Number' } })
+        $columns += @(@{ name = 'UsageDate'; type = 'Number' }, @{ name = 'ResourceId'; type = 'String' }, @{ name = 'ServiceName'; type = 'String' }, @{ name = 'Currency'; type = 'String' })
+        $link = if ($Next) { 'https://management.azure.com/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.CostManagement/query?api-version=2026-06-01&$skiptoken=' + $Next } else { $null }
+        return (New-Response 200 (ConvertTo-Json -InputObject ([ordered]@{ properties = [ordered]@{ nextLink = $link; columns = $columns; rows = @($Rows) } }) -Depth 8 -Compress))
+    }
+
+    # A cost row of the demo resource group, as that answer has it: Cost, CostUSD, UsageDate, ResourceId, ServiceName, Currency.
+    function New-CostRow([double] $Cost, [int] $Day, [string] $Resource, [string] $Service, [string] $Currency = 'USD') {
+        $id = if ($Resource) { '/subscriptions/11111111-2222-3333-4444-555555555555/resourcegroups/rg-dbhub-demo/providers/' + $Resource } else { '' }
+        return , @($Cost, $Cost, $Day, $id, $Service, $Currency)
+    }
     # One Microsoft.AzureArcData/sqlServerInstances resource, as Sql Server Instances - List By Resource Group returns it:
     # hosted on an Arc machine, with its migration assessment's readiness per Azure SQL target type.
     function New-ArcInstance([string] $Name = 'arcsql01', [string] $Machine = 'arcsql01', [string] $Instance = 'MSSQLSERVER', [object] $Results = 'default', [object] $Enabled = $true, [string] $Uploaded = '2026-10-25T23:00:00Z') {
@@ -316,7 +335,17 @@ BeforeAll {
                 if ($script:t5Container -in 'Present', 'Deleting') { return (New-Response 200 '{"name":"patient-events","properties":{"resource":{"id":"patient-events"}}}') }
                 return (New-Response 404 '{"error":{"code":"NotFound","message":"Resource Not Found."}}')
             }
-            '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.AzureArcData/sqlServerInstances$' {
+            '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.CostManagement/query' {
+                # The demo resource group's Azure costs at a session's stop (W2-e, 2026-12-09).
+                $script:costRequests.Add([pscustomobject]@{ Path = $Path; Body = $Body; At = $script:clock })
+                $script:clock = $script:clock.AddSeconds($script:costSeconds)
+                if ($script:costAnswers.Count -gt 0) {
+                    $answer = $script:costAnswers[0]
+                    $script:costAnswers.RemoveAt(0)
+                    return $answer
+                }
+                return (New-CostPage)
+            }            '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.AzureArcData/sqlServerInstances$' {
                 # T2's migration readiness at a session's stop (2026-12-09, item 10). Azure's 403 names the subscription.
                 if ($script:arcStatus -eq 403) { return (New-Response 403 '{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization to perform action Microsoft.AzureArcData/sqlServerInstances/read over scope /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo."}}') }
                 if ($script:arcStatus -ne 200) { return (New-Response $script:arcStatus) }
@@ -1975,6 +2004,147 @@ Describe 'The control session (ADR 0026, 2026-11-14): one Run all, its read repl
         }
     }
 
+    It 'reads the demo resource group''s Azure costs last at a session''s stop: the 31 days by resource and service, every page, without any ID, in a cost bundle the stopped status points to (W2-e, 2026-12-09)' {
+        Mock Invoke-DbHubArm {
+            $script:calls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Body = $Body; At = $script:clock; TimeoutSec = $TimeoutSec; Attempts = $Attempts })
+            return (Invoke-TestAzure -Method $Method -Path $Path -Body $Body)
+        }
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:t4 = 'Ready'
+        $script:replica = 'Ready'
+        $script:replicaSku = 'Standard_D4ds_v5'
+        $script:groupTags = @{ DbHubT4Replica = 'Session'; DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        # Rows joined by commas, so each stays one row (a statement's array would be unrolled into its values).
+        $script:costAnswers.Add((New-CostPage -Next 'page2' -Rows @(
+                    (New-CostRow 1.5 20261026 'microsoft.compute/virtualmachines/sqlvm01' 'Virtual Machines'),
+                    (New-CostRow 0.25 20261026 'microsoft.compute/disks/sqlvm01-osdisk' 'Storage'),
+                    (New-CostRow 3.0 20261026 'microsoft.fabric/capacities/fabcap01' 'Microsoft Fabric'),
+                    (New-CostRow 0.75 20261026 'microsoft.sql/servers/azuresql01-abc123/databases/contosocare' 'SQL Database')
+                )))
+        $script:costAnswers.Add((New-CostPage -Rows @(
+                    (New-CostRow 1.25 20261027 'microsoft.compute/virtualmachines/sqlvm01' 'Virtual Machines'),
+                    (New-CostRow 0.05 20261027 '' 'Bandwidth')
+                )))
+        $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context (New-TestContext)
+        $result.status | Should -Be 'Stopped'
+        # Two pages of one query: the demo resource group, ActualCost, daily, from midnight UTC 31 days before today.
+        $script:costRequests.Count | Should -Be 2
+        $script:costRequests[0].Path | Should -Match '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.CostManagement/query$'
+        $script:costRequests[1].Path | Should -Match '/providers/Microsoft\.CostManagement/query\?\$skiptoken=page2$' -Because 'the next page is nextLink, whose api-version Invoke-DbHubArm adds back'
+        $body = $script:costRequests[0].Body
+        $body.type | Should -Be 'ActualCost'
+        $body.timeframe | Should -Be 'Custom'
+        $body.timePeriod.from | Should -Be '2026-09-26T00:00:00Z'
+        $body.dataset.granularity | Should -Be 'Daily'
+        @($body.dataset.grouping | ForEach-Object { $_.name }) | Should -Be @('ResourceId', 'ServiceName')
+        @($body.dataset.aggregation.Values | ForEach-Object { $_.name }) | Should -Be @('Cost', 'CostUSD')
+        # Each request within the read's 90 seconds, tried once by Invoke-DbHubArm; last, after the stop's billable work.
+        $requests = @($script:calls | Where-Object { $_.Path -match 'Microsoft\.CostManagement/query' })
+        @($requests | ForEach-Object { $_.Attempts }) | Should -Be @(1, 1)
+        @($requests | Where-Object { $_.TimeoutSec -gt 30 }) | Should -BeNullOrEmpty
+        $first = $script:calls.IndexOf($requests[0])
+        foreach ($billable in '/virtualMachines/sqlvm01/deallocate$', '/virtualMachines/archost01/deallocate$', '/flexibleServers/pgflex01-abc123/stop$', '/Microsoft\.AzureArcData/sqlServerInstances$') {
+            $index = $script:calls.IndexOf((@($script:calls | Where-Object { $_.Path -match $billable }) | Select-Object -First 1))
+            $index | Should -BeGreaterOrEqual 0 -Because $billable
+            $index | Should -BeLessThan $first -Because $billable
+        }
+        # The pointer in the stopped status, and the bundle it names: the last version of the metrics secret.
+        $costs = (Get-SessionStatus).costs
+        $costs.status | Should -Be 'Read'
+        $costs.resourceGroup | Should -Be 'rg-dbhub-demo'
+        ([datetime]$costs.fromDate).ToString('yyyy-MM-dd') | Should -Be '2026-09-26'
+        ([datetime]$costs.toDate).ToString('yyyy-MM-dd') | Should -Be '2026-10-27'
+        $costs.rows | Should -Be 5 -Because 'the Fabric capacity''s row is left out'
+        @($costs.bundles).Count | Should -Be 1
+        $costs.sha256 | Should -Match '^[0-9a-f]{64}$'
+        $write = $script:secrets['dbhub-session-metrics'][$script:secrets['dbhub-session-metrics'].Count - 1]
+        $write.Tags['kind'] | Should -Be 'costs'
+        $bundle = $write.Value | ConvertFrom-Json
+        $bundle.kind | Should -Be 'ContosoCare.CostBundle'
+        @($bundle.part, $bundle.parts) | Should -Be @(1, 1)
+        $bundle.sha256 | Should -Be $costs.sha256
+        $zipped = [System.IO.MemoryStream]::new([System.Convert]::FromBase64String($bundle.data))
+        $reader = [System.IO.StreamReader]::new([System.IO.Compression.GZipStream]::new($zipped, [System.IO.Compression.CompressionMode]::Decompress))
+        $json = $reader.ReadToEnd()
+        $reader.Dispose()
+        $json | Should -Not -Match '11111111-2222|/subscriptions/|fabric/capacities'
+        $document = $json | ConvertFrom-Json
+        $document.version | Should -Be 1
+        $document.source | Should -Be 'session'
+        $document.sessionId | Should -Be $script:sessionId
+        $read = $document.reads[0]
+        $read.outcome | Should -Be 'Read'
+        @($read.resources | ForEach-Object { '{0}|{1}' -f $_[0], $_[1] }) | Should -Be @('microsoft.compute/virtualmachines|sqlvm01', 'microsoft.compute/disks|sqlvm01-osdisk', 'microsoft.sql/servers/databases|azuresql01-abc123/contosocare', '|')
+        @($read.services) | Should -Be @('Virtual Machines', 'Storage', 'SQL Database', 'Bandwidth')
+        @($read.currencies) | Should -Be @('USD')
+        @($read.rows).Count | Should -Be 5
+        @($read.rows[0]) | Should -Be @(20261026, 0, 0, 0, 1.5, 1.5)
+    }
+
+    It 'records <Case> as <Expected>, writes no bundle, never prints Azure''s words, and the stop goes on (W2-e, 2026-12-09)' -ForEach @(
+        @{ Case = 'a query the role refuses'; Answers = @(403); Expected = 'NotGranted'; Requests = 1 }
+        @{ Case = 'a 429 that comes twice'; Answers = @(429, 429); Expected = 'TimedOut'; Requests = 2 }
+        @{ Case = 'no answer at all'; Answers = @(0); Expected = 'TimedOut'; Requests = 1 }
+        @{ Case = 'an offer that refuses both cost columns'; Answers = @(400, 400); Expected = 'Unsupported'; Requests = 2 }
+        @{ Case = 'a subscription Cost Management has no data for'; Answers = @(422); Expected = 'Unsupported'; Requests = 1 }
+        @{ Case = 'an answer it can''t use'; Answers = @(500); Expected = 'Failed'; Requests = 1 }
+    ) {
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:t4 = 'Ready'
+        $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        foreach ($code in $Answers) {
+            $script:costAnswers.Add((New-Response $code '{"error":{"code":"AuthorizationFailed","message":"The client in tenant 66666666-7777-8888-9999-000000000000 can''t read /subscriptions/11111111-2222-3333-4444-555555555555."}}'))
+        }
+        $context = New-TestContext
+        $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context $context
+        $result.status | Should -Be 'Stopped'
+        $script:costRequests.Count | Should -Be $Requests
+        $stopped = Get-SessionStatus
+        $stopped.phase | Should -Be 'stopped'
+        $stopped.costs.status | Should -Be $Expected
+        @($stopped.costs.bundles).Count | Should -Be 0
+        $stopped.costs.rows | Should -Be 0
+        @($script:secrets['dbhub-session-metrics'] | Where-Object { $null -ne $_.Tags -and $_.Tags['kind'] -eq 'costs' }) | Should -BeNullOrEmpty -Because 'no bundle is written without rows'
+        (ConvertTo-Json -InputObject $stopped.costs -Compress) | Should -Not -Match '11111111-2222|66666666|AuthorizationFailed'
+        @($context.Log | Where-Object { $_ -match '11111111-2222|66666666|AuthorizationFailed' }) | Should -BeNullOrEmpty
+        if ($Expected -eq 'NotGranted') {
+            $stopped.costs.message | Should -Match 'grant-safety-stop\.ps1'
+        }
+    }
+
+    It 'asks for PreTaxCost when the offer refuses Cost and CostUSD, and keeps no USD figure then (W2-e)' {
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        $script:costAnswers.Add((New-Response 400 '{"error":{"code":"BadRequest","message":"Invalid column."}}'))
+        $script:costAnswers.Add((New-CostPage -PreTax -Rows @(, @(2.5, 20261026, '/subscriptions/11111111-2222-3333-4444-555555555555/resourcegroups/rg-dbhub-demo/providers/microsoft.compute/virtualmachines/archost01', 'Virtual Machines', 'EUR'))))
+        $null = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context (New-TestContext)
+        @($script:costRequests[1].Body.dataset.aggregation.Values | ForEach-Object { $_.name }) | Should -Be @('PreTaxCost')
+        $costs = (Get-SessionStatus).costs
+        $costs.status | Should -Be 'Read'
+        $costs.rows | Should -Be 1
+        $bundle = $script:secrets['dbhub-session-metrics'][$script:secrets['dbhub-session-metrics'].Count - 1].Value | ConvertFrom-Json
+        $reader = [System.IO.StreamReader]::new([System.IO.Compression.GZipStream]::new([System.IO.MemoryStream]::new([System.Convert]::FromBase64String($bundle.data)), [System.IO.Compression.CompressionMode]::Decompress))
+        $read = ($reader.ReadToEnd() | ConvertFrom-Json).reads[0]
+        $reader.Dispose()
+        @($read.currencies) | Should -Be @('EUR') -Because 'the currency the query returns stays beside the cost'
+        $read.rows[0][4] | Should -Be 2.5
+        $read.rows[0][5] | Should -BeNullOrEmpty
+    }
+
+    It 'ends the cost read within its 90 seconds, pages and retry included, as TimedOut, and the stop goes on (W2-e)' {
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        # Each page takes 25 seconds, and every page has a next one.
+        $script:costSeconds = 25
+        foreach ($page in 1..8) {
+            $script:costAnswers.Add((New-CostPage -Next ('p{0}' -f $page) -Rows @(, (New-CostRow 1.0 20261026 'microsoft.compute/virtualmachines/sqlvm01' 'Virtual Machines'))))
+        }
+        $null = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context (New-TestContext)
+        $costs = (Get-SessionStatus).costs
+        $costs.status | Should -Be 'TimedOut'
+        $script:costRequests.Count | Should -BeLessOrEqual 4
+        ($script:costRequests[$script:costRequests.Count - 1].At - $script:costRequests[0].At).TotalSeconds | Should -BeLessOrEqual 90
+    }
     It 'ends a session that a start-demo.ps1 session took over without stopping the demo at its planned end, and an explicit Stop now before it still stops everything (2026-11-20)' {
         $null = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'session'; sessionId = $script:sessionId; requestedBy = 'presenter' }) -Context (New-TestContext)
         $running = Get-SessionStatus

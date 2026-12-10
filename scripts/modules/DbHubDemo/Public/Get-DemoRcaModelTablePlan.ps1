@@ -2,7 +2,7 @@ function Get-DemoRcaModelTablePlan {
     <#
     .SYNOPSIS
     Which of the Incident RCA's tables the history model reads in this deployment (ADR 0031), and of the history's tables
-    added since 2026-12-09 (Get-DemoHistoryExtraTable: migration_readiness): those the lakehouse has. Returns Excluded (the
+    added since 2026-12-09 (Get-DemoHistoryExtraTable: migration_readiness, and the Azure costs' cost_reads, azure_costs, and cost_estimates): those the lakehouse has. Returns Excluded (the
     model's names of the tables it leaves out), Result (FABRIC.SEMANTICMODEL.RCA), History (FABRIC.SEMANTICMODEL.HISTORY,
     the same for the history's added tables), Missing (the lakehouse's names of the tables it doesn't have), and Listed
     (whether the lakehouse's tables were listed).
@@ -86,7 +86,7 @@ function Get-DemoRcaModelTablePlan {
             -Message ('The lakehouse''s tables couldn''t be listed ({0}), so the history model leaves the Incident RCA''s {1} tables out, in case they aren''t there yet: Direct Lake can''t read a missing table. The rest of the model is deployed as before.' -f (Protect-DemoText -Text $why).TrimEnd('.', ' '), $tables.Count) `
             -Evidence ([ordered]@{ excluded = @($tables | ForEach-Object Name); listed = $false }) -Remediation 'Run ./scripts/configure-powerbi.ps1 again once OneLake answers.' -DocUrl $docUrl
         $history = New-DemoResult -CheckId 'FABRIC.SEMANTICMODEL.HISTORY' -Area 'fabric' -Target 'fabric' -Status 'Warning' `
-            -Message ('The lakehouse''s tables couldn''t be listed, so the history model leaves out {0} too, in case it isn''t there yet (FABRIC.SEMANTICMODEL.RCA says why).' -f $extraNames) `
+            -Message ('The lakehouse''s tables couldn''t be listed, so the history model leaves out {0} too, in case {1} there yet (FABRIC.SEMANTICMODEL.RCA says why).' -f $extraNames, $(if ($extras.Count -eq 1) { 'it isn''t' } else { 'they aren''t' })) `
             -Evidence ([ordered]@{ excluded = @($extras | ForEach-Object Name); listed = $false }) -Remediation 'Run ./scripts/configure-powerbi.ps1 again once OneLake answers.' -DocUrl $docUrl
         return [pscustomobject]@{ Excluded = @(@($tables | ForEach-Object Model) + @($extras | ForEach-Object Model)); Result = $result; History = $history; Missing = @(@($tables | ForEach-Object Name) + @($extras | ForEach-Object Name)); Listed = $false }
     }
@@ -97,7 +97,7 @@ function Get-DemoRcaModelTablePlan {
     }
     else {
         $history = New-DemoResult -CheckId 'FABRIC.SEMANTICMODEL.HISTORY' -Area 'fabric' -Target 'fabric' -Status 'Warning' `
-            -Message ('The lakehouse doesn''t have {0} yet, so the history model leaves {1} out until it does: Direct Lake can''t read a missing table. It holds {2}. This release''s NB_DatabaseHub_LiveActivity creates it on its next run; the rest of the model is deployed as before.' -f (@($missingExtras | ForEach-Object Name) -join ', '), (@($missingExtras | ForEach-Object Model) -join ', '), (@($missingExtras | ForEach-Object What) -join '; and ')) `
+            -Message ('The lakehouse doesn''t have {0} yet, so the history model leaves {1} out until it does: Direct Lake can''t read a missing table. It holds {2}. This release''s NB_DatabaseHub_LiveActivity creates {3} on its next history save; the rest of the model is deployed as before.' -f (@($missingExtras | ForEach-Object Name) -join ', '), (@($missingExtras | ForEach-Object Model) -join ', '), (@($missingExtras | ForEach-Object What) -join '; and '), $(if ($missingExtras.Count -eq 1) { 'it' } else { 'them' })) `
             -Evidence ([ordered]@{ excluded = @($missingExtras | ForEach-Object Name); listed = $true }) -Remediation $fix -DocUrl $docUrl
     }
     $missing = @($tables | Where-Object { $_.Name -notin $names })
