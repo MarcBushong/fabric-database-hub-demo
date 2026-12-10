@@ -2549,7 +2549,9 @@ print(json.dumps({
         $driver = Join-Path -Path $TestDrive -ChildPath 'throttled-costs.py'
         Set-Content -LiteralPath $driver -Encoding utf8NoBOM -Value @'
 import json, sys, types
-sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
+fake_requests = types.ModuleType("requests")
+fake_requests.RequestException = Exception
+sys.modules["requests"], sys.modules["pandas"] = fake_requests, types.ModuleType("pandas")
 cells = ["".join(cell["source"]) for cell in json.load(open(sys.argv[1], encoding="utf-8"))["cells"] if cell["cell_type"] == "code"]
 ns = {}
 for cell in cells[:3]:
