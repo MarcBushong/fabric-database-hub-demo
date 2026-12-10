@@ -10901,6 +10901,16 @@ New tests that fail without the change:
 - "Offered" means an export's index listed it, not that a caller fetched it: a sidecar listed on a page nobody read counts as possibly in the history. The line is then less precise, never wrong.
 - The index's message is cut at 500 characters, as before; with both sentences and a problem, the last can be cut.
 
+#### (j) F35's proof tool at DAX's precision
+
+**Work summary.** `fabric/app/scripts/f35-proof.ts --model` matched a model's bin time to the export's within 1 ms, so on fa (2026-11-23) it reported 60 off-grid bins (a capture's sub-second times) as missing and extra: Execute Queries returns a time at DAX's precision, 1/300 s, and they matched within 3.4 ms. A model's bin now matches the nearest of the export's within 4 ms that no other matched (`DAX_MATCH_MS`); on-grid bins are minutes apart, so none can take another's. The tool's header also says what the proof procedure gains: after a synthetic month's clean-up, work the table out again (`kept_value_step(spark, everything=True)`) and export it again before the tool, since the resolve that took in the copies rewrote the kept values of real rows next to them (20 on fa). The procedure itself, the F35 timing plan, is in the Final tests session's notes, outside the repository.
+
+**Changed files.** `fabric/app/scripts/f35-proof.ts` and this report.
+
+**Validation.** Nothing ran against Azure or Fabric. On an export of two off-grid bins and a model's answer 2 ms and 3 ms away, the tool compares both, with nothing missing or extra; with the 1 ms match, both are missing and extra, the report from fa. ESLint and a typecheck of the script with the app's `tsconfig.json` (which doesn't include `scripts/`) are clean, and `npm run verify` passes its typecheck, lint, license check, and build; of its 922 tests, 921 pass, and the one that fails, the session replay's playback in `src/pages/mission.test.tsx`, waits 5 s on real timers for ten 87.5 ms steps, which this loaded arm64 PC didn't give it (the test took 13 s, twice); no test imports the script.
+
+**Risks.** None for the demo: the tool runs only in a live proof.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

@@ -17,13 +17,17 @@
 //   fabric/powerbi/kept-value/model-bins.dax with the same instants, against keptFormValues on the export's rows, in every
 //   bin with a bin time from --from to --to, worked out or not. The export and the model must read the same version of
 //   the table: nothing written to it between the export and the model's refresh. The file is Execute Queries' response
-//   as saved, a JSON array of its rows, or JSON lines;
+//   as saved, a JSON array of its rows, or JSON lines. Bin times match at DAX's precision (DAX_MATCH_MS);
 // - modelCaptured, with --model-captured, --captured-from, and --captured-to as well: the same from
 //   model-bins-captured.dax, which filters the captures, against the release's rule on the rows captured then, as the
 //   measure reads a query that filters which saves it sees (the review of f2298b18).
 // It also reports, without failing, what a filter on the saves reads (filtered): per target and analysis, its newest
 // capture's rows alone, or the rows captured from --captured-from to --captured-to, as Ask reads T5's latest run, by the
 // release's rule (run) and by their kept values (shares), which leave out what the other saves hold.
+// A live proof that adds synthetic copies of the history and deletes them afterward works the table out again after the
+// clean-up (kept_value_step(spark, everything=True)), and exports it again, before this script: the resolve that took in
+// the copies rewrote the kept values of real rows whose neighborhood reached them (20 rows on fa, 2026-11-23), and those
+// would still reflect copies that are gone.
 import { readFileSync } from "node:fs";
 import { declaredGrain, finestPerInterval, HOURLY_METRICS, OFF_GRID_ANALYSES, addsUp } from "../src/data/finest-per-interval";
 import { keptFormValues, monitorGrain, snapshotValues, sqlGrain } from "../src/data/snapshot-value";
@@ -33,6 +37,10 @@ type Row = Record<string, unknown>;
 const HOUR = 3_600_000;
 const MINUTE = 60_000;
 const MONITOR_ANALYSES = new Set(["postgresql", "cosmosdb"]);
+// Execute Queries returns a time at DAX's precision, 1/300 s, so a bin time finer than that (off the grid: a capture's
+// time) comes back up to 3.4 ms from the export's (F35's live proof on fa, 2026-11-23). A model's bin matches the nearest
+// of the export's within 4 ms that no other matched.
+const DAX_MATCH_MS = [0, -1, 1, -2, 2, -3, 3, -4, 4];
 
 function argument(name: string): string | null {
     const at = process.argv.indexOf(name, 3);
@@ -305,8 +313,7 @@ function compareDeployed(file: string, reference: Map<string, number>, name: str
         if (at === null || at < from || at >= to) continue;
         const series = `${textOf(row.target ?? row.targetkey)}|${textOf(row.analysis ?? row.analysiskey)}|${textOf(row.metric)}`;
         const value = numberOrNull(row.snapshotvalue ?? row.value);
-        // A bin time finer than a millisecond (off the grid, a capture's time) can round either way in the model.
-        const key = [at, at - 1, at + 1].map((t) => `${series}|${t}`).find((k) => expected.has(k) && !seen.has(k));
+        const key = DAX_MATCH_MS.map((t) => `${series}|${at + t}`).find((k) => expected.has(k) && !seen.has(k));
         if (key === undefined) {
             extras.push(`${series}|${at}: the model's ${value}, where ${name} has none`);
             continue;
