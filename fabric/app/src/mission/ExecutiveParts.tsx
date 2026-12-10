@@ -10,7 +10,7 @@ import { newestVerdict, readMark, type ReadinessRead } from "@/data/readiness-hi
 import type { CostLensState } from "@/data/use-costs";
 import type { ReadinessHistory } from "@/data/use-readiness";
 import { investigationNote, shareText, STATE_GLYPH, STATE_WORD, type GradedBand, type IncidentLine, type Investigation, type ServiceHealth } from "@/lib/executive";
-import { ACTUAL_COST, costSourceText, FABRIC_EXCLUDED, moneyText, outcomeText, type SessionCost } from "@/lib/finops";
+import { ACTUAL_COST, costSourceText, FABRIC_EXCLUDED, moneyText, whyNoCosts, type SessionCost } from "@/lib/finops";
 import { clause, formatDateTimeUtc, formatTimeUtc } from "@/lib/format";
 import { migrationSentence } from "@/lib/live-findings";
 import type { DeployedMigration } from "@/lib/runtime-config";
@@ -205,7 +205,7 @@ export function CostSummary({ costs, session, actions }: { costs: CostLensState;
     else if (costs.error && !lens) body = <p className="ex-note">{costs.error.message}</p>;
     else if (!lens) body = <p className="ex-note">Reading the demo's costs…</p>;
     else if (lens.state === "noread") body = <p className="ex-note">No read of the demo's costs yet: each deploy reads them, and so does a session's stop once an Owner runs ./scripts/grant-safety-stop.ps1.</p>;
-    else if (lens.state === "refused" || lens.state === "unsupported" || lens.state === "failed") body = <p className="ex-note">{lens.newestAttempt ? outcomeText(lens.newestAttempt.outcome) : outcomeText(lens.state === "unsupported" ? "Unsupported" : lens.state === "failed" ? "Failed" : "NotGranted")}</p>;
+    else if (whyNoCosts(lens)) body = <p className="ex-note">{whyNoCosts(lens)}</p>;
     else
         body = (
             <>

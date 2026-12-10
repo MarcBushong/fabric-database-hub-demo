@@ -261,14 +261,15 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
   - **Cost by day:** one column per UTC day, stacked by what each resource serves. A day no `Read` window of `Cost Reads` covered is a hatched gap labeled **Not read**, never a zero, and a read day with no `Azure Costs` row had no cost. A day some resource groups' reads covered and others' didn't is **Partly read**, naming the groups. The last 3 days of each resource group's newest read are lighter, **Still changing**. With two currencies, a chart each.
   - **Cost by service:** Cost Management's service names over the period's read days.
   - **Sessions:** each session's day (`scenario_runs`, profile `session`, its own row only) with that day's actual cost, labeled the day's, shared when two sessions ran that day, beside the estimate.
-- **Empty states, in words:**
+- **Empty states, in words:** each is the newest read's own outcome, when no read in the window has costs.
   - a model without the cost tables: `./scripts/deploy.ps1` updates it;
   - no `Cost Reads` row: no read yet;
-  - only refused reads (`NotGranted`, `TimedOut`): an Owner's `./scripts/grant-safety-stop.ps1`;
+  - a refused read (`NotGranted`): an Owner's `./scripts/grant-safety-stop.ps1`, the only outcome that asks for it;
+  - a throttled read (`Throttled`, since 2026-12-10: Cost Management answered 429 and asked to wait longer than the read could), or one it didn't answer in time (`TimedOut`): the next deploy, `stop-demo.ps1 -SaveHistory`, or session's stop reads those days again;
   - `Unsupported` or `Failed`;
   - `Read` with no rows: no cost yet;
   - no read covering the period;
-  - a newer read refused beside an older one with costs, which shows the costs and names the refusal.
+  - a newer read without costs beside an older one with them, which shows the costs and names the newer read's outcome.
 
 ### "Find the fault", a workshop game (W2-d)
 

@@ -14,7 +14,7 @@ import { sessionsQuery, type ColumnSpec } from "@/data/queries";
 import type { Row } from "@/data/query-client";
 import { useCostLens } from "@/data/use-costs";
 import { useQuery } from "@/data/use-query";
-import { ACTUAL_COST, costSourceText, FABRIC_EXCLUDED, formatMoney, moneyText, outcomeText, COST_GROUP_LABEL, COST_GROUPS, type CostLens } from "@/lib/finops";
+import { ACTUAL_COST, costSourceText, emptyTitle, FABRIC_EXCLUDED, formatMoney, moneyText, outcomeText, whyNoCosts, COST_GROUP_LABEL, COST_GROUPS, type CostLens } from "@/lib/finops";
 import { formatDateTimeUtc, formatDayUtc, formatNumber } from "@/lib/format";
 import { toPlans } from "@/lib/scoreboard";
 import { PageHeader } from "@/shell/PageHeader";
@@ -48,18 +48,12 @@ const STATUS_WORD = { read: "Read", partly: "Partly read", notread: "Not read" }
 
 /** What the lens says instead of costs, or null when it has some to show. */
 function emptyOf(lens: CostLens): { title: string; body: string } | null {
-    switch (lens.state) {
-        case "noread":
-            return { title: "No read of the demo's costs yet", body: "Each deploy reads them, and so does stop-demo.ps1 -SaveHistory; a session's stop does once an Owner runs ./scripts/grant-safety-stop.ps1. Cost Management has a day's costs 8 to 72 hours later." };
-        case "refused":
-            return { title: "Cost Management refused the reads", body: outcomeText("NotGranted") };
-        case "unsupported":
-            return { title: "No cost data for this subscription yet", body: outcomeText("Unsupported") };
-        case "failed":
-            return { title: "The read of the demo's costs failed", body: outcomeText("Failed") };
-        default:
-            return null;
+    const title = emptyTitle(lens.state);
+    if (!title) return null;
+    if (lens.state === "noread") {
+        return { title, body: "Each deploy reads them, and so does stop-demo.ps1 -SaveHistory; a session's stop does once an Owner runs ./scripts/grant-safety-stop.ps1. Cost Management has a day's costs 8 to 72 hours later." };
     }
+    return { title, body: whyNoCosts(lens) ?? "" };
 }
 
 const NO_ROWS: readonly Row[] = [];

@@ -138,7 +138,7 @@ describe("the FinOps lens (W2-e)", () => {
     );
 
     it(
-        "gives each empty state in words: a model without the tables, no read yet, and a refused read",
+        "gives each empty state in words: a model without the tables, no read yet, a refused read, and a throttled one",
         async () => {
             const missing = new Error("Query (1, 36) Cannot find table 'Cost Reads'.");
             renderWithApp(<CostsPage />, { client: costClient({ "cost-reads-summary": missing, "cost-reads": missing, "cost-by-day": new Error("Query (1, 40) Cannot find table 'Azure Costs'.") }) });
@@ -150,6 +150,12 @@ describe("the FinOps lens (W2-e)", () => {
             renderWithApp(<CostsPage />, { client: costClient({ "cost-reads-summary": [{ Reads: 1, Newest: "2026-10-21T15:00:00" }], "cost-reads": [READS[0]], "cost-by-day": [] }) });
             expect(await screen.findByText("Cost Management refused the reads", {}, { timeout: 15000 })).toBeInTheDocument();
             await waitFor(() => expect(screen.queryByText(/\$0\.00/)).toBeNull());
+            cleanup();
+            // A read Cost Management throttled (S2's rehearsal, 2026-12-10) says so, and never asks an Owner for the grant.
+            renderWithApp(<CostsPage />, { client: costClient({ "cost-reads-summary": [{ Reads: 1, Newest: "2026-10-21T15:00:00" }], "cost-reads": [{ ...READS[0], Outcome: "Throttled" }], "cost-by-day": [] }) });
+            expect(await screen.findByText("Cost Management throttled the newest read", {}, { timeout: 15000 })).toBeInTheDocument();
+            expect(screen.getByText(/^Cost Management throttled the read \(HTTP 429\) and asked to wait longer than the read could/)).toBeInTheDocument();
+            expect(screen.queryByText(/grant-safety-stop/)).toBeNull();
         },
         SLOW,
     );

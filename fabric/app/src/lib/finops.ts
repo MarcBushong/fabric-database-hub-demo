@@ -9,9 +9,12 @@ import type { Row } from "@/data/query-client";
 
 const DAY = 86_400_000;
 
-/** Cost Reads' outcomes, as the history writes them. */
-export type CostOutcome = "Read" | "NotGranted" | "TimedOut" | "Unsupported" | "Failed";
-const OUTCOMES: readonly CostOutcome[] = ["Read", "NotGranted", "TimedOut", "Unsupported", "Failed"];
+/**
+ * Cost Reads' outcomes, as the history writes them. Throttled (2026-12-10): Cost Management answered 429 and asked to wait
+ * longer than the read could; TimedOut: it didn't answer in time. Neither is a permission problem, as NotGranted is.
+ */
+export type CostOutcome = "Read" | "NotGranted" | "TimedOut" | "Throttled" | "Unsupported" | "Failed";
+const OUTCOMES: readonly CostOutcome[] = ["Read", "NotGranted", "TimedOut", "Throttled", "Unsupported", "Failed"];
 
 /** One read of one resource group: the UTC days it covered (ISO dates), and how it went. */
 export interface CostRead {
@@ -252,7 +255,15 @@ export interface SessionCost {
     sharedWith: number;
 }
 
-export type LensState = "ready" | "noread" | "refused" | "unsupported" | "failed" | "nocost";
+/**
+ * What the lens shows: its costs (ready), or, with no read of costs in the period's window, why: no read yet, the newest
+ * read refused for want of the session control's grant, throttled, not answered in time, unsupported, or failed; or read,
+ * with no cost yet.
+ */
+export type LensState = "ready" | "noread" | "refused" | "throttled" | "timedout" | "unsupported" | "failed" | "nocost";
+
+/** The state a newest read of each outcome leaves the lens in, when no read in the window has costs. */
+const UNREAD_STATE: Record<Exclude<CostOutcome, "Read">, LensState> = { NotGranted: "refused", Throttled: "throttled", TimedOut: "timedout", Unsupported: "unsupported", Failed: "failed" };
 
 export interface CostLens {
     state: LensState;
@@ -388,7 +399,7 @@ export function costLens(input: {
         .sort((a, b) => b.start.getTime() - a.start.getTime());
     let state: LensState = "ready";
     if (reads.length === 0 && input.allReads === 0) state = "noread";
-    else if (readOk.length === 0 && newest) state = newest.outcome === "Unsupported" ? "unsupported" : newest.outcome === "Failed" ? "failed" : newest.outcome === "Read" ? "ready" : "refused";
+    else if (readOk.length === 0 && newest && newest.outcome !== "Read") state = UNREAD_STATE[newest.outcome];
     else if (readOk.length > 0 && readOk.every((r) => r.costRows === 0) && rows.length === 0) state = "nocost";
     return {
         state,
@@ -413,12 +424,15 @@ export function costSourceText(source: string): string {
     return "a read";
 }
 
-/** Why a read has no costs, in words, by its outcome. */
+/** Why a read has no costs, in words, by its outcome: only NotGranted asks an Owner for anything. */
 export function outcomeText(outcome: CostOutcome): string {
     switch (outcome) {
         case "NotGranted":
-        case "TimedOut":
             return "Cost Management refused the session control's read: an Owner's ./scripts/grant-safety-stop.ps1 adds it. Until then, each deploy and stop-demo.ps1 -SaveHistory read the costs with your own sign-in.";
+        case "Throttled":
+            return "Cost Management throttled the read (HTTP 429) and asked to wait longer than the read could, so these days weren't read: the next deploy, stop-demo.ps1 -SaveHistory, or session's stop reads them again.";
+        case "TimedOut":
+            return "Cost Management didn't answer in time, so these days weren't read: the next deploy, stop-demo.ps1 -SaveHistory, or session's stop reads them again.";
         case "Unsupported":
             return "Cost Management has no data for this subscription or offer yet, as for a subscription less than 48 hours old.";
         case "Failed":
@@ -426,6 +440,32 @@ export function outcomeText(outcome: CostOutcome): string {
         default:
             return "Read.";
     }
+}
+
+/** The empty state's title for a lens with no costs to show, by its state; null when it has some. */
+export function emptyTitle(state: LensState): string | null {
+    switch (state) {
+        case "noread":
+            return "No read of the demo's costs yet";
+        case "refused":
+            return "Cost Management refused the reads";
+        case "throttled":
+            return "Cost Management throttled the newest read";
+        case "timedout":
+            return "Cost Management didn't answer the newest read in time";
+        case "unsupported":
+            return "No cost data for this subscription yet";
+        case "failed":
+            return "The read of the demo's costs failed";
+        default:
+            return null;
+    }
+}
+
+/** Why the lens has no costs to show, in the newest read's own words; null when it has some, or there was no read yet. */
+export function whyNoCosts(lens: Pick<CostLens, "state" | "newestAttempt">): string | null {
+    if (lens.state === "ready" || lens.state === "noread" || lens.state === "nocost" || !lens.newestAttempt) return null;
+    return outcomeText(lens.newestAttempt.outcome);
 }
 
 /** The sentence every view of the costs says once. */

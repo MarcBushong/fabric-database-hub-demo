@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import { costDays, costLens, dayRuns, daysFrom, formatMoney, moneyText, toCostReads, toCostRows, type CostRead, type CostRow } from "./finops";
+import { costDays, costLens, dayRuns, daysFrom, emptyTitle, formatMoney, moneyText, outcomeText, toCostReads, toCostRows, whyNoCosts, type CostRead, type CostRow } from "./finops";
 import type { Plan } from "./scoreboard";
 
 const DEMO = "rg-dbhub-test";
@@ -65,7 +65,6 @@ describe("the FinOps lens (W2-e)", () => {
         const lensOf = (reads: CostRead[], allReads = reads.length, rows: CostRow[] = []) => costLens({ period: { from: "2026-12-08", to: "2026-12-10" }, reads, rows, services: [], estimates: [], plans: [], allReads });
         expect(lensOf([]).state).toBe("noread");
         expect(lensOf([read({ outcome: "NotGranted", costRows: 0 })]).state).toBe("refused");
-        expect(lensOf([read({ outcome: "TimedOut", costRows: 0 })]).state).toBe("refused");
         expect(lensOf([read({ outcome: "Unsupported", costRows: 0 })]).state).toBe("unsupported");
         expect(lensOf([read({ outcome: "Failed", costRows: 0 })]).state).toBe("failed");
         expect(lensOf([read({ costRows: 0 })]).state).toBe("nocost");
@@ -76,6 +75,35 @@ describe("the FinOps lens (W2-e)", () => {
         // A newer refused read beside an older one with costs: the costs show, and the refusal is named.
         const refusedLater = lensOf([read({ outcome: "NotGranted", readAt: new Date("2026-12-16T15:00:00Z"), source: "session", costRows: 0 }), read({})], 2, [row("2026-12-09", "T1", 1)]);
         expect(refusedLater).toMatchObject({ state: "ready", newestAttempt: { outcome: "NotGranted", source: "session" }, asOf: { source: "deploy" } });
+    });
+
+    // S2's rehearsal, 2026-12-10: Cost Management answered 3 of 4 session stops' reads with 429s. The history records them
+    // as Throttled, and TimedOut means only no answer in time: neither is the refusal an Owner's grant fixes.
+    it("keeps a throttled read: its days not read, its attempt named, and neither it nor a timed-out read taken for a refusal", () => {
+        const [throttled] = toCostReads([
+            { ReadId: "session:20261210T150500Z", Source: "session", ReadAt: "2026-12-10T15:05:00", ResourceGroup: DEMO, FromDate: "2026-11-09T00:00:00", ToDate: "2026-12-10T00:00:00", Outcome: "Throttled", CostRows: 0 },
+        ]);
+        expect(throttled).toMatchObject({ outcome: "Throttled", from: "2026-11-09", to: "2026-12-10" });
+        const lensOf = (reads: CostRead[], rows: CostRow[] = []) => costLens({ period: { from: "2026-12-08", to: "2026-12-10" }, reads, rows, services: [], estimates: [], plans: [], allReads: reads.length });
+        const alone = lensOf([throttled]);
+        expect(alone).toMatchObject({ state: "throttled", newestAttempt: { outcome: "Throttled", source: "session" } });
+        expect(alone.days.every((d) => d.status === "notread")).toBe(true);
+        expect(emptyTitle(alone.state)).toBe("Cost Management throttled the newest read");
+        expect(whyNoCosts(alone)).toMatch(/^Cost Management throttled the read \(HTTP 429\) and asked to wait longer than the read could, so these days weren't read: the next deploy/);
+        const timedOut = lensOf([read({ outcome: "TimedOut", costRows: 0 })]);
+        expect(timedOut.state).toBe("timedout");
+        expect(whyNoCosts(timedOut)).toMatch(/^Cost Management didn't answer in time, so these days weren't read/);
+        // Only a refusal asks an Owner for the grant.
+        for (const outcome of ["Throttled", "TimedOut", "Unsupported", "Failed"] as const) expect(outcomeText(outcome)).not.toMatch(/grant-safety-stop/);
+        expect(outcomeText("NotGranted")).toMatch(/an Owner's \.\/scripts\/grant-safety-stop\.ps1 adds it/);
+        // A newer throttled read beside an older read with costs: the costs show, and the throttled read is named.
+        const later = lensOf([throttled, read({ to: "2026-12-09", readAt: new Date("2026-12-09T09:00:00Z") })], [row("2026-12-09", "T1", 1)]);
+        expect(later).toMatchObject({ state: "ready", newestAttempt: { outcome: "Throttled" }, asOf: { source: "deploy" } });
+        expect(later.days.map((d) => [d.day, d.status])).toEqual([
+            ["2026-12-08", "read"],
+            ["2026-12-09", "read"],
+            ["2026-12-10", "notread"],
+        ]);
     });
 
     it("keeps no ID: a read or a cost whose resource group isn't a bare name is left out, and a currency stays its own code", () => {

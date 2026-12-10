@@ -11258,6 +11258,33 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** A team's score is the latest of its reveals for a session, in one browser: a workshop on several PCs compares them by eye, as the design chose.
 
+#### (h) The cost lens's throttled reads
+
+**Why.** S2's rehearsal at d715e90f (2026-12-10): Cost Management answered 3 of 4 session stops' reads with HTTP 429. S2's next change records such a read as `Throttled` in `Cost Reads`; `TimedOut` then means only that Cost Management didn't answer in time. The lens didn't know `Throttled`, so it dropped those rows. A day they covered still counted as not read, which is right, but the attempt went unnamed. And it said both `TimedOut` and the refusal in the same words, asking an Owner for `./scripts/grant-safety-stop.ps1`, which neither a throttled read nor a timed-out one needs.
+
+**Work summary.**
+
+- **`src/lib/finops.ts`:**
+  - `Throttled` is an outcome. A throttled read covers no day, as any read without costs, and the lens names it as the newest attempt.
+  - The lens's states give `Throttled` and `TimedOut` their own (`throttled`, `timedout`); `refused` is `NotGranted` only.
+  - The words: a throttled read was throttled (HTTP 429) past what the read could wait; a timed-out one wasn't answered in time; both say the next deploy, `stop-demo.ps1 -SaveHistory`, or session's stop reads those days again. Only `NotGranted` names the grant.
+  - `emptyTitle` and `whyNoCosts` give each state's title and its newest read's own words.
+- **The views:** the Costs page's empty state and the executive summary's cost card use them, so every outcome reads the same on both.
+- **Docs:** ADR 0030's amendment on Wave 2's views (its empty states), the app's README, the CHANGELOG, and this report. The model is unchanged: `Outcome` is a string, and S2's change lists `Throttled` in its description.
+
+**Changed files.** `fabric/app/src/lib/finops.ts`, `src/pages/CostsPage.tsx`, `src/mission/ExecutiveParts.tsx`, `src/lib/finops.test.ts`, and `src/pages/wave2.test.tsx`; `fabric/app/README.md`; `docs/adr/0030-insights-app-mission-control.md`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `finops.test.ts`:
+  - a `Throttled` row is kept with its days, and the lens alone with it is `throttled`, with its days not read and the attempt named;
+  - a newer throttled read beside an older read with costs shows the costs and names it;
+  - a `TimedOut` read is `timedout`, not `refused`;
+  - no outcome but `NotGranted` names `./scripts/grant-safety-stop.ps1`.
+- `wave2.test.tsx`: the Costs page with a throttled read alone shows "Cost Management throttled the newest read", in its own words, and never the grant. On the code before this change, it said that no read covers the period, and the case fails.
+
+**Risks.** None found: S2's `Throttled` rows reach the lens through the same `Outcome` column. Until S2's change lands, the history has none.
+
 ### Feature Enhancements 2, S4: Ask proposes, an operator confirms; and the incident log (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S4's part: Wave 2's W2-a (Ask, the Insights app's Copilot chat, proposes one of the session control's actions, and an operator confirms it) and W2-b (an incident log with write-back), designed first in [ADR 0032](adr/0032-copilot-actions-and-incident-log.md), with its threat model, reviewed once for security, built after the coordinator's go, and reviewed once more for security before landing, on `feature-enhancements-2`, each layer in a commit of its own.
