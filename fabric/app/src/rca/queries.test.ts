@@ -534,6 +534,27 @@ describe("Query Store's rules: T4 (t4-query-store)", () => {
         expect(replica.notCaptured).toEqual(["T4-replica: Query Store doesn't record a read replica's queries (https://learn.microsoft.com/azure/postgresql/monitor/concepts-query-store), so neither this history nor T4-replica has them."]);
         expect(analyzeQueries({ target: "T5", from: at("20T17:11:00"), to: at("20T17:15:00"), sidecar: fixtureSidecar("t4"), now: NOW }).details.recorded).toBe("none");
     });
+
+    it("names each interval with its own length when a history holds T4's 15-minute windows and its 5-minute ones (2026-12-09)", () => {
+        // FE2 item 6: an environment updated mid-day has 15-minute windows before the update and 5-minute ones after it, and
+        // older sessions keep theirs; each claim names the intervals it rests on with their own lengths, from their rows.
+        const s = emptySidecar();
+        const window = (start: string, minutes: number, executions: number, durationMs: number) => {
+            const from = at(`20T${start}`);
+            const to = new Date(from.getTime() + minutes * 60_000);
+            return { target: "T4" as const, capturedAt: new Date(to.getTime() + 2 * 60_000), intervalStart: from, intervalEnd: to, queryId: "-6412873301142229951", planId: "0", login: "contosocare_runner", statement: "UPDATE care.work_queues SET status = $1 WHERE queue_id = $2", executions, durationMs };
+        };
+        s.stats = [window("13:30:00", 15, 300, 9_000), window("13:45:00", 15, 310, 9_300), window("14:00:00", 5, 100, 3_000), window("14:05:00", 5, 105, 3_150)];
+        const coverage = (from: string, to: string, intervalMinutes: number): QueryCoverage => ({ target: "T4", from: at(`20T${from}`), to: at(`20T${to}`), state: "all", intervalMinutes, readFrom: at(`20T${from}`), readTo: at(`20T${to}`), backfill: false, sources: ["RCA-PG-13", "RCA-PG-14"], gaps: [] });
+        s.coverage = [coverage("13:30:00", "14:00:00", 15), coverage("14:00:00", "14:10:00", 5)];
+        const mixed = analyzeQueries({ target: "T4", from: at("20T13:50:00"), to: at("20T14:08:00"), sidecar: s, now: NOW });
+        expect(mixed.details).toMatchObject({ recorded: "yes", intervalMinutes: 15, intervals: { from: "2026-11-20T13:45:00Z", to: "2026-11-20T14:10:00Z" } });
+        expect(mixed.findings.find((f) => f.ruleId === "QS-TOP-CPU")?.title).toBe("T4's top queries by time in Query Store's 5- and 15-minute intervals from 13:45 to 14:10 UTC");
+        const after = analyzeQueries({ target: "T4", from: at("20T14:01:00"), to: at("20T14:08:00"), sidecar: s, now: NOW });
+        expect(after.findings.find((f) => f.ruleId === "QS-TOP-CPU")?.title).toBe("T4's top queries by time in Query Store's 5-minute intervals from 14:00 to 14:10 UTC");
+        const before = analyzeQueries({ target: "T4", from: at("20T13:31:00"), to: at("20T13:58:00"), sidecar: s, now: NOW });
+        expect(before.findings.find((f) => f.ruleId === "QS-TOP-CPU")?.title).toBe("T4's top queries by time in Query Store's 15-minute intervals from 13:30 to 14:00 UTC");
+    });
 });
 
 describe("Query Store's rules: what this history doesn't hold", () => {

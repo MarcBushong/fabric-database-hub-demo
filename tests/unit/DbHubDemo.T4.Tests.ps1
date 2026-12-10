@@ -114,9 +114,13 @@ BeforeAll {
             if ($text -match '--method get --url \S+/flexibleServers/pgflex01-abc123/configurations/metrics\.collector_database_activity\?') {
                 return (New-AzResult -Json @{ properties = @{ value = $script:t4.Enhanced } })
             }
-            if ($text -match '--method get --url \S+/flexibleServers/pgflex01-abc123/configurations/(pg_qs\.query_capture_mode|pgms_wait_sampling\.query_capture_mode)\?') {
-                # Query Store and its wait sampling (T4.QUERYSTORE, 2026-11-23).
-                $value = if ($Matches[1] -eq 'pg_qs.query_capture_mode') { $script:t4.QueryCapture } else { $script:t4.WaitSampling }
+            if ($text -match '--method get --url \S+/flexibleServers/pgflex01-abc123/configurations/(pg_qs\.query_capture_mode|pgms_wait_sampling\.query_capture_mode|pg_qs\.interval_length_minutes)\?') {
+                # Query Store, its wait sampling (T4.QUERYSTORE, 2026-11-23), and its window (2026-12-09).
+                $value = switch ($Matches[1]) {
+                    'pg_qs.query_capture_mode' { $script:t4.QueryCapture }
+                    'pg_qs.interval_length_minutes' { $script:t4.Interval }
+                    default { $script:t4.WaitSampling }
+                }
                 if ($null -eq $value) {
                     return (New-AzResult -ExitCode 1 -StdErr 'A fake read error.')
                 }
@@ -143,7 +147,7 @@ BeforeAll {
     }
 
     function Reset-T4State {
-        $script:t4 = @{ Exists = $true; State = 'Ready'; PasswordAuth = 'Disabled'; Enhanced = 'on'; Metrics = $true; Sku = 'Standard_D4ds_v5'; MaxConnections = '50'; MaxPending = $false; QueryCapture = 'all'; WaitSampling = 'all'; Restarts = 0; ReadErrors = @{} }
+        $script:t4 = @{ Exists = $true; State = 'Ready'; PasswordAuth = 'Disabled'; Enhanced = 'on'; Metrics = $true; Sku = 'Standard_D4ds_v5'; MaxConnections = '50'; MaxPending = $false; QueryCapture = 'all'; WaitSampling = 'all'; Interval = '5'; Restarts = 0; ReadErrors = @{} }
         $script:events = [System.Collections.Generic.List[string]]::new()
     }
 }
@@ -312,17 +316,20 @@ Describe 'Test-DemoT4' {
     # 2026-11-23 (user-directed: "We would want query store enabled wherever possible"): T4.QUERYSTORE, which only validate.ps1
     # asks for, so Query Store never stops a deployment.
     It 'checks Query Store and its wait sampling with -IncludeQueryStore: <Name> (2026-11-23)' -ForEach @(
-        @{ Name = 'all and all on General Purpose'; Sku = 'Standard_D4ds_v5'; Capture = 'all'; Wait = 'all'; Status = 'Pass'; Pattern = '^Query Store is on on T4 \(Standard_D4ds_v5\): pg_qs\.query_capture_mode all \(top-level and nested statements\) and its wait sampling all' }
+        @{ Name = 'all and all on General Purpose'; Sku = 'Standard_D4ds_v5'; Capture = 'all'; Wait = 'all'; Status = 'Pass'; Pattern = '^Query Store is on on T4 \(Standard_D4ds_v5\): pg_qs\.query_capture_mode all \(top-level and nested statements\) and its wait sampling all.*, in 5-minute windows \(pg_qs\.interval_length_minutes\), so a stop loses at most 5 minutes of query data\.$' }
         @{ Name = 'top, which still records the top-level statements'; Sku = 'Standard_D4ds_v5'; Capture = 'top'; Wait = 'all'; Status = 'Pass'; Pattern = 'pg_qs\.query_capture_mode top \(top-level statements only\)' }
         @{ Name = 'wait sampling off'; Sku = 'Standard_D2ds_v5'; Capture = 'all'; Wait = 'none'; Status = 'Warning'; Pattern = 'but its wait sampling is off \(pgms_wait_sampling\.query_capture_mode none\)' }
+        @{ Name = 'a 15-minute window, an update''s before deploy.ps1 sets 5 (2026-12-09)'; Sku = 'Standard_D4ds_v5'; Capture = 'all'; Wait = 'all'; Window = '15'; Status = 'Warning'; Pattern = '^Query Store is on on T4 \(pg_qs\.query_capture_mode all\), but its window is 15 minutes \(pg_qs\.interval_length_minutes\), not 5: a stop loses up to that window of query data' }
         @{ Name = 'off on General Purpose'; Sku = 'Standard_D4ds_v5'; Capture = 'none'; Wait = 'none'; Status = 'Fail'; Pattern = '^Query Store is off on T4 \(Standard_D4ds_v5; pg_qs\.query_capture_mode none\), so it records no queries\.$' }
-        @{ Name = 'off on Burstable, as Learn advises'; Sku = 'Standard_B1ms'; Capture = 'none'; Wait = 'none'; Status = 'Not supported'; Pattern = '^Query Store is off at T4''s Burstable size \(Standard_B1ms\), as Learn advises' }
+        @{ Name = 'off on Burstable, as Learn advises, whatever its window'; Sku = 'Standard_B1ms'; Capture = 'none'; Wait = 'none'; Window = '15'; Status = 'Not supported'; Pattern = '^Query Store is off at T4''s Burstable size \(Standard_B1ms\), as Learn advises' }
         @{ Name = 'on at Burstable'; Sku = 'Standard_B2s'; Capture = 'top'; Wait = 'none'; Status = 'Warning'; Pattern = '^Query Store is on at T4''s Burstable size \(Standard_B2s; pg_qs\.query_capture_mode top\), where Learn says' }
         @{ Name = 'a read that failed'; Sku = 'Standard_D4ds_v5'; Capture = $null; Wait = 'all'; Status = 'Warning'; Pattern = '^T4''s Query Store parameters couldn''t be read: A fake read error\.$' }
+        @{ Name = 'a window that couldn''t be read'; Sku = 'Standard_D4ds_v5'; Capture = 'all'; Wait = 'all'; Window = $null; Status = 'Warning'; Pattern = '^T4''s Query Store parameters couldn''t be read: A fake read error\.$' }
     ) {
         $script:t4.Sku = $Sku
         $script:t4.QueryCapture = $Capture
         $script:t4.WaitSampling = $Wait
+        $script:t4.Interval = if ($PSItem.ContainsKey('Window')) { $Window } else { '5' }
         $config = New-TestConfig
         $config['t4SkuName'] = $Sku
         $results = @(Test-DemoT4 -Config $config -IncludeQueryStore)
@@ -331,8 +338,12 @@ Describe 'Test-DemoT4' {
         $check.status | Should -Be $Status
         $check.message | Should -Match $Pattern
         $check.evidence.wanted.queryCaptureMode | Should -Be 'all'
-        if ($Status -in 'Fail', 'Warning' -and $Capture) {
+        $check.evidence.wanted.intervalLengthMinutes | Should -Be 5
+        if ($Status -in 'Fail', 'Warning' -and $check.message -notmatch 'couldn''t be read') {
             $check.remediation | Should -Match '\./scripts/deploy\.ps1'
+        }
+        elseif ($Status -eq 'Warning') {
+            $check.remediation | Should -Be 'Run ./scripts/validate.ps1 -Area T4 again.'
         }
         if ($Status -eq 'Not supported') {
             $check.remediation | Should -Match 'General Purpose size'
@@ -1132,8 +1143,10 @@ Describe 'T4 autonomous tuning (2026-11-04)' {
         # autonomous tuning takes "TOP or ALL".
         $postgres['queryStore']['queryCaptureMode'] | Should -Be 'all'
         $postgres['queryStore']['waitSamplingCaptureMode'] | Should -Be 'all'
+        # 2026-12-09 (FE2 item 6): Query Store's window at 5 minutes, so a stop loses at most 5 minutes of T4's query data.
+        $postgres['queryStore']['intervalLengthMinutes'] | Should -Be 5
         $bicep = Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'infra/modules/pgflex01.bicep') -Raw
-        $order = @('max_connections', 'pg_qs.query_capture_mode', 'pgms_wait_sampling.query_capture_mode', 'pg_qs.parameters_capture_mode', 'index_tuning.analysis_interval', 'index_tuning.mode') | ForEach-Object { $bicep.IndexOf("name: '$_'") }
+        $order = @('max_connections', 'pg_qs.query_capture_mode', 'pgms_wait_sampling.query_capture_mode', 'pg_qs.interval_length_minutes', 'pg_qs.parameters_capture_mode', 'index_tuning.analysis_interval', 'index_tuning.mode') | ForEach-Object { $bicep.IndexOf("name: '$_'") }
         $order | Should -Not -Contain -1
         @($order | Sort-Object) | Should -Be $order -Because 'each depends on the one before, so the interval is in effect when the mode turns tuning on'
         # Query Store and its wait sampling on every server, off on Burstable ("Don't enable query store on the Burstable
@@ -1145,7 +1158,13 @@ Describe 'T4 autonomous tuning (2026-11-04)' {
         @([regex]::Matches($bicep, "(?m)^  name: 'pg_qs\.query_capture_mode'$")).Count | Should -Be 1
         @([regex]::Matches($bicep, "(?m)^  name: 'pgms_wait_sampling\.query_capture_mode'$")).Count | Should -Be 1
         $bicep | Should -Match "resource waitSamplingCaptureMode [^\n]+\n(?:[^\n]*\n)*?  dependsOn: \[\n    queryCaptureMode\n  \]"
-        $bicep | Should -Match "resource parametersCaptureMode [^\n]+\n(?:[^\n]*\n)*?  dependsOn: \[\n    waitSamplingCaptureMode\n  \]"
+        # The window (2026-12-09): on every size but Burstable, where Query Store is off, between the wait sampling and the
+        # tuning's parameters.
+        @([regex]::Matches($bicep, "(?m)^  name: 'pg_qs\.interval_length_minutes'$")).Count | Should -Be 1
+        $bicep | Should -Match "resource queryStoreInterval '[^']+' = if \(sizing\.tier != 'Burstable'\) \{\s+parent: server\s+name: 'pg_qs\.interval_length_minutes'"
+        $bicep | Should -Match 'value: string\(queryStore\.intervalLengthMinutes\)'
+        $bicep | Should -Match "resource queryStoreInterval [^\n]+\n(?:[^\n]*\n)*?  dependsOn: \[\n    waitSamplingCaptureMode\n  \]"
+        $bicep | Should -Match "resource parametersCaptureMode [^\n]+\n(?:[^\n]*\n)*?  dependsOn: \[\n    waitSamplingCaptureMode\n    queryStoreInterval\n  \]"
         $bicep | Should -Match "resource waitSamplingCaptureMode '[^']+' = \{\s+parent: server\s+name: 'pgms_wait_sampling\.query_capture_mode'"
         $bicep | Should -Match "value: sizing\.tier == 'Burstable' \? 'none' : string\(queryStore\.waitSamplingCaptureMode\)"
         foreach ($name in 'parametersCaptureMode', 'tuningInterval', 'tuningMode') {
@@ -1163,6 +1182,13 @@ Describe 'T4 autonomous tuning (2026-11-04)' {
 "value": "[if(equals(parameters('sizing').tier, 'Burstable'), 'none', string(parameters('queryStore').queryCaptureMode))]",
 '@.Trim()))
         $template | Should -Not -Match ([regex]::Escape("or(parameters('autonomousTuning'), equals(parameters('sizing').tier, 'Burstable'))")) -Because 'Query Store no longer waits for tuning'
+        $template | Should -Match ([regex]::Escape(@'
+"condition": "[not(equals(parameters('sizing').tier, 'Burstable'))]",
+'@.Trim()))
+        $template | Should -Match ([regex]::Escape(@'
+"name": "[format('{0}/{1}', parameters('serverName'), 'pg_qs.interval_length_minutes')]",
+'@.Trim()))
+        $template | Should -Match ([regex]::Escape('"intervalLengthMinutes": 5'))
     }
 
     It 'says Query Store''s state in the tuning check''s words, whatever the tuning: on at General Purpose, off at Burstable' -ForEach @(

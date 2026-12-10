@@ -279,8 +279,11 @@ ORDER BY s.name;
 
 -- name: RCA-PG-14
 -- Query Store's top queries per interval on T4 (the sidecar): for each interval persisted after $2 that starts before $6,
--- the queries among its top 10 by total time, top 5 by shared blocks hit and read, and top 5 by sampled waits; one row
--- per interval, role, query, and plan, with the workload's own role named and every other role's rows summed under none.
+-- the queries among its top 10 by total time, top 5 by shared blocks hit and read, and top 5 by sampled waits, for a
+-- 15-minute interval; a shorter interval's lists are as long as its own length takes, rounded up (4, 2, and 2 for T4's
+-- 5-minute windows since 2026-12-09), so the rows an hour stay near the 15-minute ones', and each interval's length is its
+-- own row's, so a history that holds both keeps each one's; one row per interval, role, query, and plan, with the
+-- workload's own role named and every other role's rows summed under none.
 -- Read every 15 minutes, 2 minutes after an interval ends; at the observer's start for the 2 hours before it; and at its
 -- end. Each read starts where an earlier read found every interval surely published (20 minutes after it ended), so an
 -- interval whose counts or waits Query Store published late is read again. An interval shows only once it ends, so the
@@ -337,6 +340,7 @@ FROM (SELECT s.start_time,
              s.row_total,
              s.temp_blocks_written,
              COALESCE(w.samples, 0) AS wait_samples,
+             extract(epoch FROM (s.end_time - s.start_time)) AS window_seconds,
              row_number() OVER (PARTITION BY s.start_time ORDER BY s.total_time DESC, s.query_id, s.plan_id, s.login_name) AS time_rank,
              row_number() OVER (PARTITION BY s.start_time ORDER BY s.blocks DESC, s.query_id, s.plan_id, s.login_name) AS blocks_rank,
              row_number() OVER (PARTITION BY s.start_time ORDER BY COALESCE(w.samples, 0) DESC, s.query_id, s.plan_id, s.login_name) AS wait_rank
@@ -400,7 +404,9 @@ FROM (SELECT s.start_time,
                          AND ws.event_type IS NOT NULL) AS v
                  GROUP BY v.start_time, v.login_name, v.query_id) AS w
         ON w.start_time = s.start_time AND w.query_id = s.query_id AND w.login_name IS NOT DISTINCT FROM s.login_name) AS r
-WHERE r.time_rank <= 10 OR r.blocks_rank <= 5 OR (r.wait_rank <= 5 AND r.wait_samples > 0)
+WHERE r.time_rank <= least(10, ceil(10 * r.window_seconds / 900.0))
+   OR r.blocks_rank <= least(5, ceil(5 * r.window_seconds / 900.0))
+   OR (r.wait_rank <= least(5, ceil(5 * r.window_seconds / 900.0)) AND r.wait_samples > 0)
 ORDER BY r.start_time, r.total_time DESC, r.query_id, r.plan_id, r.login_name
 LIMIT 600;
 

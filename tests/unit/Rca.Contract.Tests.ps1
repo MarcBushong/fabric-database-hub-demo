@@ -834,7 +834,7 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         # range that ends inside it isn't reported "Lost when T4 stopped".
         $readme = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'README.md'))
         $queryStore = [regex]::Match($readme, '(?s)### Query Store\r?\n.*?(?=\r?\n### )').Value
-        $queryStore | Should -Match ([regex]::Escape('L0a, 2026-11-24: each window starts on a whole second and runs exactly 15 minutes, and the next starts at its end or a second later, so a second can lie in no window'))
+        $queryStore | Should -Match ([regex]::Escape('L0a, 2026-11-24: each window starts on a whole second and runs exactly its length, and the next starts at its end or a second later, so a second can lie in no window'))
         $pending = [regex]::Match($readme, '(?s)### Pending publication.*?(?=\r?\n### )').Value
         $pending | Should -Match ([regex]::Escape('live, a window was persisted about 30 seconds after its end (L0a, 2026-11-24)'))
         $pending | Should -Match ([regex]::Escape('A window can start a second after the one before it ends (L0a), and that second lies in no window, so a stretch of no more than 2 seconds after the old lifetime''s newest interval isn''t called lost'))
@@ -851,6 +851,25 @@ Describe 'The Incident RCA contract: the capture catalog (ADR 0031)' {
         $queryStore | Should -Match ([regex]::Escape('on T4, a role''s query''s sampled waits (RCA-PG-15, from `pgms_wait_sampling_view`) go with its statistics by the interval''s start, which the two views share (L0b, 2026-11-24: 12 windows of 12, to the microsecond, the 1-second gap and 5-minute windows included)'))
         $catalog = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'capture/postgresql.sql'))
         $catalog | Should -Match ([regex]::Escape('ON w.start_time = s.start_time AND w.query_id = s.query_id'))
+    }
+
+    It 'keeps T4''s rows an hour near the 15-minute ones'' at 5-minute windows, each window''s lists from its own length (2026-12-09)' {
+        # FE2 item 6, the coordinator's decision A: T4's windows at 5 minutes, so a stop loses at most 5 minutes, and
+        # RCA-PG-14's lists scaled to each window (4, 2, and 2 at 5 minutes), so the sidecar's room, and the stop's time,
+        # stay near today's. A history holds both lengths, so the length is each window's own, never the setting's.
+        $catalog = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'capture/postgresql.sql'))
+        $block = [regex]::Match($catalog, '(?s)-- name: RCA-PG-14\r?\n.*?(?=\r?\n-- name: RCA-PG-15)').Value
+        $block | Should -Match ([regex]::Escape('extract(epoch FROM (s.end_time - s.start_time)) AS window_seconds'))
+        $block | Should -Match ([regex]::Escape('WHERE r.time_rank <= least(10, ceil(10 * r.window_seconds / 900.0))'))
+        $block | Should -Match ([regex]::Escape('OR r.blocks_rank <= least(5, ceil(5 * r.window_seconds / 900.0))'))
+        $block | Should -Match ([regex]::Escape('OR (r.wait_rank <= least(5, ceil(5 * r.window_seconds / 900.0)) AND r.wait_samples > 0)'))
+        $block | Should -Not -Match 'time_rank <= 10 OR'
+        $readme = [System.IO.File]::ReadAllText((Join-Path -Path $rcaRoot -ChildPath 'README.md'))
+        $queryStore = [regex]::Match($readme, '(?s)### Query Store\r?\n.*?(?=\r?\n### )').Value
+        $queryStore | Should -Match ([regex]::Escape('each interval''s length is its own row''s (its start and end), never assumed, by the capture, the reducer, the notebook, the model, and the app'))
+        $queryStore | Should -Match ([regex]::Escape('4, 2, and 2 for a 5-minute window'))
+        $pending = [regex]::Match($readme, '(?s)### Pending publication.*?(?=\r?\n### )').Value
+        $pending | Should -Match ([regex]::Escape('So T4''s last 0 to 5 minutes are unreadable at a session''s stop'))
     }
 
     It 'measures a plan change''s before from the earlier plans'' own rows, takes a plan that comes back, and reports a forcing alone (R1)' {

@@ -24,7 +24,10 @@ internal sealed class PgQueryStoreReader(string database, DateTimeOffset from, D
     /// <summary>RCA-PG-14's LIMIT.</summary>
     public const int PageRows = 600;
 
-    /// <summary>At most 20 rows an interval, so a page holds at least 30 intervals; 8 pages are 60 hours of them.</summary>
+    /// <summary>
+    /// At most 20 rows an interval (8 for a 5-minute one: RCA-PG-14 scales its lists to each interval's length), so a page
+    /// holds at least 30 intervals; 8 pages are 60 hours of 15-minute ones, or 50 of 5-minute ones.
+    /// </summary>
     public const int MaximumPages = 8;
 
     /// <summary>RCA-PG-14's $7: every statement the observer sends to contosocare.</summary>

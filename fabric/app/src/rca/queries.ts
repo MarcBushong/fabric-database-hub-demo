@@ -1,7 +1,8 @@
 // Query Store's evidence in the RCA (ADR 0031; rca/README.md, Query Store): the rules that read the sidecar's statistics,
 // waits, plans, and events, and the views the chat's explain_queries and the Root cause report show. Blind: measured rows
 // only; a rule never branches on a module's or a statement's text. Every claim says which of Query Store's intervals it
-// rests on, at their granularity (15 minutes in the demo), and what it's measured against (rca/README.md, What a reader
+// rests on, at their granularity (each interval's own length: 15 minutes in the demo, and T4's 5 since 2026-12-09, so a
+// history can hold both), and what it's measured against (rca/README.md, What a reader
 // may claim):
 //   QS-PLAN-REGRESSION      a query's plan that first ran in the minutes asked about, or the interval before them, or came
 //                           back then after another of its plans ran, at 3 times or more the per-execution CPU (on
@@ -251,6 +252,7 @@ export type QueryStoreRecorded = "yes" | "no-rows" | "pending" | "model-missing"
 export interface QueryStoreDetails {
     target: RcaTarget;
     recorded: QueryStoreRecorded;
+    /** The longest of Query Store's intervals in the read: a history can hold 15- and 5-minute ones (T4's since 2026-12-09). */
     intervalMinutes: number;
     /** Query Store's intervals that overlap the minutes asked about, which every claim rests on. */
     intervals: { from: string; to: string } | null;
@@ -333,8 +335,10 @@ const count = (n: number) => Math.round(n).toLocaleString("en-US");
 const timesWords = (v: number) => `${v >= 10 ? Math.round(v) : Math.round(v * 10) / 10} times`;
 /** "96 %", or "under 1 %": a share as a claim gives it. */
 const percentWords = (v: number) => (v < 1 ? "under 1 %" : `${Math.round(v)} %`);
-/** Query Store's intervals, from the first's start to the last's end, as a claim names them. */
-const intervalWords = (start: Date, end: Date, minutes: number, n: number) => `Query Store's ${minutes}-minute ${n === 1 ? "interval" : "intervals"} from ${spanEnds(start, end).map((t) => t.replace(/:00$/, "")).join(" to ")} UTC`;
+/** "5-minute", or "5- and 15-minute" when the intervals named have both lengths (T4's, 5 minutes since 2026-12-09, and 15 before). */
+const minutesWords = (lengths: readonly number[]) => (lengths.length <= 1 ? `${lengths[0] ?? QS_INTERVAL_MINUTES}-minute` : `${lengths.slice(0, -1).join("-, ")}- and ${lengths[lengths.length - 1]}-minute`);
+/** Query Store's intervals, from the first's start to the last's end, as a claim names them, with their own lengths. */
+const intervalWords = (start: Date, end: Date, lengths: readonly number[], n: number) => `Query Store's ${minutesWords(lengths)} ${n === 1 ? "interval" : "intervals"} from ${spanEnds(start, end).map((t) => t.replace(/:00$/, "")).join(" to ")} UTC`;
 const sum = <T>(rows: readonly T[], pick: (r: T) => number | undefined): number | undefined => {
     let total: number | undefined;
     for (const r of rows) {
@@ -408,11 +412,26 @@ const statKey = (s: QueryStat) => `${s.login ?? ""}|${s.queryId}`;
 const overlaps = (s: { intervalStart: Date; intervalEnd: Date }, from: Date, to: Date) => s.intervalEnd.getTime() > from.getTime() && s.intervalStart.getTime() < to.getTime();
 const sameIntervals = (rows: readonly { intervalStart: Date }[]) => [...new Set(rows.map((r) => r.intervalStart.getTime()))].sort((a, b) => a - b);
 
-/** The interval length the rows or the coverage say, or the demo's. */
+/**
+ * The longest interval length the rows say, or the coverage's, or the demo's: the reach and slack the rules give a change,
+ * one interval, take the longest, since a history can hold 15- and 5-minute intervals side by side (T4's since 2026-12-09).
+ * A claim names each interval's own length (lengthsIn).
+ */
 function intervalMinutesOf(stats: readonly QueryStat[], coverage: readonly QueryCoverage[]): number {
     const fromRows = stats.map((s) => Math.round((s.intervalEnd.getTime() - s.intervalStart.getTime()) / MIN)).filter((m) => m > 0);
     if (fromRows.length) return Math.max(...fromRows);
     return coverage.find((c) => c.intervalMinutes)?.intervalMinutes ?? QS_INTERVAL_MINUTES;
+}
+
+/** The lengths, in minutes, of the intervals the rows hold from start to end, each its own row's; the fallback when none does. */
+function lengthsIn(rows: readonly QueryStat[], start: Date, end: Date, fallback: number): number[] {
+    const found = new Set<number>();
+    for (const r of rows) {
+        if (r.intervalStart.getTime() < start.getTime() || r.intervalEnd.getTime() > end.getTime()) continue;
+        const minutes = Math.round((r.intervalEnd.getTime() - r.intervalStart.getTime()) / MIN);
+        if (minutes > 0) found.add(minutes);
+    }
+    return found.size ? [...found].sort((a, b) => a - b) : [fallback];
 }
 
 /** A query's statement and module, from its rows or its plans. */
@@ -1002,7 +1021,9 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
     let rootCause: QueryStoreAnalysis["rootCause"] = null;
     const causeOfSome: string[] = [];
     const measure = cpuMeasure(target);
-    const granularity = intervalsFrom && intervalsTo ? intervalWords(intervalsFrom, intervalsTo, w.minutes, sameIntervals(w.inWindow).length) : "";
+    /** Query Store's intervals from start to end, with each one's own length from its row. */
+    const named = (start: Date, end: Date, n: number) => intervalWords(start, end, lengthsIn(w.stats, start, end, w.minutes), n);
+    const granularity = intervalsFrom && intervalsTo ? named(intervalsFrom, intervalsTo, sameIntervals(w.inWindow).length) : "";
     const ref = (at: Date, text: string, table = "RCA Query Stats"): EvidenceRef => ({ table, at: iso(at), target, text });
 
     /** How a plan was forced, in words. */
@@ -1018,7 +1039,7 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         const lastRead = afterRows.filter((s) => s.capturedAt.getTime() < s.intervalEnd.getTime()).map((s) => s.capturedAt.getTime());
         const recompiled = plans.get(`${forced.queryId}|${forced.planId}`)?.lastCompiled;
         const afterText = forced.after
-            ? ` From ${intervalWords(new Date(forced.after.from), new Date(forced.after.to), w.minutes, sameIntervals(afterRows).length)}, plan ${forced.planId} ran ${alone ? "alone, " : ""}${count(forced.after.executions)} times at ${ms(measureOf(forced.after, measure) ?? 0)} ${word} each${lastRead.length ? `; the last interval was still open when the capture last read it, at ${hhmmss(new Date(Math.max(...lastRead)))} UTC` : ""}.`
+            ? ` From ${named(new Date(forced.after.from), new Date(forced.after.to), sameIntervals(afterRows).length)}, plan ${forced.planId} ran ${alone ? "alone, " : ""}${count(forced.after.executions)} times at ${ms(measureOf(forced.after, measure) ?? 0)} ${word} each${lastRead.length ? `; the last interval was still open when the capture last read it, at ${hhmmss(new Date(Math.max(...lastRead)))} UTC` : ""}.`
             : "";
         const recompiledText = recompiled && recompiled.getTime() >= since.getTime() ? ` It was compiled again at ${hhmmss(recompiled)} UTC.` : "";
         const lastNew = regressed?.lastExecutionUtc ? ` Plan ${regressed.planId} last ran at ${hhmmss(new Date(regressed.lastExecutionUtc))} UTC.` : "";
@@ -1109,14 +1130,14 @@ export function analyzeQueries(input: QueryStoreInput): QueryStoreAnalysis {
         // The other plans' rows that share an interval with this plan's and count as before, by their own executions' ends.
         const edgeWords = regression.edges.map((e) =>
             e.side === "switch"
-                ? `Plan ${e.planId}'s row in ${intervalWords(new Date(e.start), new Date(e.end), w.minutes, 1)} counts as before: its last execution ended at ${hhmmss(new Date(e.lastExecutionUtc!))} UTC, no later than ${SWITCH_SECONDS} s after plan ${n.planId}'s ${cameBack ? "return" : "first execution"}.`
-                : `Plan ${e.planId}'s row in ${intervalWords(new Date(e.start), new Date(e.end), w.minutes, 1)} counts as before: its first execution ended at ${hhmmss(new Date(e.firstExecutionUtc!))} UTC, no earlier than ${SWITCH_SECONDS} s before plan ${n.planId}'s last there.`,
+                ? `Plan ${e.planId}'s row in ${named(new Date(e.start), new Date(e.end), 1)} counts as before: its last execution ended at ${hhmmss(new Date(e.lastExecutionUtc!))} UTC, no later than ${SWITCH_SECONDS} s after plan ${n.planId}'s ${cameBack ? "return" : "first execution"}.`
+                : `Plan ${e.planId}'s row in ${named(new Date(e.start), new Date(e.end), 1)} counts as before: its first execution ended at ${hhmmss(new Date(e.firstExecutionUtc!))} UTC, no earlier than ${SWITCH_SECONDS} s before plan ${n.planId}'s last there.`,
         );
         const shapes = [n.summary ? `Plan ${n.planId}'s shape, from its showplan: ${n.summary.replace(/\.$/, "")}.` : "", ...regression.before.filter((p) => p.summary).map((p) => `Plan ${p.planId}'s: ${p.summary!.replace(/\.$/, "")}.`)].filter(Boolean);
         const statement =
             `${capitalized(queryName(regression))} ${lead} ${ms(nowPer)} ${word} an execution over its ${count(n.executions)} executions${first && last ? ` ${fromTo(first, last)} UTC` : ""}, ` +
-            `against ${ms(thenPer)} for ${beforeNames} in ${b ? intervalWords(new Date(b.from), new Date(b.to), w.minutes, b.intervals) : "the intervals before"}: ${timesWords(regression.times ?? 0)} as much.` +
-            (mixedRow ? ` ${intervalWords(new Date(mixedRow.start), new Date(mixedRow.end), w.minutes, 1)} is mixed: ${beforeNames} also ran ${count(mixedRow.otherExecutions)} times in it` : "") +
+            `against ${ms(thenPer)} for ${beforeNames} in ${b ? named(new Date(b.from), new Date(b.to), b.intervals) : "the intervals before"}: ${timesWords(regression.times ?? 0)} as much.` +
+            (mixedRow ? ` ${named(new Date(mixedRow.start), new Date(mixedRow.end), 1)} is mixed: ${beforeNames} also ran ${count(mixedRow.otherExecutions)} times in it` : "") +
             (mixedRow && mixedTotal > 0 ? `, and plan ${n.planId} used ${percentWords((newInMixed / mixedTotal) * 100)} of the captured top queries' ${regression.measure === "cpu" ? "CPU" : "time"} in it (${count(newInMixed)} of ${count(mixedTotal)} ms).` : mixedRow ? "." : "") +
             (edgeWords.length ? ` ${edgeWords.join(" ")}` : "") +
             (why.length ? ` ${capitalized(why.join(", and "))}.` : "") +

@@ -70,10 +70,11 @@ param tuning object = {
   mode: 'report'
 }
 
-@description('Query Store and its wait sampling (2026-11-23, user-directed; ADR 0019), from config/versions.json (postgresql.queryStore): queryCaptureMode and waitSamplingCaptureMode, set on every size but Burstable whatever autonomousTuning says, and none on Burstable.')
+@description('Query Store and its wait sampling (2026-11-23, user-directed; ADR 0019), from config/versions.json (postgresql.queryStore): queryCaptureMode and waitSamplingCaptureMode, set on every size but Burstable whatever autonomousTuning says, and none on Burstable; and intervalLengthMinutes (2026-12-09), Query Store\'s window, on every size but Burstable.')
 param queryStore object = {
   queryCaptureMode: 'all'
   waitSamplingCaptureMode: 'all'
+  intervalLengthMinutes: 5
 }
 
 // The private DNS zone that virtual network integration needs, linked to the demo VNet so T1 resolves the
@@ -253,6 +254,27 @@ resource waitSamplingCaptureMode 'Microsoft.DBforPostgreSQL/flexibleServers/conf
   ]
 }
 
+// Query Store's window (2026-12-09, FE2 item 6; ADR 0019): 5 minutes instead of the default 15 on every size but Burstable.
+// Query Store keeps the window it's recording in memory until the window ends ("Data that the query store is still
+// recording in memory for the currently active time window isn't visible until the time window ends"), so a stop loses at
+// most one window. Measured live on fc (2026-11-24): no measurable CPU, memory, or disk I/O, 2.9 times the storage (about
+// 9.5 MB a day), and twice the rows; RCA-PG-14 scales its top lists to each window's own length, so the sidecar's rows an
+// hour stay near the 15-minute ones'. Allowed 1 to 30, and dynamic, so setting it restarts nothing. On Burstable, where
+// Query Store is off, the server keeps its value.
+// (https://learn.microsoft.com/azure/postgresql/parameters/parameters-query-store,
+// https://learn.microsoft.com/azure/postgresql/monitor/concepts-query-store)
+resource queryStoreInterval 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2025-08-01' = if (sizing.tier != 'Burstable') {
+  parent: server
+  name: 'pg_qs.interval_length_minutes'
+  properties: {
+    value: string(queryStore.intervalLengthMinutes)
+    source: 'user-override'
+  }
+  dependsOn: [
+    waitSamplingCaptureMode
+  ]
+}
+
 resource parametersCaptureMode 'Microsoft.DBforPostgreSQL/flexibleServers/configurations@2025-08-01' = if (autonomousTuning) {
   parent: server
   name: 'pg_qs.parameters_capture_mode'
@@ -262,6 +284,7 @@ resource parametersCaptureMode 'Microsoft.DBforPostgreSQL/flexibleServers/config
   }
   dependsOn: [
     waitSamplingCaptureMode
+    queryStoreInterval
   ]
 }
 

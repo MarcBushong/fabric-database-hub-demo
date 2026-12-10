@@ -6,7 +6,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.47.16.16243",
-      "templateHash": "6646629441020519667"
+      "templateHash": "12542214079883140946"
     },
     "name": "Fabric Database Hub hybrid SQL demo",
     "description": "Subscription-scope entry point (ADR 0001, ADR 0002). Creates the demo resource group and deploys the demo into it."
@@ -690,7 +690,7 @@
             "_generator": {
               "name": "bicep",
               "version": "0.47.16.16243",
-              "templateHash": "7522053352323123798"
+              "templateHash": "4418471291506263538"
             },
             "description": "Resource-group scope entry point for the demo: network, budget, and optional lock (Phase 5), the T1 and T2 host VMs with their bootstraps (Phase 6), and the optional Arc onboarding identity and the opt-in evaluation-only T2 VM (Phase 7)."
           },
@@ -1233,9 +1233,10 @@
                 }
               },
               "queryStore": {
-                "note": "T4's Query Store and its wait sampling (2026-11-23, user-directed: 'We would want query store enabled wherever possible'; ADR 0019): the template sets pg_qs.query_capture_mode to queryCaptureMode and pgms_wait_sampling.query_capture_mode to waitSamplingCaptureMode on every size but Burstable, whatever t4AutonomousTuning says, and both to none on Burstable, because Learn says 'Don't enable query store on the Burstable pricing tier as it causes performance problems'. all, not top: top tracks only top-level statements, and the workload's statements run inside its functions, which all also tracks ('nested queries (the ones that execute inside a function or procedure)'); autonomous tuning takes either ('Requires query store to be enabled by setting pg_qs.query_capture_mode to TOP or ALL'). pg_qs.query_capture_mode supersedes the wait sampling setting. Query Store doesn't record the queries run on a read replica, so the replica gets neither. Both parameters are dynamic, so setting them restarts nothing, and deploy.ps1 sets them on an existing server. Query Store is available at no extra charge; its data lives in the server's azure_sys database (query_store.qs_view and query_store.pgms_wait_sampling_view), kept pg_qs.retention_period_in_days (7 by default). Plan storage (pg_qs.store_query_plans) stays off, its default. Checked 2026-11-23.",
+                "note": "T4's Query Store and its wait sampling (2026-11-23, user-directed: 'We would want query store enabled wherever possible'; ADR 0019): the template sets pg_qs.query_capture_mode to queryCaptureMode and pgms_wait_sampling.query_capture_mode to waitSamplingCaptureMode on every size but Burstable, whatever t4AutonomousTuning says, and both to none on Burstable, because Learn says 'Don't enable query store on the Burstable pricing tier as it causes performance problems'. all, not top: top tracks only top-level statements, and the workload's statements run inside its functions, which all also tracks ('nested queries (the ones that execute inside a function or procedure)'); autonomous tuning takes either ('Requires query store to be enabled by setting pg_qs.query_capture_mode to TOP or ALL'). pg_qs.query_capture_mode supersedes the wait sampling setting. Query Store doesn't record the queries run on a read replica, so the replica gets neither. Both parameters are dynamic, so setting them restarts nothing, and deploy.ps1 sets them on an existing server. Query Store is available at no extra charge; its data lives in the server's azure_sys database (query_store.qs_view and query_store.pgms_wait_sampling_view), kept pg_qs.retention_period_in_days (7 by default). Plan storage (pg_qs.store_query_plans) stays off, its default. Checked 2026-11-23. Since 2026-12-09 (FE2 item 6) the template also sets pg_qs.interval_length_minutes to intervalLengthMinutes on every size but Burstable: Query Store keeps the window it's recording in memory until the window ends ('Data that the query store is still recording in memory for the currently active time window isn't visible until the time window ends'), so a stop loses at most one window, 5 minutes instead of the default 15. Measured live on fc (2026-11-24): no measurable CPU, memory, or IOPS, 2.9 times the storage (about 9.5 MB a day), and twice the rows; RCA-PG-14 scales its top lists to each window's own length, so the sidecar's rows an hour stay near the 15-minute ones'. Allowed 1 to 30, dynamic, so setting it restarts nothing; a Burstable server, where Query Store is off, keeps its value.",
                 "queryCaptureMode": "all",
                 "waitSamplingCaptureMode": "all",
+                "intervalLengthMinutes": 5,
                 "docUrls": {
                   "queryStore": "https://learn.microsoft.com/azure/postgresql/monitor/concepts-query-store",
                   "parameters": "https://learn.microsoft.com/azure/postgresql/parameters/parameters-query-store"
@@ -9946,7 +9947,7 @@
                     "_generator": {
                       "name": "bicep",
                       "version": "0.47.16.16243",
-                      "templateHash": "5645679099821475783"
+                      "templateHash": "10402368152546981294"
                     },
                     "description": "T4 pgflex01 (Phase 24, ADR 0019): an Azure Database for PostgreSQL flexible server, at the smallest Burstable size by default or the General Purpose size deploy.ps1 falls back to, with the contosocare database, Microsoft Entra-only authentication with the P6 group as administrator, virtual network integration with no public endpoint, the free enhanced metrics turned on, max_connections at 50 on every size, and Query Store with its wait sampling on at every size but Burstable."
                   },
@@ -10079,10 +10080,11 @@
                       "type": "object",
                       "defaultValue": {
                         "queryCaptureMode": "all",
-                        "waitSamplingCaptureMode": "all"
+                        "waitSamplingCaptureMode": "all",
+                        "intervalLengthMinutes": 5
                       },
                       "metadata": {
-                        "description": "Query Store and its wait sampling (2026-11-23, user-directed; ADR 0019), from config/versions.json (postgresql.queryStore): queryCaptureMode and waitSamplingCaptureMode, set on every size but Burstable whatever autonomousTuning says, and none on Burstable."
+                        "description": "Query Store and its wait sampling (2026-11-23, user-directed; ADR 0019), from config/versions.json (postgresql.queryStore): queryCaptureMode and waitSamplingCaptureMode, set on every size but Burstable whatever autonomousTuning says, and none on Burstable; and intervalLengthMinutes (2026-12-09), Query Store's window, on every size but Burstable."
                       }
                     }
                   },
@@ -10218,6 +10220,20 @@
                       ]
                     },
                     {
+                      "condition": "[not(equals(parameters('sizing').tier, 'Burstable'))]",
+                      "type": "Microsoft.DBforPostgreSQL/flexibleServers/configurations",
+                      "apiVersion": "2025-08-01",
+                      "name": "[format('{0}/{1}', parameters('serverName'), 'pg_qs.interval_length_minutes')]",
+                      "properties": {
+                        "value": "[string(parameters('queryStore').intervalLengthMinutes)]",
+                        "source": "user-override"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('serverName'))]",
+                        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/configurations', parameters('serverName'), 'pgms_wait_sampling.query_capture_mode')]"
+                      ]
+                    },
+                    {
                       "condition": "[parameters('autonomousTuning')]",
                       "type": "Microsoft.DBforPostgreSQL/flexibleServers/configurations",
                       "apiVersion": "2025-08-01",
@@ -10227,6 +10243,7 @@
                         "source": "user-override"
                       },
                       "dependsOn": [
+                        "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/configurations', parameters('serverName'), 'pg_qs.interval_length_minutes')]",
                         "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers', parameters('serverName'))]",
                         "[resourceId('Microsoft.DBforPostgreSQL/flexibleServers/configurations', parameters('serverName'), 'pgms_wait_sampling.query_capture_mode')]"
                       ]

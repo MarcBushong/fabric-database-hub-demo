@@ -242,19 +242,26 @@ function Test-DemoT4 {
     }
 
     # Query Store and its wait sampling (2026-11-23, ADR 0019): both parameters through Azure Resource Manager, judged by the
-    # tier. A stopped T4 is a Warning, as its other parameters are.
+    # tier, and since 2026-12-09 its window (pg_qs.interval_length_minutes). A stopped T4 is a Warning, as its other
+    # parameters are.
     if ($IncludeQueryStore) {
         $capture = Get-DemoT4ParameterState -Config $Config -ServerId $names.ServerId -Name 'pg_qs.query_capture_mode'
         $waitSampling = Get-DemoT4ParameterState -Config $Config -ServerId $names.ServerId -Name 'pgms_wait_sampling.query_capture_mode'
-        $unread = & $unreadState $capture
-        if (-not $unread) {
-            $unread = & $unreadState $waitSampling
+        $window = Get-DemoT4ParameterState -Config $Config -ServerId $names.ServerId -Name 'pg_qs.interval_length_minutes'
+        $unreadRead = $null
+        $unread = ''
+        foreach ($read in @($capture, $waitSampling, $window)) {
+            $unread = & $unreadState $read
+            if ($unread) {
+                $unreadRead = $read
+                break
+            }
         }
         if ($unread) {
-            & $notRead 'T4.QUERYSTORE' $unread 'its Query Store parameters' ([ordered]@{ queryCaptureMode = $capture.Value; waitSamplingCaptureMode = $waitSampling.Value }) $(if ($capture.Found) { $waitSampling } else { $capture })
+            & $notRead 'T4.QUERYSTORE' $unread 'its Query Store parameters' ([ordered]@{ queryCaptureMode = $capture.Value; waitSamplingCaptureMode = $waitSampling.Value; intervalLengthMinutes = $window.Value }) $unreadRead
         }
         else {
-            $results.Add((ConvertTo-DemoT4QueryStoreResult -Tier ([string](Get-DemoMemberValue -InputObject $sku -Name 'tier')) -SkuName $skuName -Capture $capture -WaitSampling $waitSampling))
+            $results.Add((ConvertTo-DemoT4QueryStoreResult -Tier ([string](Get-DemoMemberValue -InputObject $sku -Name 'tier')) -SkuName $skuName -Capture $capture -WaitSampling $waitSampling -Interval $window))
         }
     }
 

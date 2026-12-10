@@ -211,11 +211,14 @@ function Test-DemoValidationWorkloadQueryStore {
 function ConvertTo-DemoT4QueryStoreResult {
     <#
     .SYNOPSIS
-    T4.QUERYSTORE from T4's two parameters, read through Azure Resource Manager (2026-11-23, ADR 0019): Pass when
-    pg_qs.query_capture_mode is top or all and pgms_wait_sampling.query_capture_mode is all on a General Purpose or Memory
-    Optimized size; Fail when Query Store is off there; a Warning with wait sampling off, or with Query Store on at
-    Burstable, where Learn advises against it; Not supported at Burstable with it off, with the fix (a General Purpose
-    t4SkuName). Capture and WaitSampling are Get-DemoT4ParameterState's reads; a read that failed is a Warning. Internal.
+    T4.QUERYSTORE from T4's Query Store parameters, read through Azure Resource Manager (2026-11-23, ADR 0019): Pass when
+    pg_qs.query_capture_mode is top or all, pgms_wait_sampling.query_capture_mode is all, and (since 2026-12-09)
+    pg_qs.interval_length_minutes is the demo's window, on a General Purpose or Memory Optimized size; Fail when Query Store
+    is off there; a Warning with wait sampling off, with a longer window than the demo's (a stop loses up to that window of
+    query data, which Query Store holds in memory until it ends), or with Query Store on at Burstable, where Learn advises
+    against it; Not supported at Burstable with it off, with the fix (a General Purpose t4SkuName). Capture, WaitSampling,
+    and Interval are Get-DemoT4ParameterState's reads; a read that failed is a Warning. Without Interval (a caller from
+    before 2026-12-09), the window isn't judged. Internal.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -230,19 +233,24 @@ function ConvertTo-DemoT4QueryStoreResult {
         [object] $Capture,
 
         [Parameter(Mandatory)]
-        [object] $WaitSampling
+        [object] $WaitSampling,
+
+        [AllowNull()]
+        [object] $Interval = $null
     )
 
     $queryStore = (Get-DemoPostgresSetting)['queryStore']
     $docUrl = [string]$queryStore['docUrls']['queryStore']
     $captureValue = ([string](Get-DemoMemberValue -InputObject $Capture -Name 'Value')).ToLowerInvariant()
     $waitValue = ([string](Get-DemoMemberValue -InputObject $WaitSampling -Name 'Value')).ToLowerInvariant()
-    $evidence = [ordered]@{ tier = $Tier; sku = $SkuName; queryCaptureMode = $captureValue; waitSamplingCaptureMode = $waitValue; wanted = [ordered]@{ queryCaptureMode = [string]$queryStore['queryCaptureMode']; waitSamplingCaptureMode = [string]$queryStore['waitSamplingCaptureMode'] } }
+    $wantedWindow = [int]$queryStore['intervalLengthMinutes']
+    $windowText = if ($null -ne $Interval) { ([string](Get-DemoMemberValue -InputObject $Interval -Name 'Value')).Trim() } else { '' }
+    $evidence = [ordered]@{ tier = $Tier; sku = $SkuName; queryCaptureMode = $captureValue; waitSamplingCaptureMode = $waitValue; intervalLengthMinutes = $windowText; wanted = [ordered]@{ queryCaptureMode = [string]$queryStore['queryCaptureMode']; waitSamplingCaptureMode = [string]$queryStore['waitSamplingCaptureMode']; intervalLengthMinutes = $wantedWindow } }
     $add = {
         param([string] $Status, [string] $Message, [string] $Remediation = '')
         New-DemoResult -CheckId 'T4.QUERYSTORE' -Area 't4' -Target 'T4' -Status $Status -Message $Message -Evidence $evidence -Remediation $Remediation -DocUrl $docUrl
     }
-    foreach ($read in @($Capture, $WaitSampling)) {
+    foreach ($read in @($Capture, $WaitSampling, $Interval) | Where-Object { $null -ne $_ }) {
         if (-not [bool](Get-DemoMemberValue -InputObject $read -Name 'Found')) {
             $evidence['error'] = Protect-DemoText -Text ([string](Get-DemoMemberValue -InputObject $read -Name 'Error'))
             return (& $add 'Warning' ('T4''s Query Store parameters couldn''t be read: {0}' -f $evidence['error']) 'Run ./scripts/validate.ps1 -Area T4 again.')
@@ -261,6 +269,16 @@ function ConvertTo-DemoT4QueryStoreResult {
     if ($waitValue -ne 'all') {
         return (& $add 'Warning' ('Query Store is on on T4 (pg_qs.query_capture_mode {0}), but its wait sampling is off (pgms_wait_sampling.query_capture_mode {1}), so it records no waits per query.' -f $captureValue, $(if ($waitValue) { $waitValue } else { 'unknown' })) 'Run ./scripts/deploy.ps1: the template sets pgms_wait_sampling.query_capture_mode to all, a dynamic parameter, so setting it restarts nothing.')
     }
+    $windowWords = ''
+    if ($null -ne $Interval) {
+        $minutes = 0
+        if (-not [int]::TryParse($windowText, [ref]$minutes) -or $minutes -gt $wantedWindow) {
+            # Query Store holds the window it's recording in memory until the window ends, so a stop loses it (2026-12-09).
+            $shown = if ($windowText) { $windowText } else { 'unknown' }
+            return (& $add 'Warning' ('Query Store is on on T4 (pg_qs.query_capture_mode {0}), but its window is {1} minutes (pg_qs.interval_length_minutes), not {2}: a stop loses up to that window of query data, which Query Store holds in memory until the window ends.' -f $captureValue, $shown, $wantedWindow) ('Run ./scripts/deploy.ps1: the template sets pg_qs.interval_length_minutes to {0} at every size but Burstable, a dynamic parameter, so setting it restarts nothing.' -f $wantedWindow))
+        }
+        $windowWords = ', in {0}-minute windows (pg_qs.interval_length_minutes), so a stop loses at most {0} minutes of query data' -f $minutes
+    }
     $nested = if ($captureValue -eq 'all') { 'top-level and nested statements' } else { 'top-level statements only' }
-    return (& $add 'Pass' ('Query Store is on on T4 ({0}): pg_qs.query_capture_mode {1} ({2}) and its wait sampling all, in the azure_sys database (query_store.qs_view and query_store.pgms_wait_sampling_view).' -f $SkuName, $captureValue, $nested))
+    return (& $add 'Pass' ('Query Store is on on T4 ({0}): pg_qs.query_capture_mode {1} ({2}) and its wait sampling all, in the azure_sys database (query_store.qs_view and query_store.pgms_wait_sampling_view){3}.' -f $SkuName, $captureValue, $nested, $windowWords))
 }
