@@ -10639,7 +10639,7 @@ function Invoke-DbHubRcaSidecarExport {
     (Test-DbHubRcaRecheckOpen, before each Run Command); and a VM in -SkipVm (an earlier session holds its capture that no
     export took) gets none, because a sidecar export binds a span to its session as an export does. Outcomes: Exported,
     Partial, Nothing, Held, Busy, OldRunner, OldBundle, Failed, TimedOut, NotRunning, NoRoom. The runner's own Warning on its
-    index (sidecars that expired unread, a span it couldn't seal) is the host's Warning, whatever the exit code: the
+    index (sidecars that expired, a span it couldn't seal) is the host's Warning, whatever the exit code: the
     control script reports exit code 2 with the index's Warning as one (8afcca24).
     #>
     param(

@@ -2887,11 +2887,12 @@ function Complete-DemoRcaSidecarSave {
     - Pending, in the PC's list: every other sidecar the VMs offered, with why: skipped by the notebook (its reason), no
       acknowledgement or a stale one (F3, F4), past what this save's runs take (F9), an older notebook, a VM that couldn't
       be read (-Why when no run took them). One its VM, read whole, no longer offers leaves the list; one past the 30 days
-      the runner keeps it expired unread (F11).
+      the runner keeps it counts as expired (F11): the history has it only if a Run all, or a save whose acknowledgement
+      went missing, wrote it.
     - The line: Pass when nothing is left pending; a Warning when something is, with the command that takes it, or when a
       VM's runner or bundle predates the sidecar (./scripts/deploy.ps1), a list couldn't be read or written, or a sidecar
-      expired unread, by the PC's list or by a VM's runner, whose index says so itself (8afcca24); Not selected when there
-      was nothing to fetch and nothing waits.
+      expired, by the PC's list or by a VM's runner, whose index says so itself (8afcca24; since 2026-12-09, unread or
+      unacknowledged); Not selected when there was nothing to fetch and nothing waits.
     #>
     [CmdletBinding()]
     [OutputType([object])]
@@ -3123,7 +3124,7 @@ function Complete-DemoRcaSidecarSave {
         elseif ($hostState.AckError -and -not $hostState.Outcome) {
             $sentences.Add(('The acknowledgements an earlier save deferred didn''t all reach {0} ({1}); they go first at the next export there.' -f $hostState.Vm, $hostState.AckError.TrimEnd('.')))
         }
-        # What its runner's index said itself (8afcca24): sidecars it let expire unread, which no save can take now.
+        # What its runner's index said itself (8afcca24): sidecars it let expire, which no save can take now (2026-12-09: unread, or offered and unacknowledged).
         $runnerWarning = [string](Get-DemoMemberValue -InputObject $hostState -Name 'RunnerWarning')
         if ($runnerWarning) {
             $sentences.Add(('{0}''s runner says: {1}.' -f $hostState.Vm, $runnerWarning.TrimEnd('.')))
@@ -3138,7 +3139,7 @@ function Complete-DemoRcaSidecarSave {
         $sentences.Add(('{0} sidecar(s) wait on the VMs, which keep them: {1} ({2} lists them).' -f $pending.Count, $said, (Get-DemoRcaShownPath -Path ([string]$list.Paths.Pending))))
     }
     if ($expired.Count -gt 0) {
-        $sentences.Add(('{0} sidecar(s) on the PC''s list are past the runner''s 30 days: deleted unread, unless a Run all saved and acknowledged them first.' -f $expired.Count))
+        $sentences.Add(('{0} sidecar(s) on the PC''s list are past the runner''s 30 days: unless a Run all, or a save whose acknowledgement went missing, wrote them, the history doesn''t have their Query Store evidence.' -f $expired.Count))
     }
     if ($Sidecar.Error) {
         $sentences.Add($Sidecar.Error)

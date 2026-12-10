@@ -56,6 +56,13 @@ internal interface ISidecarCatalog
     /// <summary>A sealed sidecar's gzip, or null when the store has none by that ID.</summary>
     byte[]? ReadGzip(string documentId);
 
-    /// <summary>How many sidecars expired unread since the last call.</summary>
-    int TakeExpiredCount();
+    /// <summary>How many sidecars expired unacknowledged since the last call, and how many of those no export was ever offered.</summary>
+    SidecarExpiry TakeExpired();
 }
+
+/// <summary>
+/// Sidecars that retention deleted unacknowledged (2026-12-09): <paramref name="Total"/>, and of those
+/// <paramref name="NeverOffered"/>, which no export's index ever listed, so no save has them. The others an export was
+/// offered: the history has them when a save wrote them and its acknowledgement never came.
+/// </summary>
+internal readonly record struct SidecarExpiry(int Total, int NeverOffered);

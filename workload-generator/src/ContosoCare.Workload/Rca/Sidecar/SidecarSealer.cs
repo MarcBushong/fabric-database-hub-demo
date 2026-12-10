@@ -336,6 +336,7 @@ internal sealed class SidecarSealer
             Sha256 = reduced.Sha256,
             Backfill = backfill,
             Budget = budget,
+            Offered = false,
         };
         ledger.Sidecars.Add(entry);
         SidecarStore.Use(ledger, budget, gzip.Length, now);

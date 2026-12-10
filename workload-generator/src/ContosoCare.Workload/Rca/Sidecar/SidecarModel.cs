@@ -22,6 +22,13 @@ internal sealed class SidecarLedger
     /// <summary>How many sidecars retention deleted unacknowledged since the last index said so.</summary>
     public int ExpiredUnread { get; set; }
 
+    /// <summary>
+    /// Of those, how many no export's index ever offered (<see cref="SidecarEntry.Offered"/> false), so no save can have
+    /// them; the others an export was offered, which the history has when a save wrote them and no acknowledgement came
+    /// (2026-12-09).
+    /// </summary>
+    public int ExpiredNeverOffered { get; set; }
+
     /// <summary>The sealed sidecars, the oldest sealed first.</summary>
     public List<SidecarEntry> Sidecars { get; set; } = [];
 
@@ -78,6 +85,12 @@ internal sealed class SidecarEntry
 
     /// <summary>When <c>rca ack</c> said the history has it, or null while it waits: it's never offered again once set.</summary>
     public DateTimeOffset? AcknowledgedUtc { get; set; }
+
+    /// <summary>
+    /// Whether an export's index has offered it (2026-12-09): false from its sealing until the first index that lists it,
+    /// then true. Null for an entry a runner from before wrote, or a rebuilt ledger's, which an export may have offered.
+    /// </summary>
+    public bool? Offered { get; set; }
 }
 
 /// <summary>One budget's use: the gzip of the sidecars sealed against it.</summary>

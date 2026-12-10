@@ -166,11 +166,11 @@ internal static class SidecarCommands
 
         public byte[]? ReadGzip(string documentId) => null;
 
-        public int TakeExpiredCount() => 0;
+        public SidecarExpiry TakeExpired() => default;
     }
 
     /// <summary>
-    /// The store's offerable sidecars as they are, for a later page without a kept index: what expired unread isn't taken,
+    /// The store's offerable sidecars as they are, for a later page without a kept index: what expired isn't taken,
     /// so the next export's first page still counts it.
     /// </summary>
     private sealed class Listing(SidecarStore store) : ISidecarCatalog
@@ -179,7 +179,7 @@ internal static class SidecarCommands
 
         public byte[]? ReadGzip(string documentId) => store.ReadGzip(documentId);
 
-        public int TakeExpiredCount() => 0;
+        public SidecarExpiry TakeExpired() => default;
     }
 
     /// <summary>

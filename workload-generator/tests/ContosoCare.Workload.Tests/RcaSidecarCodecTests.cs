@@ -371,7 +371,7 @@ public sealed class RcaSidecarCodecTests
     {
         var sidecars = Enumerable.Range(0, count).Select(Sealed).ToList();
         Assert.All(sidecars, s => Assert.Equal(SidecarParts.MaximumIdLength, s.DocumentId.Length));
-        var catalog = new FakeCatalog(sidecars, expiredUnread: 99_999);
+        var catalog = new FakeCatalog(sidecars, expiredUnread: 99_999, expiredOffered: 99_999);
         var pages = (count + 7) / 8;
         var offered = new List<string>();
 
@@ -428,6 +428,17 @@ public sealed class RcaSidecarCodecTests
         var expired = SidecarIndex.Page(new FakeCatalog([], expiredUnread: 1), 1, []);
         Assert.Equal((2, "Warning"), (expired.ExitCode, expired.Status));
         Assert.Contains("1 sidecar expired unread", expired.Message, StringComparison.Ordinal);
+
+        // 2026-12-09: only one no export was offered is said to be missing from the history; one an export was offered may
+        // be in it, when its acknowledgement never came.
+        var both = SidecarIndex.Page(new FakeCatalog([], expiredUnread: 1, expiredOffered: 2), 1, []);
+        Assert.Equal((2, "Warning"), (both.ExitCode, both.Status));
+        Assert.Contains("1 sidecar expired unread: sealed more than 30 days ago and never offered to an export, so its Query Store evidence isn't in the history.", both.Message, StringComparison.Ordinal);
+        Assert.Contains("2 sidecars expired unacknowledged: sealed more than 30 days ago and offered to an export, but never acknowledged here, so the history may or may not have their Query Store evidence.", both.Message, StringComparison.Ordinal);
+        var offeredOnly = SidecarIndex.Page(new FakeCatalog([], expiredOffered: 1), 1, []);
+        Assert.Equal("Warning", offeredOnly.Status);
+        Assert.DoesNotContain("isn't in the history", offeredOnly.Message, StringComparison.Ordinal);
+        Assert.False(SidecarIndex.IsValid(new SidecarIndexSnapshot { Expired = 1, ExpiredUnread = 2 }));
         var nothing = SidecarIndex.Page(new FakeCatalog([]), 1, []);
         Assert.Equal((2, "Not selected", 0), (nothing.ExitCode, nothing.Status, nothing.Pages));
     }
@@ -906,15 +917,21 @@ public sealed class RcaSidecarCodecTests
         }
     }
 
-    /// <summary>The store as the index and <c>rca part</c> read it: its offerable sidecars, their gzip, and what expired unread.</summary>
-    private sealed class FakeCatalog(IReadOnlyList<SealedSidecar> sidecars, int expiredUnread = 0, Dictionary<string, byte[]>? gzips = null) : ISidecarCatalog
+    /// <summary>The store as the index and <c>rca part</c> read it: its offerable sidecars, their gzip, and what expired, unread (never offered) or not.</summary>
+    private sealed class FakeCatalog(IReadOnlyList<SealedSidecar> sidecars, int expiredUnread = 0, Dictionary<string, byte[]>? gzips = null, int expiredOffered = 0) : ISidecarCatalog
     {
-        private int expired = expiredUnread;
+        private int unread = expiredUnread;
+
+        private int offered = expiredOffered;
 
         public IReadOnlyList<SealedSidecar> Offerable() => sidecars;
 
         public byte[]? ReadGzip(string documentId) => gzips?.GetValueOrDefault(documentId);
 
-        public int TakeExpiredCount() => Interlocked.Exchange(ref expired, 0);
+        public SidecarExpiry TakeExpired()
+        {
+            var neverOffered = Interlocked.Exchange(ref unread, 0);
+            return new SidecarExpiry(neverOffered + Interlocked.Exchange(ref offered, 0), neverOffered);
+        }
     }
 }

@@ -10780,6 +10780,31 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 - Rows a VM captured before the session that no export with no session took, on a span no session holds, are now left out of the session's documents, where before the runbook left out the whole first document with them. No history takes them either way.
 - An older runner or bootstrap bundle keeps the old behavior until `./scripts/deploy.ps1`; the export's evidence says which (`notBeforeUnsupported`).
 
+#### (i) "Expired unread" says only what the runner knows
+
+**Work summary.**
+
+- **The problem** (C0's follow-up of 2026-11-24, after the sidecar's review): the runner deletes a sidecar 30 days after its sealing when no acknowledgement reached it, and its index said "N sidecars expired unread: ... so their Query Store evidence isn't in the history". The history can have them: a Run all session's, which only the next Run all's start acknowledges, when none started within the 30 days; or a stop's whose acknowledgements waited in `out/history-pending/` for a save with the VMs running. The scripts' own count said "deleted unread, unless a Run all saved and acknowledged them first", which is wrong for one a Run all saved and never acknowledged.
+- **Told apart where it can be:** the runner can't know what the history holds, but it knows whether an export was ever offered a sidecar, and one no export was offered can't be in the history. Each ledger entry has `offered` (false at its sealing, true once an index lists it: `SidecarStore.Offerable`, under the store's lock, in the ledger's one write), and retention counts expired sidecars in two: all of them (`expiredUnread`, as before) and those never offered (`expiredNeverOffered`). `ISidecarCatalog.TakeExpired` returns both (`SidecarExpiry`), and the kept index has both (`expired`, `expiredUnread`).
+- **The index's sentences:** "N sidecars expired unread: sealed more than 30 days ago and never offered to an export, so their Query Store evidence isn't in the history.", and "N sidecars expired unacknowledged: sealed more than 30 days ago and offered to an export, but never acknowledged here, so the history may or may not have their Query Store evidence." Both are a **Warning**, as before.
+- **Older entries:** an entry a runner from before wrote, or a rebuilt ledger's, has no `offered`, so it counts as possibly in the history, and so does a count an older runner left; an older runner reading the newer ledger ignores the fields.
+- **The scripts' count** (`RcaExportHelpers.ps1`): "N sidecar(s) on the PC's list are past the runner's 30 days: unless a Run all, or a save whose acknowledgement went missing, wrote them, the history doesn't have their Query Store evidence."
+- **Docs:** `rca/README.md` (the sidecar's retention and `rca sidecar-export`), `docs/troubleshooting.md`'s rows for both lines, and its row for the sidecar fetch's time, which still described the order before (g).
+
+**Changed files.** `workload-generator/src/ContosoCare.Workload/Rca/Sidecar/SidecarModel.cs`, `SidecarInterfaces.cs`, `SidecarStore.cs`, `SidecarSealer.cs`, `SidecarIndex.cs`, `SidecarCommands.cs`; `workload-generator/tests/ContosoCare.Workload.Tests/RcaSidecarStoreTests.cs` and `RcaSidecarCodecTests.cs`; `scripts/modules/DbHubDemo/Private/RcaExportHelpers.ps1`, `tests/unit/DbHubDemo.RcaSidecar.Tests.ps1`; comments in `vm/bootstrap/Invoke-DemoWorkloadControl.ps1` and `automation/runbooks/DbHubControl.Common.ps1`; `rca/README.md`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure.
+
+- **The store:** `AnExpiredSidecarNoExportWasOfferedIsCountedApartFromOneAnExportWasOrMayHaveBeen`: a sidecar never offered expires counted as never offered; one offered and an older runner's entry expire counted as two, neither of them never offered. The existing retention tests count an offered sidecar as expired but not never offered.
+- **The index:** both sentences, one offered alone never said to be missing from the history, and a kept index whose unread count exceeds its total refused. The line-length test runs with both counts at 99,999.
+- **The scripts:** the PC list's sentence, and never "deleted unread".
+- **Checks:** the runner's whole suite, 1,166 passed and 30 skipped (no SQL Server or PostgreSQL here); Pester in strict mode with the Azure CLI guard, 648 passed with no Azure CLI call (`Repo.Conventions`, `DbHubDemo.RcaSidecar`, `Vm.WorkloadControl.Sidecar`, `Automation.Runbooks`, `Rca.Contract`, and `Repo.NeutralWording`); PSScriptAnalyzer and markdownlint clean.
+
+**Risks.**
+
+- "Offered" means an export's index listed it, not that a caller fetched it: a sidecar listed on a page nobody read counts as possibly in the history. The line is then less precise, never wrong.
+- The index's message is cut at 500 characters, as before; with both sentences and a problem, the last can be cut.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

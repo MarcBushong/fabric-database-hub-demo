@@ -98,14 +98,37 @@ public sealed class RcaSidecarStoreTests : IDisposable
 
         rig.Clock.Set(sealedSidecar.SealedUtc.AddDays(29.9));
         Assert.Single(rig.Store.Offerable());
-        Assert.Equal(0, rig.Store.TakeExpiredCount());
+        Assert.Equal(default, rig.Store.TakeExpired());
 
         rig.Clock.Set(sealedSidecar.SealedUtc.AddDays(30.1));
         Assert.Empty(rig.Store.Offerable());
-        Assert.Equal(1, rig.Store.TakeExpiredCount());
-        Assert.Equal(0, rig.Store.TakeExpiredCount());
+        Assert.Equal(new SidecarExpiry(1, 0), rig.Store.TakeExpired());
+        Assert.Equal(default, rig.Store.TakeExpired());
         Assert.Null(rig.Store.ReadGzip(sealedSidecar.DocumentId));
         Assert.Empty(ReadLedger().Sidecars);
+    }
+
+    [Fact]
+    public void AnExpiredSidecarNoExportWasOfferedIsCountedApartFromOneAnExportWasOrMayHaveBeen()
+    {
+        // 2026-12-09: only a sidecar no export's index ever listed is certain to be missing from the history. One an export
+        // was offered may be in it (a save wrote it, and its acknowledgement never came), and so may one a runner from before
+        // the field recorded, or a rebuilt ledger's.
+        var rig = new SidecarRig(root, T0);
+        var never = rig.Seal(rig.Observe(T0, T0.AddMinutes(30), SidecarRig.Session, "T1"));
+        Assert.False(ReadLedger().Sidecars.Single(s => s.DocumentId == never.DocumentId).Offered);
+        rig.Clock.Set(never.SealedUtc.AddDays(30.1));
+        Assert.Empty(rig.Store.Offerable());
+        Assert.Equal(new SidecarExpiry(1, 1), rig.Store.TakeExpired());
+
+        var offered = rig.Seal(rig.Observe(T0.AddDays(31), T0.AddDays(31).AddMinutes(30), SidecarRig.Session, "T1"));
+        Assert.Single(rig.Store.Offerable());
+        Assert.True(ReadLedger().Sidecars.Single(s => s.DocumentId == offered.DocumentId).Offered);
+        var older = ReadLedger();
+        older.Sidecars.Add(new SidecarEntry { DocumentId = "20261120T185000Z-sqlvm01-0099-sidecar", SealedUtc = offered.SealedUtc, Budget = "span:older" });
+        rig.Store.WriteLedger(older);
+        rig.Clock.Set(offered.SealedUtc.AddDays(30.1));
+        Assert.Equal(new SidecarExpiry(2, 0), rig.Store.TakeExpired());
     }
 
     [Fact]
@@ -155,7 +178,7 @@ public sealed class RcaSidecarStoreTests : IDisposable
 
         rig.Clock.Set(sealedSidecars[0].SealedUtc.AddDays(30.1));
         Assert.Equal(sealedSidecars.Skip(1).Select(s => s.DocumentId), rig.Store.Offerable().Select(s => s.DocumentId));
-        Assert.Equal(1, rig.Store.TakeExpiredCount());
+        Assert.Equal(new SidecarExpiry(1, 0), rig.Store.TakeExpired());
     }
 
     [Fact]

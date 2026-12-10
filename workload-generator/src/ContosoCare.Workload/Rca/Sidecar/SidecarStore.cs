@@ -273,22 +273,28 @@ internal sealed partial class SidecarStore : ISidecarCatalog
             Bind(ledger, spanId, export is { Bound: true } ? export.SessionId : null);
         }
 
-        WriteLedger(ledger);
-        return [.. ledger.Sidecars
+        var offerable = ledger.Sidecars
             .Where(s => s.AcknowledgedUtc is null)
             .OrderBy(s => s.SealedUtc)
             .ThenBy(s => s.DocumentId, StringComparer.Ordinal)
-            .Select(Sealed)];
+            .ToList();
+
+        // Offered from now on (2026-12-09): one that expires later may be in the history, since a save may have written it
+        // without its acknowledgement ever reaching this runner.
+        offerable.ForEach(s => s.Offered = true);
+        WriteLedger(ledger);
+        return [.. offerable.Select(Sealed)];
     }
 
     /// <inheritdoc/>
-    public int TakeExpiredCount()
+    public SidecarExpiry TakeExpired()
     {
         using var exclusive = Lock();
         var ledger = ReadLedger();
         Cleanup(ledger, Time.GetUtcNow());
-        var expired = ledger.ExpiredUnread;
+        var expired = new SidecarExpiry(ledger.ExpiredUnread, Math.Clamp(ledger.ExpiredNeverOffered, 0, Math.Max(0, ledger.ExpiredUnread)));
         ledger.ExpiredUnread = 0;
+        ledger.ExpiredNeverOffered = 0;
         WriteLedger(ledger);
         return expired;
     }
@@ -343,8 +349,9 @@ internal sealed partial class SidecarStore : ISidecarCatalog
     /// <summary>
     /// Retention (call under the lock; the caller writes the ledger): an acknowledged sidecar's file is deleted, and its
     /// entry goes 30 days after its sealing, so a late <c>rca ack</c> is still answered; an unacknowledged one expires 30
-    /// days after its sealing, deleted and counted as expired unread. A span's entry stays while its folder, a sidecar,
-    /// or one of T4's pending ranges names it. Returns how many expired.
+    /// days after its sealing, deleted and counted as expired, and as never offered when no export's index listed it
+    /// (<see cref="SidecarEntry.Offered"/> false). A span's entry stays while its folder, a sidecar, or one of T4's pending
+    /// ranges names it. Returns how many expired.
     /// </summary>
     public int Cleanup(SidecarLedger ledger, DateTimeOffset now)
     {
@@ -366,8 +373,13 @@ internal sealed partial class SidecarStore : ISidecarCatalog
                 DeleteDocument(entry.DocumentId);
                 ledger.Sidecars.Remove(entry);
                 ledger.ExpiredUnread++;
+                if (entry.Offered == false)
+                {
+                    ledger.ExpiredNeverOffered++;
+                }
+
                 expired++;
-                log.Warn("rca.sidecar-expired", "A sidecar no save acknowledged expired 30 days after its sealing, unread.", ("document", entry.DocumentId), ("session", entry.SessionId ?? "none"));
+                log.Warn("rca.sidecar-expired", "A sidecar no save acknowledged expired 30 days after its sealing.", ("document", entry.DocumentId), ("session", entry.SessionId ?? "none"), ("offered", entry.Offered switch { true => "yes", false => "no", null => "unknown" }));
             }
         }
 

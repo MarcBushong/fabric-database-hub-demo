@@ -12,7 +12,7 @@ internal sealed record SidecarRef(string DocumentId, string? SessionId, int Part
 
 /// <summary>
 /// The index an export's first page produced (<c>rca sidecar-export --page 1</c>): every offerable sidecar, the oldest
-/// sealed first, each new or pending, with how many expired unread and what the export couldn't do. Every page of that
+/// sealed first, each new or pending, with how many expired, unread or not, and what the export couldn't do. Every page of that
 /// export is a slice of it, so a later page lists what the first page's index did, with the same states, status, and
 /// message, and never seals or waits again. Kept in <c>sidecars\index.json</c> (SidecarCommands).
 /// </summary>
@@ -24,7 +24,11 @@ internal sealed class SidecarIndexSnapshot
 
     public List<SidecarRef> Documents { get; set; } = [];
 
+    /// <summary>How many sidecars expired unacknowledged since the last index said so.</summary>
     public int Expired { get; set; }
+
+    /// <summary>Of those, how many no export was ever offered (2026-12-09), so no save has them; an older index has none.</summary>
+    public int ExpiredUnread { get; set; }
 
     public List<string> Problems { get; set; } = [];
 }
@@ -83,8 +87,8 @@ internal sealed record SidecarIndexPage(int Page, int Pages, IReadOnlyList<Sidec
 
 /// <summary>
 /// <c>rca sidecar-export</c>'s index (rca/README.md, The runner's commands): the store's new and pending sidecars, the
-/// oldest sealed first, a page at a time, with ADR 0012's status and a message that also counts the sidecars that expired
-/// unread, and says what the export couldn't do. <c>new</c> is a sidecar the export sealed; <c>pending</c> one sealed
+/// oldest sealed first, a page at a time, with ADR 0012's status and a message that also counts the sidecars that expired,
+/// unread or unacknowledged, and says what the export couldn't do. <c>new</c> is a sidecar the export sealed; <c>pending</c> one sealed
 /// earlier and not acknowledged yet, offered again. An export's index is taken once (<see cref="Snapshot"/>) and every
 /// page is a slice of it. A page past the last is empty, with the true number of pages. A failure is a page of its own
 /// (<see cref="Failed"/>), whose exit code is 1, never 2's nothing to fetch.
@@ -105,7 +109,7 @@ internal static class SidecarIndex
     private const int MaximumMessage = 500;
 
     /// <summary>
-    /// An export's index: the store's offerable sidecars now, and how many expired unread since the last time they were
+    /// An export's index: the store's offerable sidecars now, and how many expired, unread or not, since the last time they were
     /// counted (taken, so the next export doesn't count them again). <paramref name="sealedNow"/> are the IDs the export
     /// sealed, new in the index, and <paramref name="problems"/> what it couldn't do (a span not sealed, the observer still
     /// capturing), each a sentence of every page's message, which makes the pages a Warning.
@@ -115,13 +119,14 @@ internal static class SidecarIndex
         ArgumentNullException.ThrowIfNull(catalog);
         ArgumentNullException.ThrowIfNull(sealedNow);
         var offerable = catalog.Offerable();
-        var expired = catalog.TakeExpiredCount();
+        var expired = catalog.TakeExpired();
         var fresh = sealedNow.ToHashSet(StringComparer.Ordinal);
         return new SidecarIndexSnapshot
         {
             ProducedUtc = producedUtc,
             Documents = [.. offerable.Select(s => new SidecarRef(s.DocumentId, s.SessionId, s.Parts, s.Sha256, fresh.Contains(s.DocumentId) ? New : Pending))],
-            Expired = expired,
+            Expired = expired.Total,
+            ExpiredUnread = Math.Min(expired.NeverOffered, expired.Total),
             Problems = [.. problems ?? []],
         };
     }
@@ -167,9 +172,19 @@ internal static class SidecarIndex
             }
         }
 
-        if (index.Expired > 0)
+        // Expired sidecars, told apart (2026-12-09): one no export was ever offered can't be in the history; one an export was
+        // offered can, when a save wrote it and its acknowledgement never came (a Run all session's, when no Run all started
+        // within the 30 days, or a stop's that waited for a save with the VMs running), so this line never says it isn't.
+        var unread = Math.Clamp(index.ExpiredUnread, 0, index.Expired);
+        var unacknowledged = index.Expired - unread;
+        if (unread > 0)
         {
-            message.Append(CultureInfo.InvariantCulture, $" {Plural(index.Expired, "sidecar")} expired unread: sealed more than 30 days ago and never acknowledged, so {(index.Expired == 1 ? "its" : "their")} Query Store evidence isn't in the history.");
+            message.Append(CultureInfo.InvariantCulture, $" {Plural(unread, "sidecar")} expired unread: sealed more than 30 days ago and never offered to an export, so {(unread == 1 ? "its" : "their")} Query Store evidence isn't in the history.");
+        }
+
+        if (unacknowledged > 0)
+        {
+            message.Append(CultureInfo.InvariantCulture, $" {Plural(unacknowledged, "sidecar")} expired unacknowledged: sealed more than 30 days ago and offered to an export, but never acknowledged here, so the history may or may not have {(unacknowledged == 1 ? "its" : "their")} Query Store evidence.");
         }
 
         foreach (var problem in index.Problems)
@@ -188,6 +203,8 @@ internal static class SidecarIndex
     public static bool IsValid(SidecarIndexSnapshot? index) =>
         index is { Version: 1, Documents: not null, Problems: not null }
         && index.Expired >= 0
+        && index.ExpiredUnread >= 0
+        && index.ExpiredUnread <= index.Expired
         && index.Documents.TrueForAll(d => d is not null
             && SidecarParts.IsSidecarId(d.DocumentId)
             && (d.SessionId is null || (d.SessionId.Length == 32 && d.SessionId.All(char.IsAsciiHexDigitLower)))

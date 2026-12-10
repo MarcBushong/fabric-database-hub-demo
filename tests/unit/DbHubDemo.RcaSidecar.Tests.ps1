@@ -690,13 +690,14 @@ Describe 'The Incident RCA''s sidecars from the scripts (2026-11-23, rca/README.
         }
     }
 
-    It 'says which sidecars expired unread, and drops them from the list (F11)' {
+    It 'says which sidecars expired, never that the history lacks one a Run all may have saved, and drops them from the list (F11)' {
         $null = New-Item -ItemType Directory -Path $script:pendingDirectory -Force
         $entry = { param([string] $Id, [string] $Vm, [string] $Seen, [string] $Expires) [ordered]@{ documentId = $Id; vm = $Vm; sessionId = $null; parts = 1; sha256 = ('c' * 64); reason = 'not acknowledged'; firstSeenUtc = $Seen; expiresUtc = $Expires } }
         $list = [ordered]@{
             kind     = 'DbHubDemo.RcaSidecarPending'; version = 1
             sidecars = @(
-                # Its VM, read whole, no longer offers it, and it's past its 30 days: the runner deleted it unread.
+                # Its VM, read whole, no longer offers it, and it's past its 30 days: the runner deleted it, unless a save
+                # acknowledged it first.
                 (& $entry '20261020T170000Z-sqlvm01-0001-sidecar' 'sqlvm01' '2026-10-21T08:00:00Z' '2026-11-19T17:00:00Z')
                 # Its VM isn't running, and the list first saw it 31 days ago, so it was sealed before then.
                 (& $entry '20261021T170000Z-arcsql01-0001-sidecar' 'archost01' '2026-10-23T08:00:00Z' '2026-11-20T17:00:00Z')
@@ -709,8 +710,8 @@ Describe 'The Incident RCA''s sidecars from the scripts (2026-11-23, rca/README.
         $save = Invoke-TestSave -Now
         @((Read-TestList 'pending')['sidecars'] | ForEach-Object { '{0}: {1}' -f $_['documentId'], $_['reason'] }) | Should -Be @('20261121T170000Z-arcsql01-0002-sidecar: not fetched: archost01 isn''t running, so what its observer captured stays on it until the next export.')
         $save.Line.status | Should -Be 'Warning'
-        $save.Line.message | Should -Match '2 sidecar\(s\) on the PC''s list are past the runner''s 30 days: deleted unread, unless a Run all saved and acknowledged them first\.'
-        $save.Line.message | Should -Not -Match 'no save took it|wasn''t told in time' -Because 'the PC can''t know whether a Run all saved and acknowledged them (the review of 2782e731)'
+        $save.Line.message | Should -Match '2 sidecar\(s\) on the PC''s list are past the runner''s 30 days: unless a Run all, or a save whose acknowledgement went missing, wrote them, the history doesn''t have their Query Store evidence\.'
+        $save.Line.message | Should -Not -Match 'no save took it|wasn''t told in time|deleted unread' -Because 'the PC can''t know whether a Run all saved them, which only its next start acknowledges (the review of 2782e731; 2026-12-09)'
         $save.Line.evidence.expired | Should -Be 2
         $save.Line.remediation | Should -Match 'stop-demo\.ps1 -SaveHistory'
     }

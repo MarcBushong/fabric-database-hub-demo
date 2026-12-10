@@ -59,7 +59,7 @@ Actions:
   Query Store sidecar's index (rca/README.md, The sidecar; 2026-11-23): 'rca sidecar-export --session <id or none>
   [--final] [--page <n>]', run where and as the Rca action runs. It prints the result line, then the runner's
   'DBHUBDEMO-RCAS-INDEX <json>' line, whole, last. The runner's exit code 2 (nothing to fetch) is Not selected, or a
-  Warning when the index it still prints is one (sidecars that expired unread).
+  Warning when the index it still prints is one (sidecars that expired).
 - RcaAck (sqlvm01, and archost01 for T2's guest) { documentIds[], timeoutSeconds, lockSeconds }: 'rca ack --document
   <id>[,<id>...]' for 1 to 64 sidecar IDs, so the runner stops offering them; then the runner's own line, last. For
   both, a runner that predates the sidecar is Not supported, with oldRunner in the evidence.
@@ -2340,7 +2340,7 @@ function Invoke-DemoControlRcaSidecar {
     the Runner action's 1,800-character stdout tail would cut
     (https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed). The runner's exit code goes into the
     evidence as it gave it: 0, or 2 from rca sidecar-export when nothing is offerable (Not selected, or a Warning with the
-    index's message when its status is one: sidecars that expired unread). A runner from before the sidecar refuses the
+    index's message when its status is one: sidecars that expired). A runner from before the sidecar refuses the
     command before it runs anything (System.CommandLine's parse error): Not supported,
     with oldRunner, which the scripts report as OldRunner, a Warning naming ./scripts/deploy.ps1, while the evidence
     document's export goes on. A request outside the contract is a Fail, and nothing runs.
@@ -2422,7 +2422,7 @@ function Invoke-DemoControlRcaSidecar {
     }
     if ($sidecar.Command -eq 'sidecar-export' -and $run.ExitCode -eq 2) {
         # Nothing is offerable, new or pending, but the index's own status stands (rca/README.md, The runner's commands):
-        # a Warning that counts sidecars expired unread is reported with exit code 2 too, so it's this result's.
+        # a Warning that counts sidecars that expired is reported with exit code 2 too, so it's this result's.
         $status = 'Not selected'
         $message = '{0}: there is no sidecar to fetch.' -f $label
         if ($line) {
