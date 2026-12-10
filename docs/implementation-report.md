@@ -11003,6 +11003,64 @@ New tests that fail without the change:
 - An update that runs at a size change to Burstable leaves the window as it was; Query Store is off there.
 - **Live proof (Final tests):** on a net-new environment and on the owner's update, `T4.QUERYSTORE` reads 5 minutes; a session's T4 sidecars fit, with no new coverage cuts; the stop's T4 loss is at most 5 minutes; and the owner's history, with 15-minute windows from before, still reads right in the Insights app.
 
+#### (l) The rehearsal's findings at d715e90f (2026-12-10)
+
+The Final tests session's rehearsal at d715e90f passed items 1, 3, 5.1, 5.4, and 6, and item 2 apart from its wording. The coordinator sent three findings back.
+
+**1. RCA Query Coverage said no read of T4 over minutes its reads covered.** Two of T4's rows, 10:17 to 10:32:36 and 10:47 to 11:03:57 UTC, said "No Query Store read of this target is recorded in this window", while T4's rows from 10:00:45 to 10:27:00, 10:27:00 to 10:57:00, and 10:57:00 to 11:28:07 had reads.
+
+- **The cause, older than this branch** (2026-11-23's T1a and T1b: 15131bb6 and 18618872; items 6 and 5.4 don't touch it):
+  - Run all's sidecar fetch seals again a few minutes after its export. Between the two, T4's read waited out the session's connection surge: its blocks don't fit beside the evidence capture's frequent detail.
+  - Meanwhile, who held T4's connections (RCA-PG-17) was written at each sample, so the fetch's sealing took T4's rows with no coverage row.
+  - The reducer then gave T4 its no-read row over the sidecar's whole window. Other targets' reads set that window: T4's replica's from 10:17 and 10:47.
+- **The fix, where the rows are made:**
+  - **The sealer** (`SidecarSealer.Seal`): while a span still captures, a target's rows that came with no Query Store read stay aside in the span. The sealing that has the read whose coverage spans them takes them. A span that ended, or whose observer is gone (`SpanInfo.Finished`), seals them anyway, so nothing waits past its span. Each hold is an `rca.sidecar-held` line in the runner's log.
+  - **The reducer** (`SidecarReducer.EnsureCoverage`): the no-read row, which now comes only for such a span's last rows, spans that target's own rows' times, never the sidecar's window.
+  - The test double's row does the same.
+- **The app** needs no change: no row says no read over covered minutes now.
+- **Docs:** `rca/README.md`'s sealing. Its Query Store schedule is corrected too: item 6's text said a T4 read takes the three windows that ended since the last, but the reads follow the interval that RCA-PG-13 reports, so T4 is read every 5 minutes since item 6. `QueryStoreSchedule`'s comment is corrected the same way.
+
+**2. `START.INTERIM_T1`, `T3`, `T4`, and `T5` Warnings in item 4's `start-demo.ps1`:** "The Azure CLI did not finish within 60 seconds". This is older than this branch, and nothing is built for it, as the coordinator asked.
+
+- **This branch didn't change the start's path:** `start-demo.ps1`, `Start-DemoEnvironment`, `ActivityProfileHelpers`, `Invoke-DemoAzCli`, and `RunCommandHelpers` are unchanged from 2b57642c to d715e90f. The control Run Commands on `sqlvm01` at the boot were the same set as before (`-t4` included). Their cleanup (`START.CONTROL.RUNCOMMANDS`) comes after the interim, so it can't collide.
+- **The cause:** the interim for a VM the start booted (`Invoke-DemoActivityQuiet -Started`) sends its PUT of `DbHubDemo-Profile` the moment the VM reports running.
+  - The watcher's states show `sqlvm01`'s boot pass over its managed Run Commands: all four in Updating from 14:05:52 to 14:06:45. The PUT went then, and `az rest` didn't return within its 60 s.
+  - The watcher saw no Updating of `DbHubDemo-Profile` before 14:14, so Azure didn't take the request.
+  - `Send-DemoProfileRunCommand` never retries with `-WaitSeconds 0`, and otherwise retries only a 409. So one slow PUT lost the interim.
+  - On `archost01`, the PUT came after its boot pass, at 14:13:12, and was set in 48 s.
+  - Three earlier recorded starts set the interim on `sqlvm01`, in 79 to 149 s.
+- **The fix recommended, not built:** let the started-VM interim retry its PUT within about 3 minutes when the CLI times out or Azure answers 409, 10 to 15 s apart. In practice, `Send-DemoProfileRunCommand`'s loop keeps going for `-RetrySeconds` callers until a send deadline, and treats the CLI's "did not finish within" like a conflict, with a Pester case that fails without it. Business-day was still set at the end, so the risk is only the profile's first minutes on a booting VM.
+
+**3. `RCA.EARLIER`'s wording for item 2.** For the earlier session a start fetches, the code prints no `RCA.EARLIER` line when it's saved:
+
+- at the start, `RCA.EXPORT` **Info**: "The evidence that session …'s stop didn't export: …";
+- at Run all's end: "Session …'s RCA evidence, which a later session's start exported from the VMs, is saved under that session's ID".
+
+`RCA.EARLIER` **Info** is for what stays on the VMs, or for a session the start doesn't fetch; its **Warning** is for evidence that can't be saved. Item 2's live-proof line above said `RCA.EARLIER` **Info**, and is corrected. `docs/troubleshooting.md`'s `RCA.EARLIER` **Info** row and the CHANGELOG now say which line the save prints.
+
+**Changed files.**
+
+- **Runner:** `workload-generator/src/ContosoCare.Workload/Rca/Sidecar/SidecarSealer.cs`, `SidecarReducer.cs`, `Rca/QueryStore/QueryStoreSchedule.cs` (a comment).
+- **Runner tests:** `RcaSidecarSealerTests.cs`, `RcaSidecarCodecTests.cs`, `RcaSidecarStoreTests.cs` (the test double).
+- **Docs:** `rca/README.md`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure.
+
+- **New tests, each failing without the fix:**
+  - `WhileItsSpanCapturesATargetsRowsWithNoReadWaitForTheSealingThatHasItsRead`: the rehearsal's order, a sealing, then T4's holders with T1's next read, then T4's read. The middle draft listed T4 with no coverage.
+  - `ATargetsRowsThatWaitedForAReadSealAtTheSpansEndWithoutOne`: a capturing span sealed nothing, and its end seals the held rows.
+  - `TheReducersNoReadRowSpansOnlyItsTargetsOwnRows`: the window was the draft's.
+- **Checks:**
+  - the runner's whole suite: 1,169 passed and 30 skipped, with no SQL Server or PostgreSQL here;
+  - Pester in strict mode with the Azure CLI guard: 1,148 passed and 61 skipped, with no Azure CLI call reached, in the 12 suites that read the changed docs (`Rca.Contract`, `Repo.Conventions`, `Repo.NeutralWording`, `DbHubDemo.RcaSidecar`, `Vm.WorkloadControl.Sidecar`, `Automation.Runbooks`, `Fabric.Notebooks`, `DbHubDemo.ActivityProfile`, `DbHubDemo.HistorySnapshot`, `DbHubDemo.OneCommand`, `Database.HarnessMarks`, and `Fabric.PowerBI`);
+  - markdownlint and gitleaks: clean.
+
+**Risks.**
+
+- A target's rows with no read now reach the history at its next read's sealing, up to one read period later (5 minutes on T4, or the end's read). A surge that holds T4's reads to the stop brings them with the end's read.
+- A span whose observer died mid-surge seals them at the next sealing, with a no-read row over only those rows' minutes, which then truly had no read.
+- **Live proof (Final tests):** RCA Query Coverage has no T4 row saying no read is recorded over minutes that another of T4's rows covers, across a session with a T4 connection surge and Run all's re-checks. The runner's log on `sqlvm01` shows `rca.sidecar-held` at such a sealing, and the next sealing takes T4's rows with its read.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

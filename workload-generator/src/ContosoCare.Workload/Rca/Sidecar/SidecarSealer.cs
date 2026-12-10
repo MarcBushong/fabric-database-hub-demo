@@ -19,6 +19,9 @@ internal sealed record SidecarSealing(IReadOnlyList<SealedSidecar> Sealed, IRead
 /// name, so the observer's appends during a seal go to a new file, and reads one only once no writer holds it; it
 /// deletes what it sealed, so a <c>sidecar-*.rows</c> left in a span's folder always means unsealed rows. Each target's
 /// per-read coverage rows become one (<see cref="SidecarCoverage"/>), and the reducer fits the document to its budgets.
+/// While a span still captures, a target's rows that came with no Query Store read wait, taken aside, for the sealing
+/// that has the read whose coverage spans them (2026-12-10), so no sidecar says no read is recorded over minutes a read
+/// covers; a span that ended, or whose observer is gone, seals them all.
 /// A sidecar takes its span's session from the span's export.json; one sealed before any export bound its span takes the
 /// session when the span is bound, before it's ever offered. The same rows always seal to the same bytes.
 /// </summary>
@@ -237,8 +240,7 @@ internal sealed class SidecarSealer
         }
 
         Rotated?.Invoke(span);
-        var rows = new List<CaptureRow>();
-        var read = new List<string>();
+        var taken = new List<(string File, string Target, List<CaptureRow> Rows)>();
         foreach (var (file, target) in files)
         {
             if (!Free(file))
@@ -247,15 +249,36 @@ internal sealed class SidecarSealer
                 continue;
             }
 
-            read.Add(file);
+            var fileRows = new List<CaptureRow>();
             foreach (var (line, _, _) in StoredLines.ReadLines(file))
             {
                 if (StoredLines.Parse(line, target) is CaptureRow row && RcaContract.Table(row.Table).IsSidecar)
                 {
-                    rows.Add(row);
+                    fileRows.Add(row);
                 }
             }
+
+            taken.Add((file, target, fileRows));
         }
+
+        // While the span still captures, a target's rows with no Query Store read among them (who held T4's connections
+        // while its read waited out a surge, say) stay aside for the sealing that has the read whose coverage spans them.
+        // Sealed now, they'd get the reducer's row that says no read is recorded, over minutes that read covers.
+        var held = new HashSet<string>(StringComparer.Ordinal);
+        if (!span.Finished)
+        {
+            held.UnionWith(taken.GroupBy(t => t.Target, StringComparer.Ordinal)
+                .Where(g => !g.Any(t => t.Rows.Exists(r => r.Table == RcaContract.QueryCoverage)))
+                .Select(g => g.Key));
+        }
+
+        if (held.Count > 0)
+        {
+            log.Info("rca.sidecar-held", "A target's sidecar rows have no Query Store read yet; they wait in the span for the sealing that has it.", ("span", span.Id), ("targets", string.Join(',', held.Order(StringComparer.Ordinal))));
+        }
+
+        var rows = taken.Where(t => !held.Contains(t.Target)).SelectMany(t => t.Rows).ToList();
+        var read = taken.Where(t => !held.Contains(t.Target)).Select(t => t.File).ToList();
 
         SealedSidecar? sealedSidecar = null;
         if (rows.Count > 0)
@@ -276,8 +299,9 @@ internal sealed class SidecarSealer
     /// <summary>
     /// Makes one sidecar of a span's rows (under the lock): each target's coverage merged, the draft fitted to what's left
     /// of its budget by the reducer, the gzip written, and its entry and budget use recorded. A target with rows and no
-    /// Query Store read of its own (who held T4's connections, say, before the next read) has no coverage row here: the
-    /// reducer adds the one that says no read is recorded, and the target's rows set the window then.
+    /// Query Store read of its own has no coverage row here only once its span has finished (while it captures, the
+    /// sealing holds such rows for the read that covers them): the reducer adds the one that says no read is recorded,
+    /// over that target's own rows' times, and those rows set the window then.
     /// </summary>
     private SealedSidecar Write(SidecarLedger ledger, string spanId, IReadOnlyList<CaptureRow> rows, string? session, bool provisional, bool final, bool backfill, IReadOnlyCollection<string> spanTargets, DateTimeOffset now)
     {

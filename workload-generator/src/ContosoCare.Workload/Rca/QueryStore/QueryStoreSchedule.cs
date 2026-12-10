@@ -3,9 +3,10 @@ namespace ContosoCare.Workload.Rca.QueryStore;
 /// <summary>
 /// When the observer reads Query Store (rca/README.md, Query Store): 2 minutes after each interval ends, the intervals
 /// that ended since the previous read; at its start, the 2 hours before it, so a rule has a baseline; and at its end. The
-/// interval is Query Store's own (15 minutes on every target), which the observer reads with its state (RCA-SQL-15,
-/// RCA-PG-13). Intervals are taken to start on whole multiples of their length from midnight UTC; a read asks for the
-/// intervals that ended after the last one it read, so a different alignment changes only when it reads, never what.
+/// interval is Query Store's own (15 minutes on T1 to T3, and 5 on T4 since 2026-12-09), which the observer reads with
+/// its state (RCA-SQL-15, RCA-PG-13). Intervals are taken to start on whole multiples of their length from midnight UTC;
+/// a read asks for the intervals that ended after the last one it read, so a different alignment changes only when it
+/// reads, never what.
 /// </summary>
 internal sealed class QueryStoreSchedule
 {

@@ -146,7 +146,12 @@ internal sealed class SidecarReducer : ISidecarReducer
         return new Measured(json, PartCodec.Gzip(json));
     }
 
-    /// <summary>A coverage row for each of the draft's targets that has none, so the sidecar is whole and says so.</summary>
+    /// <summary>
+    /// A coverage row for each of the draft's targets that has none, so the sidecar is whole and says so: over that
+    /// target's own rows' times, from its first to a millisecond past its last, as the sealer's window takes them, never
+    /// the draft's whole window, which other targets' reads set (2026-12-10). A target with none of its rows here, which
+    /// the sealer never makes, takes the draft's window.
+    /// </summary>
     private static void EnsureCoverage(SidecarDraft draft, Dictionary<string, List<CaptureRow>> tables)
     {
         var coverage = tables.TryGetValue(RcaContract.QueryCoverage, out var rows) ? rows : [];
@@ -157,16 +162,26 @@ internal sealed class SidecarReducer : ISidecarReducer
             return;
         }
 
-        tables[RcaContract.QueryCoverage] = [.. coverage, .. missing.Select(t => NewCoverage(draft, t, NoReadGap))];
+        tables[RcaContract.QueryCoverage] = [.. coverage, .. missing.Select(t => NewCoverage(draft, t, NoReadGap, OwnWindow(tables, t)))];
     }
 
-    private static CaptureRow NewCoverage(SidecarDraft draft, string target, string gaps) =>
-        new CaptureRow(RcaContract.QueryCoverage, target, draft.WindowStartUtc, "coverage")
+    /// <summary>A target's own rows' times, from its first to a millisecond past its last; null when the draft has none of its rows.</summary>
+    private static (DateTimeOffset Start, DateTimeOffset End)? OwnWindow(Dictionary<string, List<CaptureRow>> tables, string target)
+    {
+        var times = tables.Where(t => t.Key != RcaContract.QueryCoverage).SelectMany(t => t.Value).Where(r => TargetOf(r) == target).Select(r => r.At).ToList();
+        return times.Count == 0 ? null : (times.Min(), times.Max().AddMilliseconds(1));
+    }
+
+    private static CaptureRow NewCoverage(SidecarDraft draft, string target, string gaps, (DateTimeOffset Start, DateTimeOffset End)? window = null)
+    {
+        var (start, end) = window ?? (draft.WindowStartUtc, draft.WindowEndUtc);
+        return new CaptureRow(RcaContract.QueryCoverage, target, start, "coverage")
             .Set("target", target)
-            .Set("window_start_utc", draft.WindowStartUtc)
-            .Set("window_end_utc", draft.WindowEndUtc)
+            .Set("window_start_utc", start)
+            .Set("window_end_utc", end)
             .Set("backfill", false)
             .Set("gaps", gaps);
+    }
 
     /// <summary>The tables with each target's cut lines added to its coverage row's gaps, in the order the cuts were made.</summary>
     private static Dictionary<string, List<CaptureRow>> WithGaps(SidecarDraft draft, Dictionary<string, List<CaptureRow>> tables, IReadOnlyList<Cut> cuts)

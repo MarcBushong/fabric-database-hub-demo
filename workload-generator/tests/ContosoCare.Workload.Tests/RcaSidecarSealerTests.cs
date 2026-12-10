@@ -611,6 +611,59 @@ public sealed class RcaSidecarSealerTests : IDisposable
     }
 
     [Fact]
+    public void WhileItsSpanCapturesATargetsRowsWithNoReadWaitForTheSealingThatHasItsRead()
+    {
+        // The rehearsal at d715e90f (2026-12-10): Run all's sidecar fetch sealed again minutes after its export, while T4's
+        // read waited out a connection surge, so who held T4's connections sealed alone, and the reducer's row said no read
+        // was recorded over minutes T4's reads covered. Those rows now wait for the read, and seal with it.
+        var rig = new SidecarRig(root, T0);
+        var span = rig.Open(T0, "T1", "T4");
+        rig.Bind(rig.Span(span.Id), SidecarRig.Session);
+        rig.Sink.Write(SidecarRig.Coverage("T1", T0, T0.AddMinutes(15)));
+        rig.Sink.Write(SidecarRig.Coverage("T4", T0, T0.AddMinutes(15)));
+        rig.Sealer.SealAll();
+        rig.Sink.Write(Holders(T0.AddMinutes(20), 40));
+        rig.Sink.Write(Holders(T0.AddMinutes(21), 41));
+        rig.Sink.Write(SidecarRig.Coverage("T1", T0.AddMinutes(15), T0.AddMinutes(30)));
+
+        var whileTheReadWaits = rig.Sealer.SealAll();
+        rig.Sink.Write(SidecarRig.Coverage("T4", T0.AddMinutes(15), T0.AddMinutes(30)));
+        var withTheRead = rig.Sealer.SealAll();
+
+        var drafts = rig.Reducer.Calls.Select(c => c.Draft).ToList();
+        Assert.Equal(3, drafts.Count);
+        Assert.All(drafts, d => Assert.Equal(d.Targets, d.Tables[RcaContract.QueryCoverage].Select(r => r.Target)));
+        Assert.Equal(["T1"], drafts[1].Targets);
+        Assert.False(drafts[1].Tables.ContainsKey(RcaContract.Connections));
+        Assert.Equal(["T4"], drafts[2].Targets);
+        Assert.Equal([T0.AddMinutes(20), T0.AddMinutes(21)], drafts[2].Tables[RcaContract.Connections].Select(r => r.At));
+        Assert.Single(whileTheReadWaits.Sealed);
+        Assert.Single(withTheRead.Sealed);
+    }
+
+    [Fact]
+    public void ATargetsRowsThatWaitedForAReadSealAtTheSpansEndWithoutOne()
+    {
+        // Nothing waits past its span: an end with no read of T4 seals the rows, and the reducer says no read is recorded.
+        var rig = new SidecarRig(root, T0);
+        var span = rig.Open(T0, "T4");
+        rig.Bind(rig.Span(span.Id), SidecarRig.Session);
+        rig.Sink.Write(Holders(T0.AddMinutes(20), 40));
+        Assert.Empty(rig.Sealer.SealAll().Sealed);
+        span.Close(T0.AddMinutes(25));
+
+        rig.Seal(rig.Span(span.Id));
+
+        var draft = Assert.Single(rig.Reducer.Calls).Draft;
+        Assert.Equal(["T4"], draft.Targets);
+        Assert.False(draft.Tables.ContainsKey(RcaContract.QueryCoverage));
+        Assert.Single(draft.Tables[RcaContract.Connections]);
+    }
+
+    private static CaptureRow Holders(DateTimeOffset at, long connections) =>
+        new CaptureRow(RcaContract.Connections, "T4", at, "RCA-PG-17").Set("captured_at_utc", at).Set("target", "T4").Set("state", "idle").Set("connections", connections).Set("is_demo", true);
+
+    [Fact]
     public void SealAllReturnsTheIdsThisCallSealedAndNoEarlierOnes()
     {
         // The page index lists a sidecar this call sealed as new, and every other offerable one as pending.

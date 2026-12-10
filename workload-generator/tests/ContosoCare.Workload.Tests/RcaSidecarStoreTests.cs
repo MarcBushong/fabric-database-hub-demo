@@ -643,13 +643,18 @@ internal sealed class CapturingReducer : ISidecarReducer
     public static int Rows(byte[] gzip, string table) =>
         System.Text.Json.Nodes.JsonNode.Parse(PartCodec.Gunzip(gzip))!["tables"]![table]?["rows"]?.GetValue<int>() ?? 0;
 
-    private static CaptureRow NoRead(SidecarDraft draft, string target) =>
-        new CaptureRow(RcaContract.QueryCoverage, target, draft.WindowStartUtc, "coverage")
+    private static CaptureRow NoRead(SidecarDraft draft, string target)
+    {
+        // Over the target's own rows' times, as T1c's reducer takes them since 2026-12-10, or the draft's window without any.
+        var times = draft.Tables.Where(t => t.Key != RcaContract.QueryCoverage).SelectMany(t => t.Value).Where(r => r.Target == target).Select(r => r.At).ToList();
+        var (start, end) = times.Count == 0 ? (draft.WindowStartUtc, draft.WindowEndUtc) : (times.Min(), times.Max().AddMilliseconds(1));
+        return new CaptureRow(RcaContract.QueryCoverage, target, start, "coverage")
             .Set("target", target)
-            .Set("window_start_utc", draft.WindowStartUtc)
-            .Set("window_end_utc", draft.WindowEndUtc)
+            .Set("window_start_utc", start)
+            .Set("window_end_utc", end)
             .Set("backfill", false)
             .Set("gaps", "No Query Store read of this target is recorded in this window.");
+    }
 
     private static object? Value(RcaColumn column, object? value, List<string> strings, DateTimeOffset epoch)
     {

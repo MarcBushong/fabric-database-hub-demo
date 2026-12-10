@@ -502,6 +502,30 @@ public sealed class RcaSidecarCodecTests
         Assert.Empty(RcaSchemas.Errors(SidecarSchema, Encoding.UTF8.GetString(reduced.Json)));
     }
 
+    [Fact]
+    public void TheReducersNoReadRowSpansOnlyItsTargetsOwnRows()
+    {
+        // The rehearsal at d715e90f (2026-12-10): the row took the sidecar's whole window, which other targets' reads set,
+        // so it said no read of T4 was recorded over minutes that T4's reads, in other sidecars, covered.
+        var end = Window.AddMinutes(30);
+        CaptureRow Holders(DateTimeOffset at) =>
+            new CaptureRow(RcaContract.Connections, "T4", at, "RCA-PG-17").Set("captured_at_utc", at).Set("target", "T4").Set("state", "idle").Set("connections", 40L).Set("is_demo", true);
+        var tables = new Dictionary<string, List<CaptureRow>>(StringComparer.Ordinal)
+        {
+            [RcaContract.QueryCoverage] = [new CaptureRow(RcaContract.QueryCoverage, "T1", end, "RCA-SQL-15").Set("target", "T1").Set("window_start_utc", Window).Set("window_end_utc", end).Set("backfill", false)],
+            [RcaContract.Connections] = [Holders(Window.AddMinutes(20)), Holders(Window.AddMinutes(21))],
+        };
+        var draft = new SidecarDraft(Id(Window, "sqlvm01", 1), Session, "sqlvm01", 1, true, Window, end, end.AddMinutes(1), "1.0.0", ["T1", "T4"], tables);
+
+        var coverage = new SidecarView(new SidecarReducer().Reduce(draft, SidecarBudget.MultiTargetSessionBytes).Json).Table(RcaContract.QueryCoverage);
+
+        var t4 = Assert.Single(coverage, r => (string)r["target"]! == "T4");
+        Assert.Equal(SidecarReducer.NoReadGap, t4["gaps"]);
+        Assert.Equal((Window.AddMinutes(20), Window.AddMinutes(21).AddMilliseconds(1)), ((DateTimeOffset)t4["window_start_utc"]!, (DateTimeOffset)t4["window_end_utc"]!));
+        var t1 = Assert.Single(coverage, r => (string)r["target"]! == "T1");
+        Assert.Equal((Window, end), ((DateTimeOffset)t1["window_start_utc"]!, (DateTimeOffset)t1["window_end_utc"]!));
+    }
+
     private static string FixturePath(string name, string suffix) => RepositoryPaths.Combine("rca", "fixtures", name + suffix);
 
     private static string TransportPattern(string definition)
