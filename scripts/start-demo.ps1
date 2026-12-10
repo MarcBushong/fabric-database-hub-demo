@@ -35,7 +35,9 @@ with a one-time host password (plan sections 9.4, 9.6).
   are done, at the warm-up's start (START.INCIDENTS_*), so no incident slows them; with -Interactive
   -ResetAdminPassword, archost01's switch comes after the host password. A VM this start boots gets baseline as soon as
   its SQL Server, or T2's guest, answers, and this start's own Run Commands there wait for it, at most about 12.5
-  minutes (START.INTERIM_*). A start that ends before its switch (Ctrl+C, an error) sends it without waiting. A
+  minutes (START.INTERIM_*). When Azure doesn't confirm that request in time, the wait reads its Run Command and sends
+  it again only if Azure doesn't have it, within the same 12.5 minutes, and the Pass says so (since 2026-12-10). A start
+  that ends before its switch (Ctrl+C, an error) sends it without waiting. A
   configuration that doesn't set activityProfile gets one notice. The VMs don't set a profile at boot unless
   activityProfileOnBoot is true, so a VM that starts some other way doesn't keep T3 awake (ADR 0016).
 - -WarmUpMinutes: the activity keeps running in the background and the script returns once the profiles are

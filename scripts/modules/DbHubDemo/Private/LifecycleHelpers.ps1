@@ -327,7 +327,9 @@ function Wait-DemoStoppedStart {
     (Invoke-DemoVmPowerAction, START.VM_*), the guest of a golden snapshot's source host (Invoke-DemoGoldenSourceRelease,
     as start-demo.ps1 does; any other T2 guest starts with its host), and T4 until it's Ready (DEPLOY.T4.START). Returns
     the results with DEPLOY.VMSTART: Pass when every VM runs, Fail when one doesn't, because every Run Command on it would
-    fail, so the caller stops there. Updates the status page's StartVms step. Nothing when nothing was stopped. T1's
+    fail, so the caller stops there. Updates the status page's StartVms step, which also says when a VM's interim baseline
+    needed a retry of its request, or wasn't set, and then takes its Warning (Get-DemoInterimProgressNote, 2026-12-10).
+    Nothing when nothing was stopped. T1's
     monitoring plugin, which can stop after a restart, is the caller's next check (Invoke-DemoT1MonitoringCheck), on
     every run without a T1 Monitoring step, whether or not this run started sqlvm01. With -ActivityProfile (one with
     incidents), each VM that now runs gets its targets' interim baseline as soon as it does (Invoke-DemoActivityQuiet
@@ -414,9 +416,11 @@ function Wait-DemoStoppedStart {
     # The interim baseline on each VM this run started is retried there while its SQL Server, or T2's guest, starts, and
     # the run's first Run Command there (the tracks') waits for it, at most until its 10-minute bound (re-review of PR 16,
     # 2026-11-04).
+    $interimResults = [System.Collections.Generic.List[object]]::new()
     if ($null -ne $ActivityProfile -and $interimSent.Count -gt 0) {
         foreach ($interim in @(Wait-DemoActivityInterim -Config $Config -ActivityProfile $ActivityProfile -Record $interimSent.ToArray() -CheckPrefix 'DEPLOY')) {
             $results.Add($interim)
+            $interimResults.Add($interim)
         }
     }
     $t4 = $null
@@ -465,7 +469,18 @@ function Wait-DemoStoppedStart {
     $message = if ($vms.Count -gt 0) { 'Started {0}, which had been stopped, in about {1} minute(s).{2}' -f ($vms -join ' and '), $minutes, $t4Text } elseif ([string]$t4.status -eq 'Pass') { 'Started T4, which had been stopped; it''s Ready.' } else { 'T4 was stopped, and it isn''t Ready: {0}' -f [string]$t4.message }
     $status = if ($null -ne $t4 -and [string]$t4.status -ne 'Pass') { 'Warning' } else { 'Pass' }
     $results.Add((New-DemoResult -CheckId 'DEPLOY.VMSTART' -Area 'infra' -Target 'subscription' -Status $status -Message $message -Evidence $evidence -DocUrl 'https://learn.microsoft.com/cli/azure/vm#az-vm-start'))
-    Set-DemoProgressStep -Path $ProgressPath -Id 'StartVms' -Status $status -Message $message
+    # The row also says what the interim baseline needed on the VMs this run started (2026-12-10): a request that needed a
+    # retry, or one not set, whose Warning the row takes.
+    $rowMessage = $message
+    $rowStatus = $status
+    $note = Get-DemoInterimProgressNote -Result $interimResults.ToArray()
+    if ($note) {
+        $rowMessage = '{0} {1}' -f $message, $note
+        if (@($interimResults | Where-Object { [string]$_.status -eq 'Warning' }).Count -gt 0) {
+            $rowStatus = Get-DemoWorstStatus -Status @($status, 'Warning')
+        }
+    }
+    Set-DemoProgressStep -Path $ProgressPath -Id 'StartVms' -Status $rowStatus -Message $rowMessage -MaxLength 800
     return $results.ToArray()
 }
 

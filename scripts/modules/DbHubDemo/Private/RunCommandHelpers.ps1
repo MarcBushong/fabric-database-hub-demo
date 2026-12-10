@@ -103,9 +103,12 @@ function Get-DemoRunCommandState {
     Reads one managed Run Command with its instance view (az rest GET ...?$expand=instanceView). Internal.
 
     .DESCRIPTION
-    Returns Found, ProvisioningState, ExecutionState, ExitCode, Output, and Error. Output and Error are the
+    Returns Found, ProvisioningState, ExecutionState, ExitCode, Output, Error, and Holds. Output and Error are the
     last 4 KB that the instance view keeps (https://learn.microsoft.com/azure/virtual-machines/windows/run-command-managed),
-    redacted.
+    redacted. With -Stamp, Holds says whether the Run Command's script (properties.source.script, which the read returns:
+    https://learn.microsoft.com/rest/api/compute/virtual-machine-run-commands/get-by-virtual-machine) holds that text, so
+    a caller knows whether Azure has its request (2026-12-10); the script itself never leaves this function. Holds is
+    $null without -Stamp, or when the read returns no script (it can't tell), and $false when the read failed.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -114,7 +117,10 @@ function Get-DemoRunCommandState {
         [string] $SubscriptionId,
 
         [Parameter(Mandatory)]
-        [string] $Url
+        [string] $Url,
+
+        [AllowEmptyString()]
+        [string] $Stamp = ''
     )
 
     $result = Invoke-DemoAz -SubscriptionId $SubscriptionId -ArgumentList @('rest', '--method', 'get', '--url', ($Url + '&$expand=instanceView')) -AllowFailure
@@ -128,12 +134,20 @@ function Get-DemoRunCommandState {
             StartTime         = $null
             Output            = ''
             Error             = (Protect-DemoText -Text ([string]$result.StdErr).Trim())
+            Holds             = $(if ($Stamp) { $false } else { $null })
         }
     }
     $resource = $result.StdOut | ConvertFrom-Json -Depth 32
     $properties = Get-DemoMemberValue -InputObject $resource -Name 'properties'
     $view = Get-DemoMemberValue -InputObject $properties -Name 'instanceView'
     $exitCode = Get-DemoMemberValue -InputObject $view -Name 'exitCode'
+    $holds = $null
+    if ($Stamp) {
+        $script = Get-DemoMemberValue -InputObject (Get-DemoMemberValue -InputObject $properties -Name 'source') -Name 'script'
+        if ($null -ne $script) {
+            $holds = ([string]$script).Contains($Stamp)
+        }
+    }
     [pscustomobject]@{
         Found             = $true
         NotFound          = $false
@@ -143,6 +157,7 @@ function Get-DemoRunCommandState {
         StartTime         = ConvertTo-DemoRunCommandUtc -Value (Get-DemoMemberValue -InputObject $view -Name 'startTime')
         Output            = Protect-DemoText -Text ([string](Get-DemoMemberValue -InputObject $view -Name 'output')).Trim()
         Error             = Protect-DemoText -Text ([string](Get-DemoMemberValue -InputObject $view -Name 'error')).Trim()
+        Holds             = $holds
     }
 }
 

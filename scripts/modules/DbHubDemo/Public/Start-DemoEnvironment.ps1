@@ -16,7 +16,10 @@ function Start-DemoEnvironment {
        profile stored there about 2 minutes after the boot. The first is sent without waiting (Invoke-DemoActivityQuiet).
        The second is retried on the VM every 15 seconds while its SQL Server, or T2's guest, starts, and this start's own
        Run Commands there wait for it, at most until its 10-minute bound; one not set by then is a START.INTERIM_<target>
-       Warning with the commands (Wait-DemoActivityInterim, re-review of PR 16). The
+       Warning with the commands (Wait-DemoActivityInterim, re-review of PR 16). A send Azure didn't confirm (its Azure
+       CLI call didn't finish within 60 seconds, as on sqlvm01 while Azure still updated its Run Commands after the boot,
+       or a conflict) is read before it's sent again, only when Azure doesn't have it, within the same bound; the Pass then
+       says what its request needed (the rehearsal at d715e90f, 2026-12-10). The
        bootstraps resume on their own. A golden snapshot's source host gets its air-gapped guest back
        (T2.GOLDEN.SOURCE, Invoke-DemoGoldenSourceRelease) as soon as it runs, before its interim baseline; when the
        release leaves the guest off (a capture in progress there, or a release that failed), START.INTERIM_T2 is Not

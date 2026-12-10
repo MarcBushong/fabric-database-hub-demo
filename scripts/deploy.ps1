@@ -75,7 +75,9 @@ summary), then DONE's checks and the history report's snapshot. It has no guided
   quieter demo. The run sets baseline first and switches to a profile with incidents once its own Run Commands on each
   VM are done, after DONE's checks (DEPLOY.INCIDENTS_*), so no incident slows them; when it ends before that (Ctrl+C,
   an error), the switch is sent without waiting. A VM the run starts gets baseline as soon as its SQL Server, or T2's
-  guest, answers, and the run's own Run Commands there wait for it, at most about 12.5 minutes (DEPLOY.INTERIM_*). A
+  guest, answers, and the run's own Run Commands there wait for it, at most about 12.5 minutes (DEPLOY.INTERIM_*). When
+  Azure doesn't confirm that request in time, the wait reads its Run Command and sends it again only if Azure doesn't
+  have it, within the same 12.5 minutes; the Pass and the status page say so (since 2026-12-10). A
   configuration that doesn't set activityProfile gets one notice.
 
 - The history report's snapshot (2026-11-06, ADR 0014): last, once DONE's telemetry checks have passed and the switch is

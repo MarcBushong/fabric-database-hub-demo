@@ -773,6 +773,220 @@ Describe 'The interim baseline on a VM the run started (re-review of PR 16, 2026
     }
 }
 
+Describe 'The interim baseline''s request when Azure doesn''t confirm it (the rehearsal at d715e90f, 2026-12-10)' {
+    BeforeEach {
+        # The rehearsal: sqlvm01's interim went out as sqlvm01 reported running, while Azure updated every Run Command there
+        # after the boot; the Azure CLI didn't finish within 60 seconds, nothing sent the request again, and START.INTERIM_T1,
+        # T3, T4, and T5 were Warnings.
+        $script:calls = [System.Collections.Generic.List[string]]::new()
+        $script:bodies = [System.Collections.Generic.List[string]]::new()
+        $script:puts = [System.Collections.Generic.Queue[object]]::new()
+        $script:states = [System.Collections.Generic.Queue[object]]::new()
+        $script:stamps = [System.Collections.Generic.List[string]]::new()
+        $script:timeout = [pscustomobject]@{ ExitCode = -1; StdOut = ''; StdErr = 'The Azure CLI did not finish within 60 seconds and was stopped.' }
+        Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAz -MockWith {
+            $bodyPath = ([string]$ArgumentList[[array]::IndexOf($ArgumentList, '--body') + 1]).TrimStart('@')
+            $script:bodies.Add((Get-Content -LiteralPath $bodyPath -Raw))
+            $script:calls.Add('put')
+            if ($script:puts.Count -gt 0) {
+                return $script:puts.Dequeue()
+            }
+            [pscustomobject]@{ ExitCode = 0; StdOut = '{}'; StdErr = '' }
+        }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoRunCommandState -MockWith {
+            $script:stamps.Add([string]$PesterBoundParameters['Stamp'])
+            $state = if ($script:states.Count -gt 1) { $script:states.Dequeue() } else { $script:states.Peek() }
+            $script:calls.Add(('read {0}{1}' -f $state.ProvisioningState, $(if ($state.Holds) { ' holds' } else { '' })))
+            $state
+        }
+        InModuleScope DbHubDemo { Clear-DemoActivitySwitch }
+
+        function New-RequestState([string] $Provisioning, [bool] $Holds, [string] $Execution, [datetime] $Start, [string] $Output = '') {
+            [pscustomobject]@{ Found = $true; NotFound = $false; ProvisioningState = $Provisioning; ExecutionState = $Execution; ExitCode = 0; StartTime = $Start; Output = $Output; Error = ''; Holds = $Holds }
+        }
+
+        function New-SetLine {
+            @(foreach ($target in 'T1', 'T3') {
+                    'DBHUBDEMO-WORKLOAD ' + ([ordered]@{ marker = 'DBHUBDEMO-WORKLOAD'; action = 'Runner'; status = 'Pass'; message = 'profile set: Pass'; evidence = [ordered]@{ target = $target; exitCode = 0; attempts = 2 } } | ConvertTo-Json -Depth 4 -Compress)
+                }) -join "`n"
+        }
+
+        function Send-Interim([System.Collections.IDictionary] $Config) {
+            @(InModuleScope DbHubDemo -Parameters @{ Config = $Config } { Invoke-DemoActivityQuiet -Config $Config -ActivityProfile (Get-DemoActivityProfile -Config $Config) -VmName 'sqlvm01' -RequestedBy 'start-demo' -Started -PassThru })
+        }
+
+        function Wait-Interim([System.Collections.IDictionary] $Config, [object[]] $Records) {
+            @(InModuleScope DbHubDemo -Parameters @{ Config = $Config; Records = $Records } { Wait-DemoActivityInterim -Config $Config -ActivityProfile (Get-DemoActivityProfile -Config $Config) -Record $Records -CheckPrefix 'START' -PollSeconds 1 })
+        }
+    }
+
+    AfterEach {
+        InModuleScope DbHubDemo { Clear-DemoActivitySwitch }
+    }
+
+    It 'reads the Run Command before it sends the request again, never while Azure still updates it, and the Pass says so' {
+        $config = New-TestConfig
+        $script:puts.Enqueue($script:timeout)
+        $records = Send-Interim $config
+        @($records | ForEach-Object { $_.Outcome }) | Should -Be @('Unconfirmed', 'Unconfirmed')
+        $stamp = [string]$records[0].Data.Stamp
+        $stamp | Should -Match '^\[long\]\d+$'
+        $script:bodies[0].Contains($stamp) | Should -BeTrue -Because 'the stamp is the request''s expiry, as its script writes it'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Message -like 'sqlvm01 started, so T1 and T3 get the interim baseline * Azure didn''t confirm the request on sqlvm01 (The Azure CLI did not finish within 60 seconds and was stopped): the wait reads its Run Command, and sends the same request again only when Azure doesn''t have it, within the same bound.' }
+        InModuleScope DbHubDemo { @(Get-DemoActivitySwitchVm) } | Should -Be @('sqlvm01') -Because 'Azure may have the request, so the run''s switch still brings the profile back there'
+
+        $now = [DateTime]::UtcNow
+        $before = $now.AddHours(-20)
+        # sqlvm01's boot: Azure updates every Run Command there, and the one there still holds the earlier request.
+        $script:states.Enqueue((New-RequestState 'Updating' $false 'Succeeded' $before))
+        $script:states.Enqueue((New-RequestState 'Succeeded' $false 'Succeeded' $before))
+        # The request sent again: Azure holds it, but the instance view is still the earlier execution's until it starts.
+        $script:states.Enqueue((New-RequestState 'Updating' $true 'Succeeded' $before))
+        $script:states.Enqueue((New-RequestState 'Succeeded' $true 'Succeeded' $now (New-SetLine)))
+        $results = Wait-Interim $config $records
+
+        $script:calls | Should -Be @('put', 'read Updating', 'read Succeeded', 'put', 'read Updating holds', 'read Succeeded holds') -Because 'nothing goes again while Azure updates the Run Commands, and a send again follows a read that shows Azure doesn''t have the request'
+        $script:bodies[1] | Should -BeExactly $script:bodies[0] -Because 'the same request goes again: its expiry, and so the caller''s bound, stay the first send''s'
+        @($script:stamps | Select-Object -Unique) | Should -Be @($stamp)
+        @($results | ForEach-Object { '{0}={1}' -f $_.checkId, $_.status }) | Should -Be @('START.INTERIM_T1=Pass', 'START.INTERIM_T3=Pass')
+        $results[0].message | Should -BeLike 'T1: the interim baseline is set on sqlvm01, which this run started, in * seconds and 2 attempt(s), before this run''s own Run Commands there; business-day comes back at the end. Its request needed a retry: Azure didn''t confirm the first send (The Azure CLI did not finish within 60 seconds and was stopped), so this run read the Run Command before each new send, and Azure had the request after 2 sends.'
+        $results[0].evidence['requests'] | Should -Be 2
+        $results[0].evidence['requestConfirmedBy'] | Should -Be 'resend'
+        $results[0].evidence['requestError'] | Should -Be 'The Azure CLI did not finish within 60 seconds and was stopped'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Message -eq 'Waiting for the interim baseline on sqlvm01, which this run started, before its own Run Commands there: at most 13 minutes.' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Message -eq 'sqlvm01: a read shows Azure doesn''t have the request to set baseline (the last send: The Azure CLI did not finish within 60 seconds and was stopped), so the same request goes again, send 2 of at most 4, within the same bound.' }
+    }
+
+    It 'doesn''t send the request again when a read shows Azure took it although the Azure CLI didn''t say so' {
+        $config = New-TestConfig
+        $script:puts.Enqueue($script:timeout)
+        $records = Send-Interim $config
+        $now = [DateTime]::UtcNow
+        $script:states.Enqueue((New-RequestState 'Succeeded' $true 'Running' $now))
+        $script:states.Enqueue((New-RequestState 'Succeeded' $true 'Succeeded' $now (New-SetLine)))
+        $results = Wait-Interim $config $records
+
+        $script:calls | Should -Be @('put', 'read Succeeded holds', 'read Succeeded holds') -Because 'a request Azure took is never sent twice'
+        @($results | ForEach-Object { $_.status }) | Should -Be @('Pass', 'Pass')
+        $results[0].message | Should -BeLike '*; business-day comes back at the end. Its request needed no second send: the first ended without Azure''s answer (The Azure CLI did not finish within 60 seconds and was stopped), and a read of the Run Command then showed Azure had it.'
+        $results[0].evidence['requests'] | Should -Be 1
+        $results[0].evidence['requestConfirmedBy'] | Should -Be 'read'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Message -eq 'sqlvm01: a read of its Run Command shows Azure has the request to set baseline after all, so it isn''t sent again; this run waits for it.' }
+    }
+
+    It 'keeps today''s Warning, with its number of tries, when Azure never takes the request: a read before each send, 4 sends at most' {
+        $config = New-TestConfig
+        $conflict = [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '(Conflict) The request failed due to conflict with a concurrent request.' }
+        $script:puts.Enqueue($script:timeout)
+        foreach ($i in 1..4) {
+            $script:puts.Enqueue($conflict)
+        }
+        $records = Send-Interim $config
+        $script:clock = [DateTime]::UtcNow
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoUtcNow -MockWith { $script:clock = $script:clock.AddSeconds(30); $script:clock }
+        $script:states.Enqueue((New-RequestState 'Succeeded' $false 'Succeeded' ([DateTime]::UtcNow.AddHours(-20))))
+        $results = Wait-Interim $config $records
+
+        @($script:calls | Select-Object -First 8) | Should -Be @('put', 'read Succeeded', 'put', 'read Succeeded', 'put', 'read Succeeded', 'put', 'read Succeeded')
+        @($script:calls | Where-Object { $_ -eq 'put' }).Count | Should -Be 4 -Because 'a request goes 4 times at most'
+        @($results | ForEach-Object { '{0}={1}' -f $_.checkId, $_.status }) | Should -Be @('START.INTERIM_T1=Warning', 'START.INTERIM_T3=Warning')
+        $results[0].message | Should -Be 'T1: the interim baseline couldn''t be set on sqlvm01, which this run started: Azure didn''t accept the Run Command on sqlvm01 in 4 tries: (Conflict) The request failed due to conflict with a concurrent request. This run''s own Run Commands there went on, so the profile stored there could run its incidents beside them.'
+        $results[0].evidence['requests'] | Should -Be 4
+        $results[0].evidence['requestConfirmedBy'] | Should -BeExactly ''
+    }
+
+    It 'sends nothing again once the request couldn''t start 90 seconds before its expiry, so the bound holds, and its Warning is today''s' {
+        $config = New-TestConfig
+        $script:puts.Enqueue($script:timeout)
+        $records = Send-Interim $config
+        $script:clock = ([datetime]$records[0].Data.ExpiresUtc).AddSeconds(-89)
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoUtcNow -MockWith { $script:clock = $script:clock.AddSeconds(20); $script:clock }
+        $script:states.Enqueue((New-RequestState 'Succeeded' $false 'Succeeded' ([DateTime]::UtcNow.AddHours(-20))))
+        $results = Wait-Interim $config $records
+
+        @($script:calls | Where-Object { $_ -eq 'put' }).Count | Should -Be 1
+        $results[0].status | Should -Be 'Warning'
+        $results[0].message | Should -Be 'T1: the interim baseline couldn''t be set on sqlvm01, which this run started: Azure didn''t accept the Run Command on sqlvm01: The Azure CLI did not finish within 60 seconds and was stopped. This run''s own Run Commands there went on, so the profile stored there could run its incidents beside them.' -Because 'that''s the rehearsal''s Warning, word for word'
+        $results[0].evidence['requests'] | Should -Be 1
+    }
+
+    It 'reports a VM that isn''t running as before, conflict or not, and ends the wait at once for a refusal no read can change' {
+        $config = New-TestConfig
+        $script:puts.Enqueue([pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Conflict({"error":{"code":"OperationNotAllowed","message":"Operation ''runCommands/write'' is not allowed on VM ''sqlvm01'' since the VM is deallocated."}})' })
+        $records = Send-Interim $config
+        @($records | ForEach-Object { $_.Outcome }) | Should -Be @('NotSent', 'NotSent')
+        $records[0].Detail | Should -Be 'Azure didn''t accept the Run Command on sqlvm01: sqlvm01 isn''t running'
+        InModuleScope DbHubDemo { @(Get-DemoActivitySwitchVm) } | Should -BeNullOrEmpty -Because 'nothing reached a VM that isn''t running'
+
+        $script:calls.Clear()
+        $script:puts.Enqueue($script:timeout)
+        $script:puts.Enqueue([pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'Bad Request({"error":{"code":"InvalidParameter","message":"The value of parameter timeoutInSeconds is invalid."}})' })
+        $records = Send-Interim $config
+        $script:states.Enqueue((New-RequestState 'Succeeded' $false 'Succeeded' ([DateTime]::UtcNow.AddHours(-20))))
+        $results = Wait-Interim $config $records
+
+        $script:calls | Should -Be @('put', 'read Succeeded', 'put') -Because 'a refusal that no later read can change ends the wait for the request'
+        $results[0].status | Should -Be 'Warning'
+        $results[0].message | Should -Be 'T1: the interim baseline couldn''t be set on sqlvm01, which this run started: Azure didn''t accept the Run Command on sqlvm01 in 2 tries: Bad Request({"error":{"code":"InvalidParameter","message":"The value of parameter timeoutInSeconds is invalid."}}). This run''s own Run Commands there went on, so the profile stored there could run its incidents beside them.'
+    }
+
+    It 'counts a request it sent again as its own when a read can''t show the Run Command''s script' {
+        # Learn's read returns the script; should one not, Holds can't tell, and only a script with another request blocks.
+        $config = New-TestConfig
+        $script:puts.Enqueue($script:timeout)
+        $records = Send-Interim $config
+        $now = [DateTime]::UtcNow
+        $unknown = { param([string] $Execution, [datetime] $Start, [string] $Output = '') [pscustomobject]@{ Found = $true; NotFound = $false; ProvisioningState = 'Succeeded'; ExecutionState = $Execution; ExitCode = 0; StartTime = $Start; Output = $Output; Error = ''; Holds = $null } }
+        $script:states.Enqueue((& $unknown 'Succeeded' $now.AddHours(-20)))
+        $script:states.Enqueue((& $unknown 'Succeeded' $now (New-SetLine)))
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Records = $records } { Wait-DemoProfileRunCommand -Config $Config -Record $Records -WaitSeconds 70 -PollSeconds 1 })
+
+        $script:calls | Should -Be @('put', 'read Succeeded', 'put', 'read Succeeded')
+        @($results | ForEach-Object { $_.Outcome }) | Should -Be @('Set', 'Set')
+        $results[0].Request.ConfirmedBy | Should -Be 'resend'
+        $results[0].Request.Sends | Should -Be 2
+    }
+}
+
+Describe 'Get-DemoRunCommandState -Stamp: whether Azure holds a request (2026-12-10)' {
+    It 'says whether the Run Command''s script holds the request''s stamp, and never returns the script' {
+        $script:held = '$dbhubNotAfter = New-Object -TypeName System.DateTime -ArgumentList ([long]639012345678901234), ([System.DateTimeKind]::Utc)'
+        $script:readFails = $false
+        $script:noScript = $false
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAz -MockWith {
+            if ($script:readFails) {
+                return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = '(TooManyRequests) The request is being throttled.' }
+            }
+            $properties = [ordered]@{ provisioningState = 'Updating'; instanceView = [ordered]@{ executionState = 'Pending' } }
+            if (-not $script:noScript) {
+                $properties['source'] = [ordered]@{ script = $script:held }
+            }
+            [pscustomobject]@{ ExitCode = 0; StdErr = ''; StdOut = ([ordered]@{ properties = $properties } | ConvertTo-Json -Depth 5 -Compress) }
+        }
+        $read = {
+            param([string] $Stamp)
+            InModuleScope DbHubDemo -Parameters @{ Stamp = $Stamp } { Get-DemoRunCommandState -SubscriptionId '11111111-2222-3333-4444-555555555555' -Url 'https://management.azure.com/x/runCommands/DbHubDemo-Profile?api-version=2024-07-01' -Stamp $Stamp }
+        }
+
+        $state = & $read '[long]639012345678901234'
+        $state.Holds | Should -BeTrue
+        $state.ProvisioningState | Should -Be 'Updating'
+        $state.PSObject.Properties.Name | Should -Not -Contain 'Script'
+        (& $read '[long]639012345678901235').Holds | Should -BeFalse -Because 'another request''s stamp'
+        (& $read '').Holds | Should -BeNullOrEmpty -Because 'without a stamp nothing is checked'
+        $script:noScript = $true
+        (& $read '[long]639012345678901234').Holds | Should -BeNullOrEmpty -Because 'a read without the script can''t tell'
+        $script:noScript = $false
+        $script:readFails = $true
+        (& $read '[long]639012345678901234').Holds | Should -BeFalse -Because 'a read that failed shows no request'
+        $stamp = InModuleScope DbHubDemo { Get-DemoProfileRunCommandStamp -NotAfterUtc ([datetime]::new(639012345678901234, [System.DateTimeKind]::Utc)) }
+        $stamp | Should -BeExactly '[long]639012345678901234'
+        $script:held.Contains($stamp) | Should -BeTrue
+    }
+}
+
 Describe 'Complete-DemoDeploymentRun sends a switch the run didn''t get to (Ctrl+C, an error)' {
     BeforeEach {
         $script:out = Join-Path -Path $TestDrive -ChildPath ('out-' + [guid]::NewGuid().ToString('N'))

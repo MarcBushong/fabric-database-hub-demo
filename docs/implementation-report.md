@@ -11084,7 +11084,7 @@ The Final tests session's rehearsal at d715e90f passed items 1, 3, 5.1, 5.4, and
   - `Send-DemoProfileRunCommand` never retries with `-WaitSeconds 0`, and otherwise retries only a 409. So one slow PUT lost the interim.
   - On `archost01`, the PUT came after its boot pass, at 14:13:12, and was set in 48 s.
   - Three earlier recorded starts set the interim on `sqlvm01`, in 79 to 149 s.
-- **The fix recommended, not built:** let the started-VM interim retry its PUT within about 3 minutes when the CLI times out or Azure answers 409, 10 to 15 s apart. In practice, `Send-DemoProfileRunCommand`'s loop keeps going for `-RetrySeconds` callers until a send deadline, and treats the CLI's "did not finish within" like a conflict, with a Pester case that fails without it. Business-day was still set at the end, so the risk is only the profile's first minutes on a booting VM.
+- **The fix recommended, not built:** let the started-VM interim retry its PUT within about 3 minutes when the CLI times out or Azure answers 409, 10 to 15 s apart. In practice, `Send-DemoProfileRunCommand`'s loop keeps going for `-RetrySeconds` callers until a send deadline, and treats the CLI's "did not finish within" like a conflict, with a Pester case that fails without it. Business-day was still set at the end, so the risk is only the profile's first minutes on a booting VM. The coordinator then asked for it, with three conditions, and it's built: [entry (m)](#m-the-interim-baselines-request-when-azure-doesnt-confirm-it-2026-12-10).
 
 **3. `RCA.EARLIER`'s wording for item 2.** For the earlier session a start fetches, the code prints no `RCA.EARLIER` line when it's saved:
 
@@ -11115,6 +11115,55 @@ The Final tests session's rehearsal at d715e90f passed items 1, 3, 5.1, 5.4, and
 - A target's rows with no read now reach the history at its next read's sealing, up to one read period later (5 minutes on T4, or the end's read). A surge that holds T4's reads to the stop brings them with the end's read.
 - A span whose observer died mid-surge seals them at the next sealing, with a no-read row over only those rows' minutes, which then truly had no read.
 - **Live proof (Final tests):** RCA Query Coverage has no T4 row saying no read is recorded over minutes that another of T4's rows covers, across a session with a T4 connection surge and Run all's re-checks. The runner's log on `sqlvm01` shows `rca.sidecar-held` at such a sealing, and the next sealing takes T4's rows with its read.
+
+#### (m) The interim baseline's request when Azure doesn't confirm it (2026-12-10)
+
+**Why.** Entry (l)'s second finding: `start-demo.ps1` sent `sqlvm01`'s interim baseline while Azure still updated every Run Command there after the boot; the Azure CLI didn't finish within 60 seconds, nothing sent the request again, and `START.INTERIM_T1`, `T3`, `T4`, and `T5` were **Warnings**. The coordinator asked for the recommended fix, with three conditions:
+
+- before each retry, read the Run Command's state: a request Azure has since taken isn't sent again, and is waited for within the same bound;
+- the whole retry stays inside the caller's existing time budget, so neither `start-demo.ps1` nor `deploy.ps1` gets longer than its documented bound;
+- the console and the status page say what happened: a set that needed a retry is a **Pass** that says so, and one that still failed is today's **Warning**.
+
+Run all's path, through the runbook, isn't part of it.
+
+**Work summary.**
+
+- **The send** (`Send-DemoProfileRunCommand -RetryUnconfirmed`, which only `Invoke-DemoActivityQuiet -Started` passes): a PUT that the Azure CLI didn't finish within its 60 seconds, that Azure's gateway timed out, or that Azure refused with a conflict is **Unconfirmed**, not NotSent. Its record keeps the body and the request's stamp, its expiry's ticks as its script writes them (`Get-DemoProfileRunCommandStamp`). A VM that isn't running stays NotSent, even when Azure answered with a conflict. The VM stays noted for the run's switch, and the console says the request wasn't confirmed and what the wait does.
+- **The read** (`Get-DemoRunCommandState -Stamp`): the GET the wait already makes returns the Run Command's script ([Virtual Machine Run Commands - Get By Virtual Machine](https://learn.microsoft.com/rest/api/compute/virtual-machine-run-commands/get-by-virtual-machine)), and `Holds` says whether it holds the stamp; it's `$null`, can't tell, for a read without the script. The script never leaves the function.
+- **The wait** (`Wait-DemoProfileRunCommand`), at each poll, for an unconfirmed request:
+  - its Run Command holds the stamp: Azure has it, so it isn't sent again, and it's waited for as a confirmed one is;
+  - the Run Command is being created, updated, or deleted, as in the rehearsal's boot pass, or the read failed: nothing is sent, and the next poll reads again;
+  - otherwise Azure doesn't have it, so the same body goes again (`Send-DemoProfileRequestAgain`): at most 4 sends in all, only while the request can still start 90 seconds before its expiry, and while the send's 60-second bound ends before the wait's own;
+  - a request no read finds by 30 seconds past its expiry, or a refusal no read can change, is NotSent: "Azure didn't accept the Run Command on sqlvm01 in N tries: …", today's text when there was one send.
+
+  A request confirmed after its send counts only when the Run Command doesn't hold another request, so the earlier request's instance view is never taken for its result.
+- **The bound:** the request's expiry is the first send's, and `Wait-DemoActivityInterim` waits until it plus 150 seconds, as before: at most about 12.5 minutes, the documented bound, and the reads and sends again fit inside it. When no VM's first send was confirmed, the start used not to wait at all; now it reads and waits, within the same bound.
+- **What's said:**
+  - **the console:** a line when the send wasn't confirmed, when a read shows Azure has the request, when the Run Commands are still changing (once), and before each send again;
+  - **`START.INTERIM_*` and `DEPLOY.INTERIM_*`:** a **Pass** adds "Its request needed no second send: …, and a read of the Run Command then showed Azure had it." or "Its request needed a retry: Azure didn't confirm the first send (…), so this run read the Run Command before each new send, and Azure had the request after N sends.", with the evidence `requests`, `requestConfirmedBy` (read or resend), and `requestError`. A request that never got through is today's **Warning**, with its tries;
+  - **`deploy.ps1`'s status page:** the StartVms row adds where the interim's first request wasn't confirmed and it's set, and where it wasn't set, which makes the row a **Warning** (`Get-DemoInterimProgressNote`). `start-demo.ps1` has no status page.
+- **Docs:** `start-demo.ps1`'s and `deploy.ps1`'s help, `Start-DemoEnvironment`'s and `Wait-DemoStoppedStart`'s, ADR 0010's interim paragraph, `docs/deployment.md`'s start, the CHANGELOG, and this report.
+
+**Changed files.** `scripts/modules/DbHubDemo/Private/ActivityProfileHelpers.ps1`, `RunCommandHelpers.ps1` (`Get-DemoRunCommandState -Stamp`), and `LifecycleHelpers.ps1` (the StartVms row); `scripts/modules/DbHubDemo/Public/Start-DemoEnvironment.ps1` (its help), `scripts/start-demo.ps1`, and `scripts/deploy.ps1`; `tests/unit/DbHubDemo.ActivityProfile.Tests.ps1` and `tests/unit/DbHubDemo.Lifecycle.Tests.ps1`; `docs/adr/0010-workload-generator-technology.md`, `docs/deployment.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure.
+
+- **New tests, each failing without the fix:**
+  - the rehearsal's order: a first send the CLI didn't finish, a read while Azure updates the Run Command (nothing sent), a read that shows the earlier request (the same body sent again), then the request's result: a **Pass** that says so, within the same 13-minute wait;
+  - a read that shows Azure took the first send: no second send, and a **Pass** that says so;
+  - conflicts every time: a read before each send, 4 sends, and today's **Warning** with "in 4 tries";
+  - a request too close to its expiry: no send again, and the rehearsal's **Warning**, word for word;
+  - a refusal no read can change ends the wait at once, and a VM that isn't running is NotSent as before, though Azure answered with a conflict;
+  - a request sent again counts as its own when the reads can't show the script;
+  - `Get-DemoRunCommandState -Stamp`;
+  - the StartVms row (`DbHubDemo.Lifecycle`): the retry and the Warning, and the row as before when the first send was confirmed.
+- **Checks:** in the landing commit's message.
+
+**Risks.**
+
+- A request Azure took, but whose Run Command no read could show, for example because every read failed, ends NotSent past its expiry: a **Warning**, as before.
+- The sends again run in the wait's loop, one VM after another: one that takes its 60 seconds delays the other VM's next read by as much, inside the bound.
+- **Live proof (Final tests):** a cold `start-demo.ps1`, and a `deploy.ps1` that starts stopped VMs. `START.INTERIM_*` and `DEPLOY.INTERIM_*` are **Pass**; when `sqlvm01`'s first send isn't confirmed, as in the rehearsal, the console shows the read before the send again, the **Pass** says so with its `requests`, the StartVms row says so, and neither run is longer than its bound.
 
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 

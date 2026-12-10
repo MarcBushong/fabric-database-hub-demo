@@ -4673,6 +4673,34 @@ Describe 'Request-DemoStoppedStart and Wait-DemoStoppedStart: deploy.ps1 starts 
         ($results | Where-Object { $_.checkId -eq 'DEPLOY.VMSTART' }).status | Should -Be 'Pass'
     }
 
+    It 'says on the status page''s StartVms row where the interim baseline needed a retry of its request, and where it wasn''t set, whose Warning the row takes (2026-12-10)' {
+        # The rehearsal at d715e90f: the interim's Warnings were only in the run's results.
+        $script:power = @{ sqlvm01 = 'PowerState/deallocated'; archost01 = 'PowerState/deallocated' }
+        Mock -ModuleName DbHubDemo -CommandName Invoke-DemoActivityQuiet -MockWith {
+            foreach ($vm in $VmName) {
+                [pscustomobject]@{ Target = $(if ($vm -eq 'archost01') { 'T2' } else { 'T1' }); VmName = $vm; Outcome = 'Unconfirmed'; Detail = 'unconfirmed'; Data = $null; Seconds = 0 }
+            }
+        }
+        Mock -ModuleName DbHubDemo -CommandName Wait-DemoActivityInterim -MockWith {
+            New-DemoResult -CheckId 'DEPLOY.INTERIM_T1' -Area 'workload' -Target 'T1' -Status 'Pass' -Message 'set after a retry' -Evidence ([ordered]@{ vm = 'sqlvm01'; requests = 2; requestConfirmedBy = 'resend' })
+            New-DemoResult -CheckId 'DEPLOY.INTERIM_T3' -Area 'workload' -Target 'T3' -Status 'Pass' -Message 'set after a read' -Evidence ([ordered]@{ vm = 'sqlvm01'; requests = 1; requestConfirmedBy = 'read' })
+            New-DemoResult -CheckId 'DEPLOY.INTERIM_T2' -Area 'workload' -Target 'T2' -Status 'Warning' -Message 'not set' -Evidence ([ordered]@{ vm = 'archost01'; requests = 4; requestConfirmedBy = '' })
+        }
+        $activity = InModuleScope DbHubDemo -Parameters @{ Config = $config } { Get-DemoActivityProfile -Config $Config }
+        $request = InModuleScope DbHubDemo -Parameters @{ Config = $config } { Request-DemoStoppedStart -Config $Config -Confirm:$false }
+        $script:page.Clear()
+        $results = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Request = $request; Activity = $activity } { Wait-DemoStoppedStart -Config $Config -Request $Request -ActivityProfile $Activity -ProgressPath 'progress.json' })
+
+        ($results | Where-Object { $_.checkId -eq 'DEPLOY.VMSTART' }).status | Should -Be 'Pass' -Because 'the VMs started; the interim has results of its own'
+        ($script:page[-1] -replace 'in about \d+ minute', 'in about N minute') | Should -Be 'StartVms||Warning|Started sqlvm01 and archost01, which had been stopped, in about N minute(s). The interim baseline on sqlvm01 is set; Azure didn''t confirm its first request, which a read of the Run Command or a send again settled (DEPLOY.INTERIM_* for T1 and T3). The interim baseline wasn''t set on archost01 (DEPLOY.INTERIM_* for T2, a Warning), so incidents could run beside the run''s own Run Commands there; its results say why.'
+
+        # Interim baselines set at the first send leave the row as it was.
+        Mock -ModuleName DbHubDemo -CommandName Wait-DemoActivityInterim -MockWith { New-DemoResult -CheckId 'DEPLOY.INTERIM_T1' -Area 'workload' -Target 'T1' -Status 'Pass' -Message 'set' -Evidence ([ordered]@{ vm = 'sqlvm01' }) }
+        $script:page.Clear()
+        $null = @(InModuleScope DbHubDemo -Parameters @{ Config = $config; Request = $request; Activity = $activity } { Wait-DemoStoppedStart -Config $Config -Request $Request -ActivityProfile $Activity -ProgressPath 'progress.json' })
+        ($script:page[-1] -replace 'in about \d+ minute', 'in about N minute') | Should -Be 'StartVms||Pass|Started sqlvm01 and archost01, which had been stopped, in about N minute(s).'
+    }
+
     It 'starts nothing in a what-if' {
         $script:power = @{ sqlvm01 = 'PowerState/deallocated'; archost01 = 'PowerState/deallocated' }
         $request = InModuleScope DbHubDemo -Parameters @{ Config = $config } { Request-DemoStoppedStart -Config $Config -WhatIf }
