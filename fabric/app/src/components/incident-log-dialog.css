@@ -1,0 +1,33 @@
+/* The incident log's forms (ADR 0032): the New entry dialog, and an operator's changes on the Incident log page. */
+
+.log-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.log-form-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    gap: 8px 12px;
+}
+
+.log-form-row > .fui-Field {
+    flex: 1 1 180px;
+    min-width: 0;
+}
+
+.log-targets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 8px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+
+.log-targets legend {
+    padding: 0;
+    margin-bottom: 2px;
+}

@@ -23,6 +23,7 @@ const EstatePage = lazy(() => import("./pages/EstatePage"));
 const PerformancePage = lazy(() => import("./pages/PerformancePage"));
 const IncidentsPage = lazy(() => import("./pages/IncidentsPage"));
 const RcaPage = lazy(() => import("./pages/RcaPage"));
+const IncidentLogPage = lazy(() => import("./pages/IncidentLogPage"));
 const ScoreboardPage = lazy(() => import("./pages/ScoreboardPage"));
 const ReplayPage = lazy(() => import("./pages/ReplayPage"));
 const GamePage = lazy(() => import("./pages/GamePage"));
@@ -42,6 +43,7 @@ const PAGE_COMPONENTS: Record<PageId, ComponentType> = {
     performance: PerformancePage,
     incidents: IncidentsPage,
     rca: RcaPage,
+    log: IncidentLogPage,
     scoreboard: ScoreboardPage,
     replay: ReplayPage,
     game: GamePage,

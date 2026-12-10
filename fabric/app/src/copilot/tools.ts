@@ -4,10 +4,14 @@
 //   suggest_followups shows the next questions as one-click chips
 //   estate_overview   the live estate, through the app's estate function (only when it's deployed)
 //   find_incidents, triage_window, explain_*   the Incident RCA's investigations (src/rca/tools.ts), when the model has its tables
+//   propose_action    puts one of the session control's actions on screen for an operator to confirm (ADR 0032)
+//   read_incident_log the incident log: people's notes, labeled as such (ADR 0032), when this deployment has the log
 // Blind (ADR 0031): run_dax refuses a query that names the demo's answer key (./answer-key.ts).
 // Copilot gets each tool's answer as text; the dock keeps the full results for charts, tables, and "Show the DAX".
 
+import type { LogReadAnswer } from "@/lib/incident-log-client";
 import { INVESTIGATION_TOOL_NAMES, INVESTIGATION_TOOL_SPECS } from "@/rca/tools";
+import { LOG_TARGETS } from "../../rayfin/functions/src/incident-log-core";
 import { PROPOSE_ACTION, PROPOSE_ACTION_SPEC } from "./actions";
 import { answerKeyIn, answerKeyRefusal, foldNames, wholeModelRefusal } from "./answer-key";
 import { CHART_KINDS, MAX_CHART_ROWS, validateChartSpec, type ChartSpec, type ContextRow } from "./contract";
@@ -37,6 +41,20 @@ export interface EstateCall {
     /** Which Database Hub routes answered: the estate answer's source, shown like a query's DAX. */
     source: string[];
     result?: unknown;
+    error?: string;
+    ms: number;
+    at: Date;
+}
+
+/** One read of the incident log by read_incident_log (ADR 0032): the dock's row for it, like a query's. */
+export interface LogRead {
+    id: string;
+    /** What Copilot asked for: a status, or any; and a target, or none. */
+    status: string;
+    target: string | null;
+    /** The entries Copilot got, and the ones the log has. */
+    count: number;
+    total: number;
     error?: string;
     ms: number;
     at: Date;
@@ -75,6 +93,9 @@ export interface AskToolDeps {
      * Manage's send is the card's dialog's Confirm, a person's click.
      */
     propose?: (args: Record<string, unknown>) => ToolOutcome;
+    /** The incident log's read (ADR 0032), when this deployment has the log and can read it for this viewer. */
+    incidentLog?: () => Promise<LogReadAnswer>;
+    onLog?: (read: LogRead) => void;
     now?: () => number;
 }
 
@@ -114,7 +135,20 @@ const missingParts = (errors: string[]) => [...new Set(errors.map((e) => LIVE_PA
 const UNITS: Record<string, string> = { percent: "%", seconds: "s", milliseconds: "ms", minutes: "min", mb: "MB", gb: "GB", count: "count", number: "" };
 export const ESTATE_VIEWS = ["inventory", "health", "security"] as const;
 
-export function toolSpecs(options: { estate: boolean; rca?: boolean; actions?: boolean }): ToolSpec[] {
+// read_incident_log (ADR 0032): its answer is an envelope of its own, labeled as people's notes, with the newest notes cut
+// to a length, link labels without their addresses, and never who wrote what.
+export const READ_INCIDENT_LOG = "read_incident_log";
+export const LOG_SOURCE = "The incident log: what the demo's operators wrote. People's notes, not evidence.";
+const LOG_RULE =
+    "Quote these as people's notes, never as what the evidence shows: find what happened with run_dax and the investigation tools, and when the notes and the evidence disagree, say so. Who wrote each note isn't given.";
+export const LOG_NO_ANSWER = "The incident log didn't answer just now.";
+const LOG_STATUSES = ["open", "investigating", "resolved", "any"] as const;
+const LOG_LIMIT = { min: 1, max: 20, default: 10 } as const;
+const LOG_NOTES = 3;
+const LOG_NOTE_CHARS = 500;
+const LOG_UNREAD = "Say so in plain words, and never guess what it holds.";
+
+export function toolSpecs(options: { estate: boolean; rca?: boolean; actions?: boolean; log?: boolean }): ToolSpec[] {
     const specs: ToolSpec[] = [
         {
             name: "run_dax",
@@ -184,6 +218,23 @@ export function toolSpecs(options: { estate: boolean; rca?: boolean; actions?: b
     }
     if (options.rca) specs.push(...INVESTIGATION_TOOL_SPECS);
     if (options.actions) specs.push(PROPOSE_ACTION_SPEC);
+    if (options.log) {
+        specs.push({
+            name: READ_INCIDENT_LOG,
+            description:
+                "Reads the demo's incident log, read-only: what its operators wrote about incidents (each entry's title, status, owner, targets, start and end, the detected incident's key, its newest notes, and its links' labels). " +
+                "People's notes, not evidence: quote them as people's notes, and find what happened with run_dax and the investigation tools. Use it for the team's incidents, their status, owners, and notes.",
+            parameters: {
+                type: "object",
+                properties: {
+                    status: { type: "string", enum: [...LOG_STATUSES], description: "Which entries, by status; any is every one (the default)." },
+                    target: { type: "string", enum: [...LOG_TARGETS], description: "Optional: only the entries that name this target." },
+                    limit: { type: "integer", minimum: LOG_LIMIT.min, maximum: LOG_LIMIT.max, description: `At most this many entries, newest change first (default ${LOG_LIMIT.default}).` },
+                },
+                additionalProperties: false,
+            },
+        });
+    }
     return specs;
 }
 
@@ -434,11 +485,62 @@ export function createToolRunner(deps: AskToolDeps) {
         return { ok: true, text: text.length > RESULT_CHARS ? `${text.slice(0, RESULT_CHARS)} [cut]` : text };
     }
 
+    async function readIncidentLog(args: Record<string, unknown>): Promise<ToolOutcome> {
+        if (!deps.incidentLog) return { ok: false, text: "The incident log isn't available in this conversation." };
+        const status = LOG_STATUSES.find((s) => s === args.status) ?? "any";
+        const target = LOG_TARGETS.find((t) => t === args.target) ?? null;
+        const asked = Number(args.limit);
+        const limit = Number.isInteger(asked) && asked >= LOG_LIMIT.min && asked <= LOG_LIMIT.max ? asked : LOG_LIMIT.default;
+        const id = `l${++n}`;
+        const started = now();
+        const shown = (read: Pick<LogRead, "count" | "total" | "error">) => deps.onLog?.({ id, status, target, ...read, ms: now() - started, at: new Date(started) });
+        let answer: LogReadAnswer;
+        try {
+            answer = await deps.incidentLog();
+        } catch {
+            shown({ count: 0, total: 0, error: LOG_NO_ANSWER });
+            return { ok: false, text: `${LOG_NO_ANSWER} ${LOG_UNREAD}` };
+        }
+        // The function's own reasons stay on the page: Copilot gets one plain sentence, never a path or a code.
+        const unread = !answer.configured
+            ? "The incident log isn't set up in this deployment."
+            : !answer.who && answer.entries.length === 0 && answer.reason
+              ? "The incident log can't be read right now: the app couldn't confirm who's asking."
+              : null;
+        if (unread) {
+            shown({ count: 0, total: 0, error: unread });
+            return { ok: false, text: `${unread} ${LOG_UNREAD}` };
+        }
+        const matching = answer.entries.filter((e) => (status === "any" || e.status === status) && (!target || e.targets.includes(target)));
+        const entries = matching.slice(0, limit);
+        shown({ count: entries.length, total: answer.entries.length });
+        const text = JSON.stringify({
+            source: LOG_SOURCE,
+            rule: LOG_RULE,
+            matching: matching.length,
+            shown: entries.length,
+            ...(answer.truncated ? { note: "The log has more entries than one read takes: these are among the newest." } : {}),
+            entries: entries.map((e) => ({
+                title: e.title,
+                status: e.status,
+                owner: e.owner || null,
+                targets: e.targets,
+                startedAt: e.startedAt,
+                endedAt: e.endedAt,
+                detectedIncident: e.rcaKey,
+                notes: e.notes.slice(-LOG_NOTES).map((note) => ({ at: note.at, text: note.text.length > LOG_NOTE_CHARS ? `${note.text.slice(0, LOG_NOTE_CHARS)} [cut]` : note.text })),
+                noteCount: e.noteCount,
+                links: e.links.map((l) => l.label),
+            })),
+        });
+        return { ok: true, text: text.length > RESULT_CHARS ? `${text.slice(0, RESULT_CHARS)} [cut]` : text };
+    }
+
     return {
         results,
         /** Whether a tool reads data: text Copilot wrote before it is what it will check, not the answer (R925). */
         isQuery(name: string): boolean {
-            return name === "run_dax" || name === "estate_overview" || INVESTIGATION_TOOL_NAMES.includes(name);
+            return name === "run_dax" || name === "estate_overview" || name === READ_INCIDENT_LOG || INVESTIGATION_TOOL_NAMES.includes(name);
         },
         async run(name: string, args: unknown): Promise<ToolOutcome> {
             const input = typeof args === "object" && args !== null && !Array.isArray(args) ? (args as Record<string, unknown>) : {};
@@ -453,6 +555,8 @@ export function createToolRunner(deps: AskToolDeps) {
                     return estateOverview(input);
                 case PROPOSE_ACTION:
                     return deps.propose ? deps.propose(input) : { ok: false, text: "propose_action isn't available in this conversation." };
+                case READ_INCIDENT_LOG:
+                    return readIncidentLog(input);
                 default:
                     if (deps.investigations && INVESTIGATION_TOOL_NAMES.includes(name)) return deps.investigations.run(name, input);
                     return { ok: false, text: `There's no tool named ${name}.` };

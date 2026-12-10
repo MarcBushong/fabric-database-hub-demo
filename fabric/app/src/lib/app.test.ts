@@ -16,7 +16,7 @@ import { describeRequest, notebookParameters, validateRequest } from "@/lib/cont
 import { parameterCellText } from "@/lib/manage-client";
 import { profileLabel, SCENARIOS } from "@/lib/scenarios";
 import { weekOverWeek } from "@/lib/trends";
-import { DEFAULT_VIEW, mergeView, openView, parseHash, replaceAddress, toHash } from "@/lib/view-state";
+import { DEFAULT_VIEW, mergeView, openView, PAGES, parseHash, replaceAddress, toHash } from "@/lib/view-state";
 import { STATUS_CHART_COLORS } from "@/lib/status";
 import { closestPair, VISIONS } from "@/test/color-vision";
 import { APP_TOKENS, applyAppTokens, contrastRatio, FABRIC_BRAND, FLUENT_THEMES, loadThemeChoice, luminance, resolveTheme, type ThemeId } from "@/theme/fluent";
@@ -599,6 +599,16 @@ describe("view state", () => {
         expect(parseHash("#/findings/bogus").category).toBeUndefined();
         expect(toHash(mergeView({ page: "findings", category: "optimization" }))).toBe("#/findings/optimization");
     });
+
+    // ADR 0032: the Incident log follows Root cause in the navigation, and opens an entry by the ID its function made.
+    it("opens an incident log entry from the address by its ID only, after Root cause in the navigation", () => {
+        const entry = mergeView({ page: "log", incident: "00000000-0000-4000-8000-0000000000a1" });
+        expect(toHash(entry)).toBe("#/log/00000000-0000-4000-8000-0000000000a1");
+        expect(mergeView(parseHash(toHash(entry)))).toEqual(entry);
+        for (const other of ["#/log/..%2Fx", "#/log/T3-cpu-20261117T140230Z", "#/log/00000000-0000-4000-8000-0000000000A1"]) expect(parseHash(other)).toEqual({ page: "log" });
+        const ids = PAGES.map((p) => p.id);
+        expect(ids.indexOf("log")).toBe(ids.indexOf("rca") + 1);
+    });
     it("opens an older app's PostgreSQL page as T4's drill-down, and drops unknown or unsafe values", () => {
         expect(parseHash("#/postgres")).toEqual({ page: "estate", target: "T4" });
         expect(parseHash("#/admin?t=T9,T2&w=1y&i=<script>&r=-3")).toEqual({ targets: ["T2"] });
@@ -874,5 +884,17 @@ describe("the live estate when Database Hub refuses the app (R924)", () => {
         expect(partial.errors).toHaveLength(2);
         expect(liveRoutes(partial.source, partial.errors)).toEqual({ called: ["GET /auth/warnings", "GET /auditing/warnings", "GET /cmk/warnings"], failed: ["GET /auditing/warnings", "GET /cmk/warnings"] });
         expect(liveRouteLines(partial.source, partial.errors)).toBe("GET /auth/warnings\nGET /auditing/warnings  (didn't answer)\nGET /cmk/warnings  (didn't answer)");
+    });
+});
+
+// ADR 0032's honest detection: the detector, the investigation tools, and the evaluation sets never read people's notes, and
+// only an incident the blind detector found can be logged from what it found.
+describe("the incident log stays out of the investigation", () => {
+    it("is imported by nothing under src/rca, and only Root cause and the log's own page offer Log it or New entry", () => {
+        const src = join(process.cwd(), "src");
+        const files = (readdirSync(src, { recursive: true, encoding: "utf8" }) as string[]).filter((f) => /\.tsx?$/.test(f) && !/\.test\.tsx?$/.test(f)).map((f) => f.replace(/\\/g, "/"));
+        const importing = (pattern: RegExp) => files.filter((f) => pattern.test(readFileSync(join(src, f), "utf8"))).sort();
+        expect(importing(/from "[^"]*(incident-log|IncidentLog)[^"]*"/).filter((f) => f.startsWith("rca/"))).toEqual([]);
+        expect(importing(/from "@\/components\/IncidentLogDialog"/)).toEqual(["pages/IncidentLogPage.tsx", "pages/RcaPage.tsx"]);
     });
 });

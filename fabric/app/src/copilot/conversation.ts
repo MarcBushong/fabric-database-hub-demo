@@ -5,7 +5,7 @@ import { loadDeployFile } from "@/lib/runtime-config";
 import { describeRequest, type ControlRequest } from "@/lib/control";
 import { MAX_CONTEXT_ROWS, type AskContext, type ChartSpec, type ContextRow } from "./contract";
 import { relayBase } from "./relay";
-import type { DaxRun, EstateCall } from "./tools";
+import type { DaxRun, EstateCall, LogRead } from "./tools";
 
 export interface AskSettings {
     /** The chat relay's base URL; null when Ask isn't deployed in this environment. */
@@ -46,7 +46,13 @@ export type Part =
     | { type: "dax"; run: DaxRun }
     | { type: "chart"; chart: ChartSpec; runId: string }
     | { type: "estate"; call: EstateCall }
+    | { type: "log"; read: LogRead }
     | { type: "proposal"; proposal: Proposal };
+
+/** A read of the incident log, as its row in the conversation says it (ADR 0032): people's notes, like a query's row. */
+export function logRowLabel(read: Pick<LogRead, "count" | "error">): string {
+    return read.error ? `Incident log: not read (${read.error.replace(/[.!?]$/, "")})` : `Incident log: ${read.count} ${read.count === 1 ? "entry" : "entries"} (people's notes)`;
+}
 
 export interface UserTurn {
     role: "user";
@@ -78,6 +84,7 @@ export type ConversationAction =
     | { type: "dax"; run: DaxRun }
     | { type: "chart"; chart: ChartSpec; runId: string }
     | { type: "estate"; call: EstateCall }
+    | { type: "log"; read: LogRead }
     | { type: "proposal"; proposal: Proposal }
     | { type: "proposal-outcome"; id: string; outcome: ProposalOutcome }
     | { type: "followups"; questions: string[] }
@@ -127,6 +134,8 @@ export function reduceConversation(turns: Turn[], action: ConversationAction): T
             return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "chart", chart: action.chart, runId: action.runId }] }));
         case "estate":
             return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "estate", call: action.call }] }));
+        case "log":
+            return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "log", read: action.read }] }));
         case "proposal":
             return updateCurrent(turns, (t) => ({ ...t, parts: [...t.parts, { type: "proposal", proposal: action.proposal }] }));
         case "proposal-outcome":
@@ -166,13 +175,13 @@ export function latestProposalId(turns: readonly Turn[]): string | null {
 }
 
 /**
- * Whether Copilot wrote an answer: text after the turn's last query (its DAX or Database Hub source), or any text in a
- * turn with no query. Text before a query is Copilot saying what it will check, not the answer (R925).
+ * Whether Copilot wrote an answer: text after the turn's last query (its DAX, Database Hub source, or incident log read),
+ * or any text in a turn with no query. Text before a query is Copilot saying what it will check, not the answer (R925).
  */
 export function hasAnswer(turn: AssistantTurn): boolean {
     let lastSource = -1;
     turn.parts.forEach((p, i) => {
-        if (p.type === "dax" || p.type === "estate") lastSource = i;
+        if (p.type === "dax" || p.type === "estate" || p.type === "log") lastSource = i;
     });
     return turn.parts.slice(lastSource + 1).some((p) => p.type === "text" && p.text.trim().length > 0);
 }
@@ -247,6 +256,8 @@ function partToMarkdown(p: Part): string {
             return `_Chart: ${p.chart.title}${p.chart.subtitle ? ` (${p.chart.subtitle})` : ""}_`;
         case "estate":
             return p.call.error ? `_Live estate (${p.call.view}): ${p.call.error}_` : `_Live estate (${p.call.view}) from Database Hub: ${p.call.source.join(", ")}_`;
+        case "log":
+            return `_${logRowLabel(p.read)}_`;
         case "proposal": {
             const outcome = p.proposal.outcome;
             const state = outcome?.kind === "sent" ? `sent as ${outcome.requestedBy}, run ${outcome.jobInstance.slice(0, 8)}` : outcome?.kind === "not-sent" ? `not sent: ${outcome.reason}` : "not sent";
@@ -353,10 +364,12 @@ export function loadConversation(storage: Pick<Storage, "getItem"> | undefined):
                                   ? { ...p, run: { ...p.run, at: new Date(p.run.at) } }
                                   : p.type === "estate"
                                     ? { ...p, call: { ...p.call, at: new Date(p.call.at) } }
-                                    : // A card restored after a reload is never confirmable (ADR 0032).
-                                      p.type === "proposal"
-                                      ? { ...p, proposal: { ...p.proposal, restored: true } }
-                                      : p,
+                                    : p.type === "log"
+                                      ? { ...p, read: { ...p.read, at: new Date(p.read.at) } }
+                                      : // A card restored after a reload is never confirmable (ADR 0032).
+                                        p.type === "proposal"
+                                        ? { ...p, proposal: { ...p.proposal, restored: true } }
+                                        : p,
                           ),
                       }
                     : t,

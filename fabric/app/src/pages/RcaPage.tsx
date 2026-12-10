@@ -6,10 +6,11 @@
 
 import { useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { Button, Spinner } from "@fluentui/react-components";
-import { Sparkle20Filled, Warning20Regular } from "@fluentui/react-icons";
+import { Notebook16Regular, Sparkle20Filled, Warning20Regular } from "@fluentui/react-icons";
 
 import { useApp } from "@/app-context";
 import { EmptyState } from "@/components/EmptyState";
+import { NewEntryDialog } from "@/components/IncidentLogDialog";
 import { ProvenanceBadge } from "@/components/ProvenanceBadge";
 import { useCopilot } from "@/copilot/use-copilot";
 import { toTargetNames } from "@/data/model";
@@ -18,6 +19,7 @@ import { QueryClientContext, useQuery } from "@/data/use-query";
 import { sqlHost } from "@/lib/agent-prompts";
 import { buildAskContext } from "@/lib/ask";
 import { SQL_TARGETS } from "@/lib/dax";
+import { entryFromIncident, entryNaming, incidentLogApi, logStateOf, STATUS_LABEL, type LogReadAnswer } from "@/lib/incident-log-client";
 import { Stage } from "@/mission/Stage";
 import { createRcaClient } from "@/rca/client";
 import { DEFAULT_RCA_FILTERS, isReadableWindow, type RcaFilters } from "@/rca/facet-ids";
@@ -44,7 +46,7 @@ const asResult = (value: InvestigationResult | string): InvestigationResult => {
 const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
 
 export default function RcaPage() {
-    const { view, setView, provenance, meta, rca, rcaError, rcaRetrying, retryRca } = useApp();
+    const { view, setView, navigate, notify, provenance, meta, rca, rcaError, rcaRetrying, retryRca } = useApp();
     const queryClient = useContext(QueryClientContext);
     const copilot = useCopilot();
     const client = useMemo(() => (queryClient ? createRcaClient(queryClient) : null), [queryClient]);
@@ -99,6 +101,25 @@ export default function RcaPage() {
     const selectedKey = selection?.kind === "episode" ? selection.key : (ordered[0]?.key ?? null);
     const selected = incidents.find((e) => e.key === selectedKey) ?? null;
     const fallbackTarget = selection?.target ?? "T1";
+
+    // The incident log (ADR 0032): Log it, for an operator, on an incident the detector found, filled in from what it found
+    // only; and "In the log", for one an entry names. The log's read is the page's and Ask's, kept for a minute.
+    const logApi = incidentLogApi();
+    const [logNo, setLogNo] = useState(0);
+    const [log, setLog] = useState<LogReadAnswer | null>(null);
+    const [logging, setLogging] = useState(0);
+    useEffect(() => {
+        if (!logApi || rca !== true) return;
+        let alive = true;
+        logApi.read({ fresh: logNo > 0 }).then(
+            (answer) => alive && setLog(logStateOf(answer) === "ready" ? answer : null),
+            () => alive && setLog(null),
+        );
+        return () => {
+            alive = false;
+        };
+    }, [logApi, logNo, rca]);
+    const logged = selected && log ? entryNaming(log.entries, selected.key) : null;
 
     // Each target's server and database, as the telemetry names them: T1 to T3 from Database Hub's, and T4, its replica,
     // and T5 from Azure Monitor's, which find_incidents read.
@@ -290,6 +311,15 @@ export default function RcaPage() {
                         </p>
                     </div>
                     <div className="mc-actions">
+                        {logged ? (
+                            <Button size="small" icon={<Notebook16Regular />} onClick={() => navigate("log", { incident: logged.id })}>
+                                {`In the log: ${STATUS_LABEL[logged.status]}${logged.owner ? `, owner ${logged.owner}` : ""}`}
+                            </Button>
+                        ) : selected && log?.canWrite ? (
+                            <Button size="small" icon={<Notebook16Regular />} onClick={() => setLogging((n) => n + 1)}>
+                                Log it
+                            </Button>
+                        ) : null}
                         <Button size="small" appearance="primary" icon={<Sparkle20Filled />} disabled={!shown?.value} onClick={explain}>
                             Explain this incident
                         </Button>
@@ -297,6 +327,19 @@ export default function RcaPage() {
                 </header>
                 {body}
             </Stage>
+            {logging > 0 && selected ? (
+                <NewEntryDialog
+                    key={logging}
+                    open
+                    draft={entryFromIncident(selected)}
+                    onClose={() => setLogging(0)}
+                    onCreated={(entry) => {
+                        setLogging(0);
+                        notify(`Logged: ${entry.title}`, "success");
+                        setLogNo((n) => n + 1);
+                    }}
+                />
+            ) : null}
         </div>
     );
 }

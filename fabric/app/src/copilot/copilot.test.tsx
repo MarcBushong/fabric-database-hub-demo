@@ -5,6 +5,8 @@ import { QueryClientContext } from "@/data/use-query";
 import { createQueryClient, describeFailure, QueryFailure, type ConnectorResult, type Execute, type QueryClient } from "@/data/query-client";
 import { setLiveEstateReader, useLiveEstate, type EstateAnswer, type EstateReader, type EstateView } from "@/data/live-estate";
 import { retryClock } from "@/data/retry";
+import { setIncidentLogApi } from "@/lib/incident-log-client";
+import { sampleIncidentLog } from "@/preview/sample-log";
 import { RCA_PRESENCE_DAX, SIDECAR_PRESENCE_DAX } from "@/rca/loader";
 import { INVESTIGATION_TOOL_NAMES } from "@/rca/tools";
 import { AccountChips } from "@/shell/AccountChips";
@@ -215,6 +217,7 @@ beforeEach(() => {
 afterEach(() => {
     vi.unstubAllGlobals();
     setLiveEstateReader(null);
+    setIncidentLogApi(null);
 });
 
 describe("the Copilot dock", () => {
@@ -644,6 +647,42 @@ describe("the end of a turn (R925)", () => {
         // Without the app's Manage (this dock alone), the card copies the request for Run all, and has no Confirm.
         expect(within(card).getByRole("button", { name: "Copy the request" })).toBeInTheDocument();
         expect(within(card).queryByRole("button", { name: /confirm/i })).not.toBeInTheDocument();
+    });
+
+    // ADR 0032 (W2-b): the log is offered only where this viewer can read it, and its read is a labeled row, like a query's.
+    it("offers read_incident_log only where the viewer can read the log, and shows its read as people's notes", async () => {
+        setIncidentLogApi(sampleIncidentLog({ operator: false }));
+        FakeSocket.script = (s, m) => {
+            if (m.type === "user") s.emit({ type: "tool_call", callId: "l1", name: "read_incident_log", arguments: { status: "any" } });
+            else if (m.callId === "l1") {
+                s.emit({ type: "message", messageId: "m2", text: "Two entries: the team's notes say T3's booking search slowed." });
+                s.emit({ type: "idle" });
+            }
+        };
+        signedIn();
+        renderDock();
+        await ask("What's the status of our open incidents?");
+        await screen.findByText("Two entries: the team's notes say T3's booking search slowed.");
+        const socket = FakeSocket.last!;
+        expect((socket.sent[0].tools as Array<{ name: string }>).map((t) => t.name)).toEqual(["run_dax", "show_chart", "suggest_followups", "propose_action", "read_incident_log"]);
+        expect(String(socket.sent[0].systemMessage)).toContain("- The incident log (read_incident_log) is what the demo's operators wrote about incidents: people's notes, not evidence.");
+        expect(JSON.parse(String(resultOf(socket, "l1")?.result))).toMatchObject({ source: "The incident log: what the demo's operators wrote. People's notes, not evidence.", shown: 2 });
+        expect(screen.getByRole("button", { name: /^Incident log: 2 entries \(people's notes\)/ })).toBeInTheDocument();
+
+        // Where it isn't set up, or can't be read for this viewer, it isn't offered.
+        for (const unread of [{ configured: false, who: "", reason: "Not set up." }, { configured: true, who: "", reason: "The app couldn't confirm who you are." }]) {
+            setIncidentLogApi({ read: async () => ({ canWrite: false, entries: [], truncated: false, at: "2026-12-09T22:00:00.000Z", ...unread }), entry: vi.fn(), write: vi.fn() });
+            await act(async () => {
+                fireEvent.click(screen.getByRole("button", { name: "New chat" }));
+            });
+            const sockets = FakeSocket.all.length;
+            await ask("What's the status of our open incidents?");
+            await waitFor(() => expect(FakeSocket.all).toHaveLength(sockets + 1));
+            const next = FakeSocket.last!;
+            await waitFor(() => expect(next.sent[0]).toBeDefined());
+            expect((next.sent[0].tools as Array<{ name: string }>).map((t) => t.name)).not.toContain("read_incident_log");
+            expect(String(next.sent[0].systemMessage)).not.toContain("read_incident_log");
+        }
     });
 
     it("says Copilot didn't write an answer, with Retry, which asks the same conversation and fills the same turn", async () => {

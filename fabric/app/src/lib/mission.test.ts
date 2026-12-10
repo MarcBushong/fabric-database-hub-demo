@@ -750,6 +750,48 @@ describe("the postmortem", () => {
         expect(postmortemFileName({ ...plan, kind: "request", key: "r9/../x" }, input.generatedAt)).toBe("contosocare-postmortem-r9-x-20261118T0905Z.md");
     });
 
+    it("adds the incident log's entries after the measured sections, as people's notes, with nothing in them left as markup, and never in Copilot's draft (ADR 0032)", () => {
+        const log = {
+            entries: [
+                {
+                    title: "T3 *slow* [booking](https://evil.example)",
+                    status: "investigating" as const,
+                    owner: "DBA_on_call",
+                    targets: ["T3"],
+                    startedAt: at(3).toISOString(),
+                    endedAt: null,
+                    rcaKey: "T3-cpu-20261117T133300Z",
+                    notes: [{ at: at(10).toISOString(), by: "Ops <b>lead</b>", text: "![x](https://evil.example/p.png) <img src=x onerror=alert(1)> see https://evil.example/a and `code`\nline two :warning:" }],
+                    noteCount: 3,
+                    links: [{ at: at(20).toISOString(), by: "dba@contoso.example", label: "Postmortem [draft]", url: "https://contoso.example/pm?q=`x`" }],
+                },
+            ],
+            more: 2,
+        };
+        const { markdown } = buildPostmortem({ ...input, log });
+        const sections = markdown.split("\n").filter((l) => l.startsWith("## "));
+        expect(sections.slice(-4)).toEqual(["## Follow-ups", "## The incident log (people's notes)", "## How this was measured", "## Queries"]);
+        const section = markdown.slice(markdown.indexOf("## The incident log"), markdown.indexOf("## How this was measured"));
+        expect(section).toContain("What the demo's operators wrote in the app's incident log about these minutes: people's notes, not measured evidence. Nothing above reads them.");
+        // Brackets, emphasis, backticks, and an emoji's colon are escaped, HTML's characters are entities, and every address,
+        // in a link or in the words, is in a code span: no image, link, tag, or emoji survives in the file.
+        expect(section).toContain("- **T3 \\*slow\\* \\[booking\\](`https://evil.example)`**: Investigating; owner DBA\\_on\\_call; T3; 17 Nov 13:33 UTC to not ended; detected incident `T3-cpu-20261117T133300Z`.");
+        expect(section).toContain(
+            "  - Note by Ops &lt;b&gt;lead&lt;/b&gt;, 17 Nov 13:40 UTC: !\\[x\\](`https://evil.example/p.png)` &lt;img src=x onerror=alert(1)&gt; see `https://evil.example/a` and \\`code\\` / line two \\:warning:",
+        );
+        expect(section).toContain("  - 2 earlier notes, in the app's Incident log.");
+        expect(section).toContain("  - Link by `dba@contoso.example`, 17 Nov 13:50 UTC: Postmortem \\[draft\\], `` https://contoso.example/pm?q=`x` ``");
+        expect(section).toContain("- 2 more entries are about these minutes, in the app's Incident log.");
+        expect(section).not.toMatch(/<img|<b>|(?<!\\)!\[|(?<!\\)\]\(/);
+        // The draft stays blind: Copilot gets no one's notes through it.
+        expect(postmortemAsk({ ...input, log })).toEqual(postmortemAsk(input));
+
+        const read = (more: Partial<typeof log> & { error?: string }) => buildPostmortem({ ...input, log: { ...log, entries: [], more: 0, ...more } }).markdown;
+        expect(read({})).toContain("## The incident log (people's notes)\n\nWhat the demo's operators wrote in the app's incident log about these minutes: people's notes, not measured evidence. Nothing above reads them.\n\nNo entry in the incident log is about these minutes.");
+        expect(read({ error: "The incident log didn't answer just now (timeout)." })).toContain("## The incident log (people's notes)\n\nThe incident log couldn't be read for this postmortem: The incident log didn't answer just now (timeout).");
+        expect(buildPostmortem(input).markdown).not.toContain("The incident log");
+    });
+
     it("says every signal recovered only when each one has a recovery time, and lists the ones that don't", () => {
         const recovered = buildPostmortem({ ...input, scores: input.scores.slice(0, 2), beat: null });
         expect(recovered.markdown).toContain("- None from the data: every signal showed and recovered.");

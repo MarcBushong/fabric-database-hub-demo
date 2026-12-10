@@ -12,6 +12,7 @@ import { MAX_CAUSES, type BlindCauses } from "@/rca/postmortem";
 import { buildAskContext, joinDax } from "./ask";
 import { serviceOf } from "./business";
 import { formatDateTimeUtc, formatDayUtc, formatNumber, formatTimeUtc } from "./format";
+import { STATUS_LABEL, type EntryView } from "./incident-log-client";
 import {
     boundText,
     EVENT_LABEL,
@@ -62,7 +63,20 @@ export interface PostmortemInput {
     plans?: readonly Plan[];
     /** T4's and T5's episodes on targets the page's filter hides, which the dialog loads for the answer key. */
     hidden?: HiddenCaptures | null;
+    /**
+     * The incident log's entries about these minutes (ADR 0032): what people wrote, which the dialog reads, in a section of
+     * its own after the measured ones. Never in the Copilot draft, which stays blind (postmortemAsk). Undefined without a log.
+     */
+    log?: PostmortemLog | null;
     generatedAt: Date;
+}
+
+/** The incident log's entries about a postmortem's minutes, each with all its notes, or why the log couldn't be read. */
+export interface PostmortemLog {
+    entries: ReadonlyArray<Pick<EntryView, "title" | "status" | "owner" | "targets" | "startedAt" | "endedAt" | "rcaKey" | "notes" | "links" | "noteCount">>;
+    /** Entries about these minutes past the ones read whole, which the app's Incident log has. */
+    more?: number;
+    error?: string;
 }
 
 /** What the answer key reads on the targets the page's filter hides, which the page doesn't load (the review of b4370565). */
@@ -138,6 +152,63 @@ function noImpactText(scores: readonly FaultScore[], unscored: boolean, filtered
     if (scores.every((s) => s.status === "Pass" && !s.bound)) return "No impact in business words: the notebook's own check saw these faults' signals, and their bins aren't in this view.";
     if (scores.every((s) => s.status === "Warning" && s.bound)) return "No measured impact: no fault's signal was visible by its rule in this window; the follow-ups say what each one's signal reached.";
     return "No measured impact in this view; the follow-ups say what was measured for each fault, or why it wasn't.";
+}
+
+// What people typed, for the exported Markdown (ADR 0032): a link's address, an email address, or anything else a renderer
+// would make a link of goes in a code span, where none does; the rest has its HTML characters as entities and Markdown's
+// inline punctuation backslash-escaped, so no image, link, emphasis, emoji, or tag survives. A line break becomes " / ".
+const LINK_LIKE = /((?:https?:\/\/|www\.)\S+|[\w.+-]+@[\w-]+(?:\.[\w-]+)+)/gi;
+
+/** Text in a code span, fenced with more backticks than it holds. */
+export function codeSpan(text: string): string {
+    const longest = Math.max(0, ...(text.match(/`+/g) ?? []).map((run) => run.length));
+    const fence = "`".repeat(longest + 1);
+    const pad = text.startsWith("`") || text.endsWith("`") ? " " : "";
+    return `${fence}${pad}${text}${pad}${fence}`;
+}
+
+/** Someone's words as plain text in Markdown, for the postmortem's export. */
+export function markdownText(text: string): string {
+    return text
+        .replace(/\s*\n\s*/g, " / ")
+        .split(LINK_LIKE)
+        .map((part, i) =>
+            i % 2 === 1
+                ? codeSpan(part)
+                : part
+                      .replace(/&/g, "&amp;")
+                      .replace(/</g, "&lt;")
+                      .replace(/>/g, "&gt;")
+                      .replace(/[\\`*_[\]~]/g, "\\$&")
+                      .replace(/:(?=[\w+-]+:)/g, "\\:"),
+        )
+        .join("");
+}
+
+const logTime = (iso: string) => formatDateTimeUtc(new Date(iso));
+
+/** The incident log's section: each entry about these minutes, with its notes and links, who wrote each, and when. */
+function incidentLogLines(log: PostmortemLog): string[] {
+    const lines = ["## The incident log (people's notes)", ""];
+    if (log.error) return [...lines, `The incident log couldn't be read for this postmortem: ${markdownText(log.error)}`];
+    lines.push("What the demo's operators wrote in the app's incident log about these minutes: people's notes, not measured evidence. Nothing above reads them.", "");
+    if (log.entries.length === 0) return [...lines, "No entry in the incident log is about these minutes."];
+    for (const e of log.entries) {
+        const facts = [
+            STATUS_LABEL[e.status] ?? markdownText(String(e.status)),
+            e.owner ? `owner ${markdownText(e.owner)}` : "no owner",
+            e.targets.length > 0 ? markdownText(e.targets.join(", ")) : "",
+            e.startedAt ? `${logTime(e.startedAt)} to ${e.endedAt ? logTime(e.endedAt) : "not ended"}` : "",
+            e.rcaKey ? `detected incident ${codeSpan(e.rcaKey)}` : "",
+        ].filter(Boolean);
+        lines.push(`- **${markdownText(e.title)}**: ${facts.join("; ")}.`);
+        for (const n of e.notes) lines.push(`  - Note by ${markdownText(n.by)}, ${logTime(n.at)}: ${markdownText(n.text)}`);
+        const earlier = e.noteCount - e.notes.length;
+        if (earlier > 0) lines.push(`  - ${earlier} earlier note${earlier === 1 ? "" : "s"}, in the app's Incident log.`);
+        for (const l of e.links) lines.push(`  - Link by ${markdownText(l.by)}, ${logTime(l.at)}: ${markdownText(l.label)}, ${codeSpan(l.url)}`);
+    }
+    if (log.more) lines.push(`- ${log.more} more ${log.more === 1 ? "entry is" : "entries are"} about these minutes, in the app's Incident log.`);
+    return lines;
 }
 
 /** The postmortem's file name: letters, digits, and dashes only. */
@@ -392,6 +463,9 @@ export function buildPostmortem(input: PostmortemInput): Postmortem {
     const everyRecovered = scores.length + episodes.length > 0 && scores.every((s) => s.recoveredAt) && episodes.every((e) => e.recoveredAt);
     if (follow.length === 0) follow.push(everyRecovered ? "None from the data: every signal showed and recovered." : filtered ? `None from the data ${SHOWN}: the session's faults are all on targets it hides.` : "None from the data: nothing was injected or measured in this window.");
     lines.push(...follow.map((f) => `- ${f}`), "");
+
+    // What people wrote, after everything measured (ADR 0032): every field escaped, so nothing in a note becomes markup.
+    if (input.log) lines.push(...incidentLogLines(input.log), "");
 
     lines.push("## How this was measured", "");
     lines.push(

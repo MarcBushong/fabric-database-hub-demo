@@ -8,6 +8,7 @@ import { CopilotProvider } from "./copilot/CopilotProvider";
 import { QueryClientContext } from "./data/use-query";
 import { createQueryClient, type Execute } from "./data/query-client";
 import { AuthProvider } from "./hooks/use-auth";
+import { functionsIncidentLogApi, setIncidentLogApi } from "./lib/incident-log-client";
 import { functionsManageApi } from "./lib/manage-client";
 import { createRayfinClient } from "./lib/rayfin-client";
 import { loadAppRuntime } from "./lib/runtime-config";
@@ -25,6 +26,8 @@ loadAppRuntime()
         // The read-only connector: executeQuery only, delegated to the signed-in user (rayfin.yml).
         const execute: Execute = (input) => client.connectors.history.executeQuery(input) as ReturnType<Execute>;
         const queryClient = createQueryClient(execute);
+        // The incident log's functions (ADR 0032): the page, Root cause, the postmortem, and Ask share one read.
+        setIncidentLogApi(functionsIncidentLogApi(client));
         root.render(
             <AppThemeProvider>
                 <ErrorBoundary FallbackComponent={ErrorFallback}>

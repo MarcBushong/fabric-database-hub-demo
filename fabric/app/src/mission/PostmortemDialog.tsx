@@ -16,7 +16,8 @@ import type { QueryClient } from "@/data/query-client";
 import { QueryClientContext } from "@/data/use-query";
 import { copyText } from "@/lib/clipboard";
 import { downloadText } from "@/lib/csv";
-import { buildPostmortem, causeWindow, draftsWithCopilot, postmortemAsk, postmortemTitle, type HiddenCaptures, type PostmortemInput } from "@/lib/postmortem";
+import { entriesAbout, incidentLogApi, logStateOf, LogUnreachable } from "@/lib/incident-log-client";
+import { buildPostmortem, causeWindow, draftsWithCopilot, postmortemAsk, postmortemTitle, type HiddenCaptures, type PostmortemInput, type PostmortemLog } from "@/lib/postmortem";
 import { cosmosEpisodes, episodesIn, postgresEpisodes, type MeasuredEpisode, type Plan } from "@/lib/scoreboard";
 import { createRcaClient } from "@/rca/client";
 import { blindCauses, type BlindCauses } from "@/rca/postmortem";
@@ -56,6 +57,39 @@ async function hiddenCaptures(client: QueryClient, hidden: ReadonlyArray<"T4" | 
         }
     }
     return { episodes: episodesIn(found, plan).sort((a, b) => a.visibleAt.getTime() - b.visibleAt.getTime()), specs, errors };
+}
+
+/** At most this many of the incident log's entries, each read whole, go into a postmortem. */
+const LOG_ENTRIES = 8;
+
+/**
+ * The incident log's entries about a postmortem's minutes, each with all its notes (ADR 0032), or why the log couldn't be
+ * read; null when this deployment has no log. People's notes: only the Markdown gets them, never the Copilot draft.
+ */
+async function logAbout(from: Date, to: Date): Promise<PostmortemLog | null> {
+    const api = incidentLogApi();
+    if (!api) return null;
+    try {
+        const read = await api.read();
+        const state = logStateOf(read);
+        if (state === "not-set-up") return null;
+        if (state === "unavailable") return { entries: [], error: read.reason };
+        const about = entriesAbout(read.entries, from, to);
+        const entries = await Promise.all(
+            about.slice(0, LOG_ENTRIES).map(async (e) => {
+                try {
+                    const detail = await api.entry(e.id);
+                    return detail.ok && detail.entry ? detail.entry : e;
+                } catch {
+                    return e;
+                }
+            }),
+        );
+        return { entries, more: Math.max(0, about.length - LOG_ENTRIES) };
+    } catch (err) {
+        if (err instanceof LogUnreachable && err.missing) return null;
+        return { entries: [], error: message(err) };
+    }
 }
 
 /** Open while `input` is set; its `generatedAt` is when the viewer asked for it. */
@@ -101,7 +135,25 @@ export function PostmortemDialog({ input, onClose }: { input: PostmortemInput | 
     }, [input, minutes, investigates, investigated, key, rca, rcaError]);
     const investigating = cause === undefined;
     const hiddenFound = investigates && investigated && investigated.key === key ? investigated.hidden : null;
-    const postmortem = useMemo(() => (input && cause !== undefined ? buildPostmortem({ ...input, rca: cause, hidden: hiddenFound }) : null), [input, cause, hiddenFound]);
+    // The incident log's entries about the same minutes, read when it opens; a lone request's are its plan's.
+    const hasLog = incidentLogApi() !== null;
+    const logWindow = useMemo(() => (input ? (minutes ?? { from: input.plan.start, to: input.plan.end }) : null), [input, minutes]);
+    const [logRead, setLogRead] = useState<{ key: string; value: PostmortemLog | null } | null>(null);
+    useEffect(() => {
+        if (!input || !logWindow || !hasLog) return;
+        const asked = `${input.plan.key}|${input.generatedAt.toISOString()}`;
+        let alive = true;
+        void logAbout(logWindow.from, logWindow.to).then((value) => alive && setLogRead({ key: asked, value }));
+        return () => {
+            alive = false;
+        };
+    }, [input, logWindow, hasLog]);
+    const logShown = logRead && logRead.key === key ? logRead : null;
+    const readingLog = hasLog && input !== null && logShown === null;
+    const postmortem = useMemo(
+        () => (input && cause !== undefined && !readingLog ? buildPostmortem({ ...input, rca: cause, hidden: hiddenFound, log: logShown?.value ?? null }) : null),
+        [input, cause, hiddenFound, readingLog, logShown],
+    );
     const causeText = cause === null ? "what was injected" : cause === "request" ? "what was injected, labeled as the answer key, with the Root cause page for the cause" : "a blind investigation of the session's minutes for the Cause, as on the Root cause page, then what was injected, labeled as the answer key";
     // A lone incident request's minutes are its fault's own, so only a session's postmortem has a draft. Its line points to
     // the Root cause page when the navigation lists it: with the RCA tables, or when their check failed (AppShell).
@@ -132,6 +184,7 @@ export function PostmortemDialog({ input, onClose }: { input: PostmortemInput | 
                             )}
                         </p>
                         {investigating ? <Spinner size="small" label="Investigating the session's minutes for the Cause, which can take a minute or two…" /> : null}
+                        {readingLog && !investigating ? <Spinner size="small" label="Reading the incident log…" /> : null}
                         {postmortem ? <MarkdownView markdown={postmortem.markdown} /> : null}
                     </DialogContent>
                     <DialogActions>

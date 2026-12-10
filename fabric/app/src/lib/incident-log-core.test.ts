@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 
 import { answerEntry, answerRead, answerWrite, BLOB_HOST, checkChange, DFS_HOST, LIST_NOTES, LOG_FOLDER, logSettingsProblem, logUrl, looksSecret, type IncidentLogSettings, type LogCall } from "../../rayfin/functions/src/incident-log-core";
 import type { ManageSettings } from "../../rayfin/functions/src/manage-core";
+import { entriesAbout, entryFromIncident, functionsIncidentLogApi, keyStart, LOG_MISSING, LOG_TIMEOUT_MS, logStateOf, LogUnreachable, READ_KEPT_MS, type EntryView } from "./incident-log-client";
 
 const API = "https://example.invalid/v1/tenants/t/workspaces/w/appbackends/a/BaaSService/";
 const NOW = Date.UTC(2026, 11, 9, 21, 0);
@@ -257,5 +258,68 @@ describe("the incident log's function", () => {
         expect(t3).toMatchObject({ seq: LIST_NOTES + 3, noteCount: LIST_NOTES + 2 });
         expect(t3.notes.map((n) => n.text)).toEqual(Array.from({ length: LIST_NOTES }, (_, i) => `note ${i + 3}`));
         expect(JSON.stringify(read)).not.toContain(OPERATOR);
+    });
+});
+
+// The app's side (src/lib/incident-log-client.ts): one read shared for a minute by the page, Root cause, the postmortem,
+// and Ask; what a postmortem's minutes take from it; and what Log it takes from a detected incident.
+describe("the incident log's client", () => {
+    const readAnswer = { configured: true, canWrite: false, who: "viewer@contoso.example", reason: "", entries: [], truncated: false, at: "2026-12-09T21:00:00.000Z" };
+
+    it("shares one read for a minute, reads again when asked, after a failure, or after a write, and says when the functions aren't there", async () => {
+        let now = NOW;
+        const invoke = {
+            incidentLogRead: vi.fn(async () => JSON.stringify(readAnswer)),
+            incidentLogWrite: vi.fn<(input: unknown, options?: unknown) => Promise<unknown>>(async () => ({ ok: false, reason: "Only the demo's operators write in the incident log." })),
+        };
+        const client = { functions: { incidentLogRead: { invoke: invoke.incidentLogRead }, incidentLogWrite: { invoke: invoke.incidentLogWrite } } };
+        const api = functionsIncidentLogApi(client, () => now);
+        expect(await api.read()).toEqual(readAnswer);
+        await api.read();
+        expect(invoke.incidentLogRead).toHaveBeenCalledTimes(1);
+        await api.read({ fresh: true });
+        expect(invoke.incidentLogRead).toHaveBeenCalledTimes(2);
+        now += READ_KEPT_MS;
+        await api.read();
+        expect(invoke.incidentLogRead).toHaveBeenCalledTimes(3);
+        // A write, kept or not, sends the change as the function's one parameter, and the next read asks again.
+        await api.write({ entryId: ENTRY, note: "x" });
+        expect(invoke.incidentLogWrite).toHaveBeenCalledWith({ change: { entryId: ENTRY, note: "x" } }, { timeoutMs: LOG_TIMEOUT_MS });
+        await api.read();
+        expect(invoke.incidentLogRead).toHaveBeenCalledTimes(4);
+        // A read that failed isn't kept.
+        invoke.incidentLogRead.mockRejectedValueOnce(new Error("timed out"));
+        await expect(api.read({ fresh: true })).rejects.toThrow("The incident log didn't answer just now (timed out).");
+        await api.read();
+        expect(invoke.incidentLogRead).toHaveBeenCalledTimes(6);
+        // Without the functions: missing, said with the deploy that adds them.
+        const missing = await functionsIncidentLogApi({ functions: {} }).entry(ENTRY).catch((err: unknown) => err);
+        expect(missing).toBeInstanceOf(LogUnreachable);
+        expect(missing).toMatchObject({ missing: true, message: LOG_MISSING });
+    });
+
+    it("takes the entries about a postmortem's minutes by their times or their detected incident, and Log it's fields from the detector only", () => {
+        const from = new Date("2026-12-09T20:00:00Z");
+        const to = new Date("2026-12-09T21:30:00Z");
+        const entry = (id: string, extra: Partial<EntryView>): EntryView => ({ id, seq: 1, updatedAt: "", updatedBy: "", title: id, status: "open", owner: "", targets: [], startedAt: null, endedAt: null, rcaKey: null, sessionId: null, createdAt: "", createdBy: "", notes: [], links: [], noteCount: 0, ...extra });
+        const entries = [
+            entry("inside", { startedAt: "2026-12-09T20:45:00Z", endedAt: "2026-12-09T21:00:00Z" }),
+            entry("ongoing", { startedAt: "2026-12-09T18:00:00Z" }),
+            entry("before", { startedAt: "2026-12-09T18:00:00Z", endedAt: "2026-12-09T19:59:00Z" }),
+            entry("after", { startedAt: "2026-12-09T21:31:00Z" }),
+            entry("named", { rcaKey: "T3-cpu-20261209T204500Z" }),
+            entry("named elsewhere", { rcaKey: "T3-cpu-20261208T204500Z" }),
+            entry("no times", {}),
+        ];
+        expect(entriesAbout(entries, from, to, new Date("2026-12-09T22:00:00Z")).map((e) => e.id)).toEqual(["inside", "ongoing", "named"]);
+        expect(keyStart("T4-replica-replica_lag-20261209T204500Z")).toEqual(new Date("2026-12-09T20:45:00Z"));
+        expect(keyStart("T3-cpu")).toBeNull();
+        expect(entryFromIncident({ key: "T3-cpu-20261209T204500Z", target: "T3", signal: "CPU", start: "2026-12-09T20:45:00.000Z", end: null })).toEqual({
+            set: { title: "T3: CPU", status: "open", targets: ["T3"], startedAt: "2026-12-09T20:45:00.000Z", endedAt: null, rcaKey: "T3-cpu-20261209T204500Z" },
+        });
+        expect(checkChange(entryFromIncident({ key: "T3-cpu-20261209T204500Z", target: "T3", signal: "CPU", start: "2026-12-09T20:45:00.000Z", end: null }), NOW)).toMatchObject({ ok: true });
+        expect(logStateOf({ ...readAnswer, configured: false, who: "" })).toBe("not-set-up");
+        expect(logStateOf({ ...readAnswer, who: "", reason: "The app couldn't confirm who you are." })).toBe("unavailable");
+        expect(logStateOf(readAnswer)).toBe("ready");
     });
 });

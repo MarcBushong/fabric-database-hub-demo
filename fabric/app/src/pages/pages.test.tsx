@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import EstatePage from "@/pages/EstatePage";
 import FindingsPage from "@/pages/FindingsPage";
+import IncidentLogPage from "@/pages/IncidentLogPage";
 import IncidentsPage from "@/pages/IncidentsPage";
 import LinksPage from "@/pages/LinksPage";
 import ManagePage from "@/pages/ManagePage";
@@ -14,7 +15,10 @@ import type { ManageAccess } from "@/app-context";
 import type { Proposal } from "@/copilot/conversation";
 import { HOW_AN_OPERATOR_WOULD, ProposalCard } from "@/copilot/ProposalCard";
 import { liveDataOf, type EstateAnswer, type EstateReader, type EstateView } from "@/data/live-estate";
+import { LOG_MISSING, LogUnreachable, setIncidentLogApi, type IncidentLogApi, type LogReadAnswer } from "@/lib/incident-log-client";
 import type { DeployedMigration } from "@/lib/runtime-config";
+import { MarkdownView } from "@/mission/parts";
+import { sampleIncidentLog } from "@/preview/sample-log";
 import { sampleLiveAnswers } from "@/preview/sample-live";
 import { FIXTURES, fakeQueryClient, renderWithApp } from "@/test/render";
 import { readEstate as readEstateCore } from "../../rayfin/functions/src/estate-core";
@@ -888,6 +892,135 @@ describe("Ask's proposal card", () => {
         expect(send).not.toHaveBeenCalled();
     });
 });
+// ADR 0032 (W2-b): the log's page reads for everyone, writes for operators through the log's function, and says each state
+// in plain words. People's notes: no Ask Copilot or Ask why on it.
+describe("Incident log", () => {
+    const NOW = Date.UTC(2026, 11, 9, 22, 0);
+    const operatorLog = () => {
+        const sample = sampleIncidentLog({ operator: true, who: "presenter@contoso.example", now: () => NOW });
+        const api = { ...sample, read: vi.fn(sample.read), write: vi.fn(sample.write) };
+        setIncidentLogApi(api);
+        return api;
+    };
+    const unread = (answer: Partial<LogReadAnswer>): IncidentLogApi => ({
+        read: vi.fn(async () => ({ configured: true, canWrite: false, who: "", reason: "", entries: [], truncated: false, at: new Date(NOW).toISOString(), ...answer })),
+        entry: vi.fn(),
+        write: vi.fn(),
+    });
+    afterEach(() => setIncidentLogApi(null));
+
+    it("shows an operator the entries, one entry's notes, links, and changes with who and when, and keeps each change through the log's function", async () => {
+        const api = operatorLog();
+        const { notify } = renderWithApp(<IncidentLogPage />, { rca: true });
+        expect(await screen.findByText("You can write in the incident log, as presenter@contoso.example.")).toBeInTheDocument();
+        const list = screen.getByRole("complementary", { name: "Entries" });
+        expect(within(list).getAllByRole("button", { name: /T3: CPU|T5: throttling/ }).map((b) => within(b).getByText(/^T\d: /).textContent)).toEqual(["T3: CPU", "T5: throttling (429s)"]);
+        const detail = await screen.findByRole("region", { name: "T3: CPU" });
+        expect(within(detail).getByText("dba@contoso.example, 9 Dec 21:15 UTC")).toBeInTheDocument();
+        expect(within(detail).getByText("Appointments are slow. The plan for the booking search changed; checking Query Store.")).toBeInTheDocument();
+        expect(within(detail).getByText("status: investigating; owner: DBA on call; a note")).toBeInTheDocument();
+        // People's notes never reach the chat from this page.
+        expect(screen.queryByRole("button", { name: /Ask Copilot|Ask why|Explain/ })).not.toBeInTheDocument();
+
+        fireEvent.change(within(detail).getByRole("combobox", { name: "Status" }), { target: { value: "resolved" } });
+        fireEvent.click(within(detail).getByRole("button", { name: "Set status" }));
+        await waitFor(() => expect(notify).toHaveBeenCalledWith("Kept in the incident log: status: Resolved", "success"));
+        expect(api.write).toHaveBeenCalledWith({ entryId: "00000000-0000-4000-8000-000000000001", baseSeq: 2, set: { status: "resolved" } });
+        // The entry is read again, and its controls start over from the new view: wait for it before the next change.
+        expect(await screen.findByText("status: resolved", {}, { timeout: 5000 })).toBeInTheDocument();
+        const refreshed = screen.getByRole("region", { name: "T3: CPU" });
+        fireEvent.change(within(refreshed).getByRole("textbox", { name: "Link label" }), { target: { value: "Ticket" } });
+        fireEvent.change(within(refreshed).getByRole("textbox", { name: "Address" }), { target: { value: "https://tickets.contoso.example/42" } });
+        fireEvent.click(within(refreshed).getByRole("button", { name: "Add the link" }));
+        const link = await screen.findByRole("link", { name: "Ticket" }, { timeout: 5000 });
+        expect(link).toHaveAttribute("href", "https://tickets.contoso.example/42");
+        expect(link).toHaveAttribute("rel", "noopener noreferrer");
+        expect(link.parentElement).toHaveTextContent("(tickets.contoso.example)");
+        expect(api.write).toHaveBeenLastCalledWith({ entryId: "00000000-0000-4000-8000-000000000001", baseSeq: 3, link: { label: "Ticket", url: "https://tickets.contoso.example/42" } });
+        // A refusal is said as the function said it, and a change from an older view offers to read the entry again.
+        api.write.mockResolvedValueOnce({ ok: false, reason: "dba@contoso.example changed this entry at 2026-12-09T21:59:00.000Z, after the view this change was made from. Read it again, then make the change.", conflict: { by: "dba@contoso.example", at: "2026-12-09T21:59:00.000Z" } });
+        expect(await screen.findByText("a link: Ticket", {}, { timeout: 5000 })).toBeInTheDocument();
+        const latest = screen.getByRole("region", { name: "T3: CPU" });
+        fireEvent.change(within(latest).getByRole("textbox", { name: "Owner" }), { target: { value: "Platform team" } });
+        fireEvent.click(within(latest).getByRole("button", { name: "Set owner" }));
+        expect(await screen.findByText(/changed this entry at 2026-12-09T21:59:00.000Z/, {}, { timeout: 5000 })).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "Read it again" })).toBeInTheDocument();
+    });
+
+    it("starts a new entry with only the fields it has, and opens it", async () => {
+        const api = operatorLog();
+        const { notify, setView } = renderWithApp(<IncidentLogPage />);
+        fireEvent.click(await screen.findByRole("button", { name: "New entry" }));
+        const dialog = await screen.findByRole("dialog", { name: "New entry in the incident log" });
+        expect(within(dialog).getByText(/Every viewer of the app reads the incident log, and Copilot can in their Ask: leave credentials out\./)).toBeInTheDocument();
+        expect(within(dialog).getByRole("button", { name: "Create the entry" })).toBeDisabled();
+        fireEvent.change(within(dialog).getByRole("textbox", { name: /Title/ }), { target: { value: "T1: blocked processes" } });
+        fireEvent.click(within(dialog).getByRole("checkbox", { name: "T1" }));
+        fireEvent.click(within(dialog).getByRole("button", { name: "Create the entry" }));
+        await waitFor(() => expect(notify).toHaveBeenCalledWith("Logged: T1: blocked processes", "success"));
+        expect(api.write).toHaveBeenCalledWith({ set: { title: "T1: blocked processes", status: "open", targets: ["T1"] } });
+        expect(setView).toHaveBeenCalledWith({ incident: "00000000-0000-4000-8000-000000000003" });
+    });
+
+    it("is read-only for a viewer who isn't an operator, with who wrote each note", async () => {
+        setIncidentLogApi(sampleIncidentLog({ operator: false, who: "viewer@contoso.example", now: () => NOW }));
+        renderWithApp(<IncidentLogPage />, { view: { page: "log", incident: "00000000-0000-4000-8000-000000000002" } });
+        expect(await screen.findByText("Read-only for you.")).toBeInTheDocument();
+        const detail = await screen.findByRole("region", { name: "T5: throttling (429s)" });
+        expect(within(detail).getByText("platform@contoso.example, 9 Dec 17:25 UTC")).toBeInTheDocument();
+        expect(within(detail).getByRole("link", { name: "Postmortem" })).toHaveAttribute("href", "https://contoso.example/postmortems/patient-events");
+        expect(screen.queryByRole("button", { name: /New entry|Set status|Set owner|Add the note|Add the link/ })).not.toBeInTheDocument();
+    });
+
+    it("says each state in plain words: not set up, unavailable, empty, unreachable, and not in this app", async () => {
+        setIncidentLogApi(unread({ configured: false, reason: "This deployment's incident log isn't set up: the demo's lakehouse wasn't found when the app was deployed. Run ./scripts/deploy.ps1." }));
+        renderWithApp(<IncidentLogPage />);
+        expect(await screen.findByText("The incident log isn't set up in this deployment")).toBeInTheDocument();
+        expect(screen.getByText(/the demo's lakehouse wasn't found when the app was deployed/)).toBeInTheDocument();
+        expect(screen.getByText("FABRIC.APP.INCIDENTLOG, in the deployment's results, says what it needs.")).toBeInTheDocument();
+        cleanup();
+
+        setIncidentLogApi(unread({ reason: "The app couldn't confirm who you are (its sign-in has no object ID), so the incident log can't be read or written now." }));
+        renderWithApp(<IncidentLogPage />);
+        expect(await screen.findByText("The incident log can't be read now")).toBeInTheDocument();
+        cleanup();
+
+        setIncidentLogApi(unread({ who: "presenter@contoso.example", canWrite: true }));
+        renderWithApp(<IncidentLogPage />);
+        expect(await screen.findByText("No incident is logged yet")).toBeInTheDocument();
+        expect(screen.getByText("An operator logs one from Root cause, with Log it on an incident the detector found, or with New entry.")).toBeInTheDocument();
+        expect(screen.getByRole("button", { name: "New entry" })).toBeInTheDocument();
+        cleanup();
+
+        const flaky = unread({ who: "viewer@contoso.example" });
+        vi.mocked(flaky.read).mockRejectedValueOnce(new LogUnreachable("The incident log didn't answer just now (timed out).", false));
+        setIncidentLogApi(flaky);
+        renderWithApp(<IncidentLogPage />);
+        expect(await screen.findByText("The incident log couldn't be reached")).toBeInTheDocument();
+        fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+        expect(await screen.findByText("No incident is logged yet")).toBeInTheDocument();
+        cleanup();
+
+        const missing = unread({});
+        vi.mocked(missing.read).mockRejectedValueOnce(new LogUnreachable(LOG_MISSING, true));
+        setIncidentLogApi(missing);
+        renderWithApp(<IncidentLogPage />);
+        expect(await screen.findByText(LOG_MISSING)).toBeInTheDocument();
+        cleanup();
+
+        setIncidentLogApi(null);
+        renderWithApp(<IncidentLogPage />);
+        expect(screen.getByText("The incident log isn't in this app")).toBeInTheDocument();
+    });
+
+    it("shows the postmortem's escaped words as the words themselves", () => {
+        renderWithApp(<MarkdownView markdown={"- **T3 \\*slow\\* \\[booking\\]**: owner DBA\\_on\\_call; see `https://contoso.example/a` and &lt;b&gt; \\:warning:"} />);
+        expect(screen.getByText("T3 *slow* [booking]").tagName).toBe("STRONG");
+        expect(screen.getByText("https://contoso.example/a").tagName).toBe("CODE");
+        expect(screen.getByRole("listitem")).toHaveTextContent(": owner DBA_on_call; see https://contoso.example/a and <b> :warning:");
+    });
+});
+
 describe("Live views", () => {
     it("passes the connector check and opens every link in a new tab", async () => {
         renderWithApp(<LinksPage />);

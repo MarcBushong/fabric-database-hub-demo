@@ -36,6 +36,7 @@ import {
     FullScreenMinimize20Regular,
     Key20Regular,
     Live16Regular,
+    Notebook16Regular,
     PersonSwap20Regular,
     Send20Filled,
     SignOut20Regular,
@@ -49,7 +50,7 @@ import { downloadText } from "@/lib/csv";
 import { ChartView } from "@/visuals/ChartView";
 import type { ChatController } from "./chat-types";
 import type { CopilotDockProps } from "./contract";
-import { endedWithoutAnswer, latestProposalId, NO_ANSWER, type AssistantTurn, type Part, type UserTurn } from "./conversation";
+import { endedWithoutAnswer, latestProposalId, logRowLabel, NO_ANSWER, type AssistantTurn, type Part, type UserTurn } from "./conversation";
 import { GITHUB_DEVICE_PAGE, GITHUB_DEVICE_URL } from "./github-session";
 import { Markdown } from "./markdown";
 import { closeOpenMarks } from "./markdown-blocks";
@@ -357,7 +358,7 @@ function Answer({ turn, chat, isLast }: { turn: AssistantTurn; chat: ChatControl
         .filter((p): p is Extract<Part, { type: "text" }> => p.type === "text")
         .map((p) => p.text)
         .join("\n\n");
-    const sources = turn.parts.filter((p) => p.type === "dax" || p.type === "estate").length;
+    const sources = turn.parts.filter((p) => p.type === "dax" || p.type === "estate" || p.type === "log").length;
     const latestProposal = latestProposalId(chat.state.turns);
     return (
         <article className="copilot-answer">
@@ -459,6 +460,28 @@ function PartView({ part, expanded, streaming = false }: { part: Exclude<Part, {
                             </Button>
                             <Caption1>Read-only, through the history connector, as you.</Caption1>
                         </div>
+                    </div>
+                ) : null}
+            </div>
+        );
+    }
+    if (part.type === "log") {
+        // People's notes, read through the app's incident log function (ADR 0032): its row says so, like a query's.
+        const read = part.read;
+        return (
+            <div className={`copilot-source copilot-source-log ${read.error ? "copilot-source-failed" : ""}`}>
+                <button type="button" className="copilot-source-head" aria-expanded={open} onClick={() => setOpen((v) => !v)}>
+                    {open ? <ChevronDown16Regular aria-hidden="true" /> : <ChevronRight16Regular aria-hidden="true" />}
+                    <Notebook16Regular aria-hidden="true" />
+                    <span className="copilot-source-purpose">{logRowLabel(read)}</span>
+                    <span className="copilot-source-meta">{read.error ? "failed" : `${(read.ms / 1000).toFixed(1)} s`}</span>
+                </button>
+                {open ? (
+                    <div className="copilot-source-body">
+                        {read.error ? <p className="copilot-error">{read.error}</p> : null}
+                        <Caption1>
+                            {`Read-only, through the app's incident log function, as you: ${read.status === "any" ? "every status" : `status ${read.status}`}${read.target ? `, on ${read.target}` : ""}, ${read.count} of ${read.total} entries. Copilot got each entry's title, status, owner, targets, times, newest notes, and link labels, never who wrote them, labeled as people's notes, not evidence.`}
+                        </Caption1>
                     </div>
                 ) : null}
             </div>

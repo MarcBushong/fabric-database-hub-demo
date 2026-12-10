@@ -6,6 +6,7 @@ import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useSta
 
 import { liveOffNow, onLiveOffChange, useLiveOff } from "@/data/live-estate";
 import { QueryClientContext } from "@/data/use-query";
+import { incidentLogApi, logStateOf } from "@/lib/incident-log-client";
 import { checkProposal, MAX_PROPOSAL_CALLS, ONE_PER_ANSWER, proposalAnswer, readLabelOf, TOO_MANY_CALLS, type ActionAccess } from "./actions";
 import type { ChatController, ChatState, CopilotPlan, RelayStatus, SignInMode } from "./chat-types";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
@@ -387,7 +388,9 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
             setConnecting(true);
             try {
                 const [{ buildSystemMessage }, { createToolRunner, toolSpecs }, { createInvestigations }] = await loadChatModules();
-                const rca = await probeRca();
+                // The incident log is offered only where this viewer can read it (ADR 0032): one read, shared with its page.
+                const logApi = incidentLogApi();
+                const [rca, log] = await Promise.all([probeRca(), logApi ? logApi.read().then((a) => logStateOf(a) === "ready", () => false) : Promise.resolve(false)]);
                 const sidecar = rca && (await probeSidecar());
                 // The starters follow what this conversation's check found, also when an earlier check had failed.
                 setRcaHistory(rca);
@@ -436,14 +439,17 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                         dispatchHere({ type: "proposal", proposal: { id: newId("p"), request: checked.request, reason: checked.reason, read: [...turn.read], at: Date.now() } });
                         return { ok: true, text: proposalAnswer(access) };
                     },
+                    // People's notes, labeled by the tool itself; no tool writes the log (ADR 0032).
+                    incidentLog: log && logApi ? () => logApi.read() : undefined,
+                    onLog: (read) => dispatchHere({ type: "log", read }),
                 });
                 // The earlier turns go into the new session's first question, labeled as a transcript, never into its
                 // system message: text Copilot quoted from a tool never gains a system message's weight (ADR 0032).
                 const earlier = recap(turnsRef.current.slice(0, -2));
-                const systemMessage = buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar, actions: true });
+                const systemMessage = buildSystemMessage({ estate: settings.estate, resourceGroup: settings.resourceGroup, liveUnavailable: live ?? undefined, rca, sidecar, actions: true, log });
                 const conn = new ChatConnection(relay.chatUrl(), handleEvent);
                 try {
-                    await conn.open({ token: accessToken, systemMessage, tools: toolSpecs({ estate: settings.estate && !live, rca, actions: true }) });
+                    await conn.open({ token: accessToken, systemMessage, tools: toolSpecs({ estate: settings.estate && !live, rca, actions: true, log }) });
                 } catch (err) {
                     // Nothing of a failed start stays open: no socket and no pings.
                     conn.close();

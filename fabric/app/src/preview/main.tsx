@@ -1,6 +1,6 @@
 // The local preview: the app with made-up history and no Fabric sign-in, for development and screenshots
 // (npm run dev:sample opens /preview.html). Query parameters: theme=light|dark|contrast, copilot=open, manage=operator|viewer|running,
-// empty=1 (no history: the first-run state), live=off (no live estate source). Vite builds only index.html, so none of
+// empty=1 (no history: the first-run state), live=off (no live estate source), log=off (no incident log). Vite builds only index.html, so none of
 // this ships in the app.
 
 import { createRoot } from "react-dom/client";
@@ -12,11 +12,13 @@ import { setLiveEstateReader } from "../data/live-estate";
 import { createSourceClient, type DataSource } from "../data/query-client";
 import { QueryClientContext } from "../data/use-query";
 import { AuthContext, type AuthContextValue } from "../hooks/auth.context";
+import { setIncidentLogApi } from "../lib/incident-log-client";
 import type { AppRuntime } from "../lib/runtime-config";
 import { isThemeChoice } from "../theme/fluent";
 import { AppThemeProvider } from "../theme/AppThemeProvider";
 import { sampleRows } from "./sample-data";
 import { sampleLiveReader } from "./sample-live";
+import { sampleIncidentLog } from "./sample-log";
 import { sampleRcaRows } from "./sample-rca";
 
 import "../styles/app.css";
@@ -76,6 +78,8 @@ const manage: ManageAccess =
         : manageParam === "viewer"
           ? { mode: "run", canRun: false, reason: "Only the demo's operators send actions from the app: the deployer and the members of its admin group. A redeploy refreshes the list.", who: "viewer@contoso.example", running: null }
           : MANAGE_READ_ONLY;
+// The incident log (ADR 0032): an operator writes with manage=operator or running, anyone else reads; log=off leaves it out.
+if (params.get("log") !== "off") setIncidentLogApi(sampleIncidentLog({ operator: manage.mode === "run" && manage.canRun }));
 
 createRoot(document.getElementById("root")!).render(
     <AppThemeProvider initialChoice={isThemeChoice(theme) ? theme : undefined}>

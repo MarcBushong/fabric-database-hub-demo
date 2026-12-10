@@ -7,8 +7,10 @@ import { createSourceClient, describeFailure, QueryFailure, type DataSource } fr
 import { retryClock } from "@/data/retry";
 import { QueryClientContext } from "@/data/use-query";
 import { AuthContext, type AuthContextValue } from "@/hooks/auth.context";
+import { setIncidentLogApi } from "@/lib/incident-log-client";
 import type { AppRuntime } from "@/lib/runtime-config";
 import { sampleRows } from "@/preview/sample-data";
+import { sampleIncidentLog } from "@/preview/sample-log";
 import { sampleRcaRows } from "@/preview/sample-rca";
 import { AppThemeProvider } from "@/theme/AppThemeProvider";
 
@@ -141,4 +143,46 @@ describe("the app with and without the Incident RCA's tables (ADR 0031)", () => 
         expect(screen.queryByText("The history couldn't be read")).toBeNull();
         expect(within(nav).getByRole("button", { name: /Root cause/ })).toBeInTheDocument();
     }, 20000);
+});
+
+// ADR 0032: Log it, for an operator, on an incident the blind detector found, filled in from what it found only; and the
+// entry that names it, on the same page.
+describe("Root cause and the incident log", () => {
+    afterEach(() => setIncidentLogApi(null));
+
+    it("offers an operator Log it on a detected incident, filled in from what the detector found, then says it's in the log", async () => {
+        const sample = sampleIncidentLog({ operator: true });
+        const api = { ...sample, write: vi.fn(sample.write) };
+        setIncidentLogApi(api);
+        renderApp("#/rca", true);
+        const logIt = await screen.findByRole("button", { name: "Log it" }, { timeout: 40000 });
+        const title = screen.getAllByRole("heading", { level: 1 }).map((h) => h.textContent ?? "").find((t) => /^T\d/.test(t));
+        expect(title).toMatch(/^T\d(-replica)?: /);
+        fireEvent.click(logIt);
+        const dialog = await screen.findByRole("dialog", { name: "Log this incident" });
+        expect(within(dialog).getByRole("textbox", { name: /Title/ })).toHaveValue(title);
+        fireEvent.click(within(dialog).getByRole("button", { name: "Create the entry" }));
+        await waitFor(() => expect(api.write).toHaveBeenCalledTimes(1));
+        const sent = api.write.mock.calls[0][0];
+        // What the detector found, and nothing else: no owner, note, link, or session, and its times to the second.
+        expect(Object.keys(sent)).toEqual(["set"]);
+        expect(Object.keys(sent.set ?? {}).sort()).toEqual(["endedAt", "rcaKey", "startedAt", "status", "targets", "title"].filter((k) => k !== "endedAt" || sent.set?.endedAt !== undefined).sort());
+        expect(sent.set).toMatchObject({ title, status: "open", targets: [title?.split(":")[0]], startedAt: expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{3})?Z$/), rcaKey: expect.stringMatching(/^T\d(-replica)?-[\w-]+-\d{8}T\d{6}Z$/) });
+        expect(await screen.findByRole("button", { name: "In the log: Open" }, { timeout: 20000 })).toBeInTheDocument();
+        expect(screen.queryByRole("button", { name: "Log it" })).toBeNull();
+    }, 90000);
+
+    it("offers a viewer no Log it, and the Incidents page offers it to no one", async () => {
+        setIncidentLogApi(sampleIncidentLog({ operator: false }));
+        renderApp("#/rca", true);
+        expect(await screen.findByRole("heading", { name: "Incidents the detector found" }, { timeout: 40000 })).toBeInTheDocument();
+        await waitFor(() => expect(screen.getAllByRole("heading", { level: 1 }).some((h) => /^T\d/.test(h.textContent ?? ""))).toBe(true), { timeout: 10000 });
+        expect(screen.queryByRole("button", { name: "Log it" })).toBeNull();
+        cleanup();
+        setIncidentLogApi(sampleIncidentLog({ operator: true }));
+        renderApp("#/incidents", true);
+        expect(await screen.findByRole("navigation", { name: "Pages" }, { timeout: 10000 })).toBeInTheDocument();
+        await waitFor(() => expect(screen.getAllByRole("heading", { level: 1 }).length).toBeGreaterThan(0));
+        expect(screen.queryByRole("button", { name: "Log it" })).toBeNull();
+    }, 90000);
 });

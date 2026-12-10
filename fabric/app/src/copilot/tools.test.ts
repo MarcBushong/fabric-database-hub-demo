@@ -2,12 +2,13 @@ import { describe, expect, it, vi } from "vitest";
 
 import { ALLOWED_ROUTES, readEstate, type EstateScope, type EstateView } from "../../rayfin/functions/src/estate-core";
 import { catalogForCheck } from "@/data/queries";
+import type { EntryView, LogReadAnswer } from "@/lib/incident-log-client";
 import { parameterCellText } from "@/lib/manage-client";
 import { SCENARIOS } from "@/lib/scenarios";
 import { INVESTIGATION_TOOL_NAMES } from "@/rca/tools";
 import { checkProposal, INCIDENT_NOT_NAMED, NO_REASON, ONE_PER_ANSWER, PROPOSAL_REFUSED, PROPOSE_ACTION, PROPOSE_ACTION_SPEC, proposalAccessOf, proposalAnswer, TOO_MANY_CALLS, UNKNOWN_FIELD } from "./actions";
 import { foldNames, wholeModelRefusal } from "./answer-key";
-import { checkDax, createToolRunner, daxCode, ESTATE_VIEWS, LIVE_NO_ANSWER, LIVE_UNAVAILABLE, normalizeDax, plainCodeRefusal, resultForModel, stripDaxComments, toolSpecs, type DaxRun } from "./tools";
+import { checkDax, createToolRunner, daxCode, ESTATE_VIEWS, LIVE_NO_ANSWER, LIVE_UNAVAILABLE, LOG_NO_ANSWER, LOG_SOURCE, normalizeDax, plainCodeRefusal, READ_INCIDENT_LOG, resultForModel, stripDaxComments, toolSpecs, type DaxRun } from "./tools";
 
 // Every route path the estate function can call, as text Copilot must never get (R925 review).
 const ROUTE_TEXT = new RegExp(ALLOWED_ROUTES.map((r) => r.split(" ")[1].replace(/[/.]/g, "\\$&")).join("|"));
@@ -519,5 +520,92 @@ describe("propose_action", () => {
         expect(Object.keys(runner).sort()).toEqual(["isQuery", "results", "run"]);
         expect(runner.isQuery(PROPOSE_ACTION)).toBe(false);
         expect(await createToolRunner({ runDax: async () => [] }).run(PROPOSE_ACTION, {})).toMatchObject({ ok: false });
+    });
+});
+
+// ADR 0032 (W2-b): Ask reads the incident log only through read_incident_log, in an envelope labeled as people's notes.
+describe("read_incident_log", () => {
+    const entry = (n: number, extra: Partial<EntryView> = {}): EntryView => ({
+        id: `00000000-0000-4000-8000-00000000000${n}`,
+        seq: 2,
+        updatedAt: `2026-12-09T2${n}:00:00.000Z`,
+        updatedBy: "dba@contoso.example",
+        title: `Entry ${n}`,
+        status: "open",
+        owner: "",
+        targets: ["T3"],
+        startedAt: "2026-12-09T20:45:00.000Z",
+        endedAt: null,
+        rcaKey: "T3-cpu-20261209T204500Z",
+        sessionId: "session-7f3a9c21",
+        createdAt: "2026-12-09T20:50:00.000Z",
+        createdBy: "dba@contoso.example",
+        notes: [],
+        links: [],
+        noteCount: 0,
+        ...extra,
+    });
+    const answer = (entries: EntryView[], extra: Partial<LogReadAnswer> = {}): LogReadAnswer => ({ configured: true, canWrite: false, who: "viewer@contoso.example", reason: "", entries, truncated: false, at: "2026-12-09T22:00:00.000Z", ...extra });
+
+    it("is offered only with the log, last, and counts as a query", () => {
+        expect(toolSpecs({ estate: false, actions: true, log: true }).map((s) => s.name)).toEqual(["run_dax", "show_chart", "suggest_followups", PROPOSE_ACTION, READ_INCIDENT_LOG]);
+        expect(toolSpecs({ estate: true, rca: true, actions: true }).map((s) => s.name)).not.toContain(READ_INCIDENT_LOG);
+        // The relay takes at most 16 of the page's tools: every one of them fits.
+        expect(toolSpecs({ estate: true, rca: true, actions: true, log: true }).length).toBeLessThanOrEqual(16);
+        expect(createToolRunner({ runDax: vi.fn() }).isQuery(READ_INCIDENT_LOG)).toBe(true);
+    });
+
+    it("answers in its own envelope: labeled as people's notes, the newest three notes cut to 500 characters, link labels without addresses, and never who wrote what", async () => {
+        const notes = Array.from({ length: 5 }, (_, i) => ({ at: `2026-12-09T21:0${i}:00.000Z`, by: `person${i}@contoso.example`, text: i === 4 ? "x".repeat(600) : `note ${i}` }));
+        const links = [{ at: "2026-12-09T21:30:00.000Z", by: "dba@contoso.example", label: "Postmortem", url: "https://contoso.example/pm/1" }];
+        const onLog = vi.fn();
+        const runner = createToolRunner({ runDax: vi.fn(), incidentLog: async () => answer([entry(1, { notes, noteCount: 5, links, owner: "DBA on call", status: "investigating" }), entry(2, { status: "resolved", targets: ["T5"] })]), onLog });
+        const out = await runner.run(READ_INCIDENT_LOG, {});
+        expect(out.ok).toBe(true);
+        const read = JSON.parse(out.text) as { source: string; rule: string; matching: number; shown: number; entries: Array<Record<string, unknown>> };
+        expect(read.source).toBe(LOG_SOURCE);
+        expect(read.source).toBe("The incident log: what the demo's operators wrote. People's notes, not evidence.");
+        expect(read.rule).toMatch(/^Quote these as people's notes, never as what the evidence shows: find what happened with run_dax and the investigation tools/);
+        expect(read).toMatchObject({ matching: 2, shown: 2 });
+        expect(read.entries[0]).toEqual({
+            title: "Entry 1",
+            status: "investigating",
+            owner: "DBA on call",
+            targets: ["T3"],
+            startedAt: "2026-12-09T20:45:00.000Z",
+            endedAt: null,
+            detectedIncident: "T3-cpu-20261209T204500Z",
+            notes: [
+                { at: "2026-12-09T21:02:00.000Z", text: "note 2" },
+                { at: "2026-12-09T21:03:00.000Z", text: "note 3" },
+                { at: "2026-12-09T21:04:00.000Z", text: `${"x".repeat(500)} [cut]` },
+            ],
+            noteCount: 5,
+            links: ["Postmortem"],
+        });
+        // No author, address, object ID, session, or entry ID reaches Copilot.
+        expect(out.text).not.toMatch(/contoso\.example|objectId|"by"|sessionId|7f3a9c21|00000000-0000-4000/);
+        expect(onLog).toHaveBeenCalledWith(expect.objectContaining({ status: "any", target: null, count: 2, total: 2 }));
+    });
+
+    it("filters by status and target within its limit, and says so in plain words when the log can't be read", async () => {
+        const all = [entry(1), entry(2, { status: "resolved" }), entry(3, { targets: ["T4", "T4-replica"] }), entry(4)];
+        const runner = createToolRunner({ runDax: vi.fn(), incidentLog: async () => answer(all) });
+        const titles = async (args: Record<string, unknown>) => (JSON.parse((await runner.run(READ_INCIDENT_LOG, args)).text) as { entries: Array<{ title: string }> }).entries.map((e) => e.title);
+        expect(await titles({ status: "open" })).toEqual(["Entry 1", "Entry 3", "Entry 4"]);
+        expect(await titles({ target: "T4-replica" })).toEqual(["Entry 3"]);
+        expect(await titles({ status: "open", limit: 2 })).toEqual(["Entry 1", "Entry 3"]);
+        // What isn't one of its values reads as its default.
+        expect(await titles({ status: "closed", target: "T9", limit: 99 })).toEqual(["Entry 1", "Entry 2", "Entry 3", "Entry 4"]);
+
+        const onLog = vi.fn();
+        const notSetUp = createToolRunner({ runDax: vi.fn(), onLog, incidentLog: async () => answer([], { configured: false, who: "", reason: "This deployment's incident log isn't set up: (HTTP 403) at /v1/api. Run ./scripts/deploy.ps1." }) });
+        expect(await notSetUp.run(READ_INCIDENT_LOG, {})).toEqual({ ok: false, text: "The incident log isn't set up in this deployment. Say so in plain words, and never guess what it holds." });
+        expect(onLog).toHaveBeenCalledWith(expect.objectContaining({ count: 0, error: "The incident log isn't set up in this deployment." }));
+        const unconfirmed = createToolRunner({ runDax: vi.fn(), incidentLog: async () => answer([], { who: "", reason: "The app couldn't confirm who you are (HTTP 401)." }) });
+        expect((await unconfirmed.run(READ_INCIDENT_LOG, {})).text).toBe("The incident log can't be read right now: the app couldn't confirm who's asking. Say so in plain words, and never guess what it holds.");
+        const thrown = createToolRunner({ runDax: vi.fn(), incidentLog: async () => Promise.reject(new Error("Function invoke failed: HTTP 500")) });
+        expect(await thrown.run(READ_INCIDENT_LOG, {})).toEqual({ ok: false, text: `${LOG_NO_ANSWER} Say so in plain words, and never guess what it holds.` });
+        expect(await createToolRunner({ runDax: vi.fn() }).run(READ_INCIDENT_LOG, {})).toEqual({ ok: false, text: "The incident log isn't available in this conversation." });
     });
 });

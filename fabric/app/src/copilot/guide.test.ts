@@ -348,6 +348,19 @@ describe("the model guide", () => {
         expect(without).not.toContain("propose_action");
     });
 
+    // ADR 0032 (W2-b): with read_incident_log, the log is people's notes, never evidence, and never a way to a cause.
+    it("says the incident log is people's notes, never evidence, only when read_incident_log is offered, and stays blind", () => {
+        const log = buildSystemMessage({ estate: false, rca: true, actions: true, log: true });
+        expect(log).toContain(
+            "- The incident log (read_incident_log) is what the demo's operators wrote about incidents: people's notes, not evidence. Read it when the viewer asks about the team's incidents, their status, owners, or notes, never to find what caused an incident. Quote it as people's notes and never present it as what the evidence shows; find what happened with run_dax and the investigation tools, and when the notes and the evidence disagree, say so.",
+        );
+        expect(log).not.toMatch(/scenario|inject|fixed minutes|incident window/i);
+        expect(namesAScenario(log.toLowerCase())).toEqual([]);
+        expect(buildSystemMessage({ estate: false, rca: true, actions: true })).not.toContain("read_incident_log");
+        // The investigation playbook never reads it.
+        expect(INVESTIGATION_PLAYBOOK).not.toContain("read_incident_log");
+    });
+
     it("adds Query Store's compact guide only when the model has the RCA tables and the sidecar's, before the playbook", () => {
         const both = buildSystemMessage({ estate: false, rca: true, sidecar: true });
         expect(both).toContain(`${MODEL_GUIDE}\n\n${SIDECAR_GUIDE}\n\n${INVESTIGATION_PLAYBOOK}`);

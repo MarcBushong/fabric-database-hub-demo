@@ -5,7 +5,7 @@
 import { DEFAULT_RCA_FILTERS, isReadableWindow, RCA_CATEGORY_IDS, RCA_FACET_TARGETS, RCA_GROUPS, RCA_NEWEST_MINUTES, RCA_SEVERITY_IDS, RCA_SORTS, type RcaFilters, type RcaNewest, type RcaWindow } from "../rca/facet-ids";
 import type { DateWindow } from "./dax";
 
-export type PageId = "mission" | "executive" | "overview" | "estate" | "performance" | "incidents" | "rca" | "scoreboard" | "replay" | "game" | "findings" | "readiness" | "trends" | "costs" | "manage" | "links" | "kiosk";
+export type PageId = "mission" | "executive" | "overview" | "estate" | "performance" | "incidents" | "rca" | "log" | "scoreboard" | "replay" | "game" | "findings" | "readiness" | "trends" | "costs" | "manage" | "links" | "kiosk";
 /** The pages in the navigation: every page but the kiosk, which runs without the app's frame. */
 export type NavPageId = Exclude<PageId, "kiosk">;
 export type WindowId = "day" | "7d" | "30d" | "all";
@@ -28,6 +28,7 @@ export interface ViewState {
     window: WindowId;
     /** The target the Estate page drills into, or null for the inventory. */
     target: EstateTarget | null;
+    /** The incident the Incidents and Root cause pages open, or the entry the Incident log opens, by its ID. */
     incident: string | null;
     replay: number | null;
     /** The Findings page's category, or null for all of them. */
@@ -57,6 +58,8 @@ export const PAGES: readonly PageInfo[] = [
     { id: "incidents", label: "Incidents", description: "Timeline, replay, and cause" },
     // Shown only when the history model has the Incident RCA's tables (ADR 0031): AppShell asks the app context.
     { id: "rca", label: "Root cause", description: "Why it happened: the blind investigation of an incident, head blocker first" },
+    // People's notes about each incident, beside the evidence (ADR 0032).
+    { id: "log", label: "Incident log", description: "What the team wrote about each incident: its status, owner, notes, and links" },
     { id: "findings", label: "Findings", description: "Health, security, and optimization" },
     { id: "readiness", label: "Readiness", description: "Is the demo ready" },
     { id: "trends", label: "Trends", description: "History past the telemetry's 7 days" },
@@ -87,6 +90,8 @@ export const DEFAULT_VIEW: ViewState = {
 const PAGE_IDS = new Set<PageId>([...PAGES.map((p) => p.id), "kiosk"]);
 const WINDOW_IDS = new Set<WindowId>(["day", "7d", "30d", "all"]);
 const INCIDENT_KEY = /^[A-Za-z0-9:._-]{1,120}$/;
+/** An incident log entry's ID, as the log's function makes it: a lowercase UUID. */
+const ENTRY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 /** Hashes from the app before 2026-11-18: their pages and their drill-downs. */
 const LEGACY_PAGES: Record<string, Partial<ViewState>> = { postgres: { page: "estate", target: "T4" } };
 
@@ -184,6 +189,7 @@ export function parseHash(hash: string): Partial<ViewState> {
     if (page) out.page = page;
     if (page === "estate" && isEstateTarget(sub)) out.target = sub;
     if ((page === "incidents" || page === "rca") && INCIDENT_KEY.test(sub)) out.incident = sub;
+    if (page === "log" && ENTRY_ID.test(sub)) out.incident = sub;
     if (page === "findings" && (FINDINGS_TABS as readonly string[]).includes(sub)) out.category = sub as FindingsTab;
     const targets = (params.get("t") ?? "").split(",").filter(isFilterTarget);
     if (targets.length > 0) out.targets = FILTER_TARGETS.filter((t) => targets.includes(t));
@@ -208,7 +214,7 @@ export function toHash(state: ViewState): string {
     if (state.window !== DEFAULT_VIEW.window) params.set("w", state.window);
     let path: string = state.page;
     if (state.page === "estate" && state.target) path += `/${encodeURIComponent(state.target)}`;
-    else if ((state.page === "incidents" || state.page === "rca") && state.incident) path += `/${encodeURIComponent(state.incident)}`;
+    else if ((state.page === "incidents" || state.page === "rca" || state.page === "log") && state.incident) path += `/${encodeURIComponent(state.incident)}`;
     else if (state.page === "findings" && state.category) path += `/${state.category}`;
     else if (state.incident) params.set("i", state.incident);
     if (state.session) params.set("s", state.session);

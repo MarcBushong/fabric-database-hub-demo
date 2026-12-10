@@ -76,14 +76,22 @@ export function PlanPicker({ plans, value, onChange, id }: { plans: readonly Pla
     );
 }
 
+/** What the export escaped in people's words (lib/postmortem.ts, markdownText), shown as the words themselves. */
+const unescaped = (text: string) =>
+    text
+        .replace(/\\([\\`*_[\]~:])/g, "$1")
+        .replace(/&lt;/g, "<")
+        .replace(/&gt;/g, ">")
+        .replace(/&amp;/g, "&");
+
 function inline(text: string): ReactNode[] {
-    return text.split(/(\*\*[^*]+\*\*|`[^`]+`)/).map((part, i) =>
-        part.startsWith("**") && part.endsWith("**") ? (
-            <strong key={i}>{part.slice(2, -2)}</strong>
+    return text.split(/(\*\*(?:[^*\\]|\\.)+\*\*|`[^`]+`)/).map((part, i) =>
+        part.startsWith("**") && part.endsWith("**") && part.length > 4 ? (
+            <strong key={i}>{unescaped(part.slice(2, -2))}</strong>
         ) : part.startsWith("`") && part.endsWith("`") && part.length > 1 ? (
             <code key={i}>{part.slice(1, -1)}</code>
         ) : (
-            <Fragment key={i}>{part}</Fragment>
+            <Fragment key={i}>{unescaped(part)}</Fragment>
         ),
     );
 }
