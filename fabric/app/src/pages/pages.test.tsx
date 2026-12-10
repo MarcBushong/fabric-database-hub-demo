@@ -115,7 +115,9 @@ describe("Overview", () => {
 
     it("asks Copilot which databases need attention, with the rows and the DAX behind them", async () => {
         const { copilot } = renderWithApp(<OverviewPage />);
-        await screen.findByRole("button", { name: /^T3 · Azure SQL Database/ });
+        // Every target's tile before asking, since Copilot gets the rows the tiles show: T5's comes with its own queries, which
+        // can answer after T3's on a loaded machine (the flake of 2026-12-10).
+        for (const target of ["T1", "T2", "T3", "T4", "T5"]) await screen.findByRole("button", { name: new RegExp(`^${target} · .+: open its details$`) });
         fireEvent.click(screen.getByRole("button", { name: "Which databases need attention this week, and why?" }));
         expect(copilot.ask).toHaveBeenCalledTimes(1);
         const ctx = vi.mocked(copilot.ask).mock.calls[0][0];
