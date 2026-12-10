@@ -8,13 +8,15 @@
 import { runMinutes, validateRequest, type ControlAction, type ControlRequest } from "@/lib/control";
 import { SCENARIOS, SESSION_MINUTES, type ScenarioInfo } from "@/lib/scenarios";
 import type { FilterTarget } from "@/lib/view-state";
+import type { ProposalAccess } from "./proposal-access";
 import type { ToolSpec } from "./relay";
+
+// The parts the app's first load needs, in a module of their own.
+export { PROPOSAL_TTL_MS, proposalAccessOf, readLabelOf, type ActionAccess, type ProposalAccess } from "./proposal-access";
 
 export const PROPOSE_ACTION = "propose_action";
 /** At most this many calls of the tool in one answer, and one card. */
 export const MAX_PROPOSAL_CALLS = 3;
-/** A card stays confirmable for this long, while it's the conversation's latest, in the page where it appeared. */
-export const PROPOSAL_TTL_MS = 15 * 60_000;
 const REASON_MAX = 300;
 const SCENARIO_MAX = 80;
 const ACTIONS: readonly ControlAction[] = ["session", "run", "reset", "stop"];
@@ -44,23 +46,6 @@ export const PROPOSE_ACTION_SPEC: ToolSpec = {
         additionalProperties: false,
     },
 };
-
-/** Whether this viewer can confirm a proposal here, from Manage's answer about them. */
-export type ProposalAccess = "operator" | "viewer" | "copy" | "checking";
-
-/** What the dock knows of Manage when Copilot proposes: the viewer's access, and the control's targets (T5 only while it's on). */
-export interface ActionAccess {
-    access: ProposalAccess;
-    targets?: readonly string[];
-}
-
-/** The viewer's access, from the app's Manage state; without the app's shell (no Manage at all), copy mode. */
-export function proposalAccessOf(manage: { mode: "run" | "copy"; canRun: boolean; checking?: boolean } | null | undefined): ProposalAccess {
-    if (!manage) return "copy";
-    if (manage.checking) return "checking";
-    if (manage.mode === "copy") return "copy";
-    return manage.canRun ? "operator" : "viewer";
-}
 
 // What the tool tells Copilot: fixed sentences, which name no incident, no target list, and no limit of an incident.
 export const PROPOSAL_REFUSED = "Nothing is on screen: the session control can't take that as asked. Tell the viewer they can set it up on Manage, in this app.";
@@ -179,13 +164,4 @@ export function checkProposal(input: unknown, ctx: { viewerText: string; targets
     // A session's minutes and a reset's targets aren't the catalog: their reasons can go back as they are.
     const problem = validateRequest(request, ctx.targets);
     return problem ? { ok: false, text: `Nothing is on screen: ${problem}` } : { ok: true, request, reason };
-}
-
-/** Labels for what a tool reads, for the card's "what Copilot read in this answer before proposing it". */
-export function readLabelOf(tool: string): string | null {
-    if (tool === "run_dax") return "query results from the history";
-    if (tool === "estate_overview") return "Database Hub's live view (resource names and findings)";
-    if (tool === "read_incident_log") return "the incident log (people's notes)";
-    if (/^(find_incidents|triage_window|explain_)/.test(tool)) return "the root-cause evidence (statement text, error messages, and application, host, and login names)";
-    return null;
 }

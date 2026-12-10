@@ -3,7 +3,7 @@
 
 import { createContext, useContext, useEffect } from "react";
 
-import type { ActionAccess, ProposalAccess } from "./actions";
+import type { ActionAccess, ProposalAccess } from "./proposal-access";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
 import type { ChatController } from "./chat-types";
 

@@ -7,7 +7,7 @@ import { useCallback, useContext, useEffect, useMemo, useReducer, useRef, useSta
 import { liveOffNow, onLiveOffChange, useLiveOff } from "@/data/live-estate";
 import { QueryClientContext } from "@/data/use-query";
 import { incidentLogApi, logStateOf } from "@/lib/incident-log-client";
-import { checkProposal, MAX_PROPOSAL_CALLS, ONE_PER_ANSWER, proposalAnswer, readLabelOf, TOO_MANY_CALLS, type ActionAccess } from "./actions";
+import { readLabelOf, type ActionAccess } from "./proposal-access";
 import type { ChatController, ChatState, CopilotPlan, RelayStatus, SignInMode } from "./chat-types";
 import type { AskContext, CopilotAccountState, CopilotApi, CopilotDockState } from "./contract";
 import { clearConversation, contextPrompt, endedWithoutAnswer, loadAskSettings, loadConversation, recap, recapPrompt, reduceConversation, retryPrompt, saveConversation, toMarkdown, type AskSettings, type ConversationAction, type ProposalOutcome } from "./conversation";
@@ -48,9 +48,9 @@ function hash(text: string): string {
     return (h >>> 0).toString(36);
 }
 
-/** The system message (with the model guide) and the page tools, loaded when the first conversation starts rather than with the app. */
+/** The system message (with the model guide), the page tools, and propose_action's checks, loaded when the first conversation starts rather than with the app. */
 function loadChatModules() {
-    return Promise.all([import("./guide"), import("./tools"), import("./investigations")]).catch(() => {
+    return Promise.all([import("./guide"), import("./tools"), import("./investigations"), import("./actions")]).catch(() => {
         throw new Error("The chat's tools didn't load. Reload the page and ask again.");
     });
 }
@@ -387,7 +387,7 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
             const stale = () => conversationNo.current !== no;
             setConnecting(true);
             try {
-                const [{ buildSystemMessage }, { createToolRunner, toolSpecs }, { createInvestigations }] = await loadChatModules();
+                const [{ buildSystemMessage }, { createToolRunner, toolSpecs }, { createInvestigations }, proposals] = await loadChatModules();
                 // The incident log is offered only where this viewer can read it (ADR 0032): one read, shared with its page.
                 const logApi = incidentLogApi();
                 const [rca, log] = await Promise.all([probeRca(), logApi ? logApi.read().then((a) => logStateOf(a) === "ready", () => false) : Promise.resolve(false)]);
@@ -430,14 +430,14 @@ export function CopilotProvider({ children, initialOpen = false, settings: setti
                     propose: (args) => {
                         const turn = answerTurn.current;
                         turn.calls += 1;
-                        if (turn.calls > MAX_PROPOSAL_CALLS) return { ok: false, text: TOO_MANY_CALLS };
-                        if (turn.cards > 0) return { ok: false, text: ONE_PER_ANSWER };
+                        if (turn.calls > proposals.MAX_PROPOSAL_CALLS) return { ok: false, text: proposals.TOO_MANY_CALLS };
+                        if (turn.cards > 0) return { ok: false, text: proposals.ONE_PER_ANSWER };
                         const { access, targets } = actionAccess.current;
-                        const checked = checkProposal(args, { viewerText: turn.viewerText, targets });
+                        const checked = proposals.checkProposal(args, { viewerText: turn.viewerText, targets });
                         if (!checked.ok) return { ok: false, text: checked.text };
                         turn.cards += 1;
                         dispatchHere({ type: "proposal", proposal: { id: newId("p"), request: checked.request, reason: checked.reason, read: [...turn.read], at: Date.now() } });
-                        return { ok: true, text: proposalAnswer(access) };
+                        return { ok: true, text: proposals.proposalAnswer(access) };
                     },
                     // People's notes, labeled by the tool itself; no tool writes the log (ADR 0032).
                     incidentLog: log && logApi ? () => logApi.read() : undefined,

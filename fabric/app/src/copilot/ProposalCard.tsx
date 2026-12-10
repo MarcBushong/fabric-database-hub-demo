@@ -13,7 +13,7 @@ import { copyText } from "@/lib/clipboard";
 import { describeRequest } from "@/lib/control";
 import { useControlRun } from "@/lib/control-run";
 import { parameterCellText, sentParameterLines } from "@/lib/manage-client";
-import { PROPOSAL_TTL_MS, proposalAccessOf } from "./actions";
+import { PROPOSAL_TTL_MS, proposalAccessOf } from "./proposal-access";
 import type { Proposal, ProposalOutcome } from "./conversation";
 
 /** How an operator would send it, for a viewer who can't (the card and Copilot's answer say the same). */

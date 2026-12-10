@@ -2,7 +2,7 @@
 // whole chat: GitHub sign-in (once per browser), the conversation with streamed answers, native charts and
 // tables (ChartView), the DAX or Database Hub source behind every answer, follow-ups, copy, and export.
 
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ComponentType } from "react";
 import {
     Avatar,
     Badge,
@@ -55,11 +55,30 @@ import { GITHUB_DEVICE_PAGE, GITHUB_DEVICE_URL } from "./github-session";
 import { Markdown } from "./markdown";
 import { closeOpenMarks } from "./markdown-blocks";
 import { relayRegion } from "./messages";
-import { ProposalCard } from "./ProposalCard";
+import type { ProposalCard as ProposalCardType } from "./ProposalCard";
 import { startersFor } from "./starters";
 import { useCopilotChat } from "./use-copilot";
 
 import "./copilot-dock.css";
+
+// A proposal's card and Manage's dialog load when Copilot puts one on screen, not with the app's first page (ADR 0032).
+// A card that didn't load says so in its place, rather than taking the app to its error page.
+const ProposalCard = lazy<ComponentType<ComponentProps<typeof ProposalCardType>>>(() =>
+    import("./ProposalCard").then(
+        (m) => ({ default: m.ProposalCard }),
+        () => ({ default: ProposalNotLoaded }),
+    ),
+);
+
+function ProposalNotLoaded() {
+    return (
+        <div role="region" aria-label="Proposed by Copilot (didn't load)">
+            <MessageBar intent="warning">
+                <MessageBarBody>Copilot proposed an action, but its card didn't load, and nothing was sent. Reload the page and ask again.</MessageBarBody>
+            </MessageBar>
+        </div>
+    );
+}
 
 export function CopilotDock({ mode, onModeChange, onClose, headingId }: CopilotDockProps) {
     const chat = useCopilotChat();
@@ -365,7 +384,16 @@ function Answer({ turn, chat, isLast }: { turn: AssistantTurn; chat: ChatControl
             {turn.parts.map((p, i) =>
                 // A proposal is the app's own card, outside the answer's Markdown (ADR 0032).
                 p.type === "proposal" ? (
-                    <ProposalCard key={p.proposal.id} proposal={p.proposal} latest={p.proposal.id === latestProposal} onOutcome={chat.proposalOutcome} />
+                    <Suspense
+                        key={p.proposal.id}
+                        fallback={
+                            <div role="region" aria-label="Proposed by Copilot (loading)" aria-busy="true">
+                                <Spinner size="tiny" label="Loading Copilot's proposal" />
+                            </div>
+                        }
+                    >
+                        <ProposalCard proposal={p.proposal} latest={p.proposal.id === latestProposal} onOutcome={chat.proposalOutcome} />
+                    </Suspense>
                 ) : (
                     <PartView key={`${i}-${showSources}`} part={p} expanded={showSources} streaming={turn.streaming && i === turn.parts.length - 1} />
                 ),

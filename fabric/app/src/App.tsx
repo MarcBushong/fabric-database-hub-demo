@@ -3,7 +3,7 @@ import { MessageBar, MessageBarBody, Spinner, Toast, ToastTitle, Toaster, useId,
 
 import { AppContext, MANAGE_READ_ONLY, type AppContextValue, type ManageAccess, type NotifyIntent } from "./app-context";
 import { manageAccessOf, type ManageApi } from "./lib/manage-client";
-import { proposalAccessOf } from "./copilot/actions";
+import { proposalAccessOf } from "./copilot/proposal-access";
 import type { DataProvenance } from "./copilot/contract";
 import { useReportManageAccess } from "./copilot/use-copilot";
 import { toMeta } from "./data/model";
