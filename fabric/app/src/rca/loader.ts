@@ -4,7 +4,7 @@
 
 import { isMissingInModel, retryHint } from "@/data/retry";
 import { ROW_MAPPERS, toDate, type Get } from "./rows";
-import { emptySidecar, PLAN_LAG_MINUTES, SIDECAR_MAPPERS, SIDECAR_MEMBER, type SidecarEvidence } from "./sidecar";
+import { emptySidecar, PLAN_LAG_MINUTES, SIDECAR_MAPPERS, SIDECAR_MEMBER, withoutCoveredNoReads, type SidecarEvidence } from "./sidecar";
 import { PHASE_1_TABLES, RCA_SPEC, SIDECAR_SPEC, SIDECAR_TABLES, TARGET_KEY, type RcaTableKey, type SidecarTableKey, type TableSpec } from "./spec";
 import { emptyEvidence, type Evidence, type RcaTarget } from "./types";
 
@@ -276,5 +276,7 @@ export async function loadSidecar(runDax: RunDax, from: Date, to: Date, targets:
     }
     if (failed.length > 0) throw new RcaReadError(failed);
     sidecar.missing.sort();
+    // A no-read row over minutes its target's reads covered, from a history saved before the runner's fix of 2026-12-10.
+    sidecar.coverage = withoutCoveredNoReads(sidecar.coverage);
     return sidecar;
 }

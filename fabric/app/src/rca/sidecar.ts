@@ -451,6 +451,46 @@ export function decodeSidecar(value: unknown): { documentId: string; sessionId: 
     return { documentId: value.documentId, sessionId: value.sessionId, from: new Date(value.windowStartUtc), to: new Date(value.windowEndUtc), sidecar };
 }
 
+/** The runner's line on a coverage row with no Query Store read of its own (SidecarReducer.NoReadGap). */
+export const NO_READ_GAP = "No Query Store read of this target is recorded in this window.";
+
+/** What's left of a no-read row under a second long is its times' rounding (the runner ends one a millisecond past its last row), not minutes. */
+const NO_READ_SLIVER_MS = 1000;
+
+/** The runner's no-read row: no state, capture mode, interval, intervals read, or source, no backfill, and its line among its gaps (with the budget's cut lines, maybe). */
+const isNoRead = (c: QueryCoverage) => !c.state && !c.captureMode && c.intervalMinutes === undefined && !c.readFrom && !c.readTo && c.sources.length === 0 && !c.backfill && c.gaps.includes(NO_READ_GAP);
+
+/** A coverage row that read Query Store: its state, or the intervals it read. */
+const hasRead = (c: QueryCoverage) => !!c.state || !!c.captureMode || (!!c.readFrom && !!c.readTo);
+
+/**
+ * The coverage rows with each no-read row's line kept only where it holds. A history saved before the runner's fix of
+ * 2026-12-10 (48dde7e5) can hold a target's no-read row over a sidecar's whole window, which other targets' reads set,
+ * over minutes the target's own reads, in its other rows, covered: the rehearsal at d715e90f had T4's no-read rows from
+ * 10:17 to 10:32:36 and 10:47 to 11:03:57 UTC inside its reads' windows. Each no-read row keeps only the minutes no row of
+ * its target with a read covers, so it's trimmed, split, or dropped; one over minutes nothing read, a real gap, stays as it
+ * is. Applied once, where the history's rows load (loader.ts's loadSidecar), so every reader of the coverage has it.
+ */
+export function withoutCoveredNoReads(coverage: readonly QueryCoverage[]): QueryCoverage[] {
+    const out: QueryCoverage[] = [];
+    for (const c of coverage) {
+        const reads = isNoRead(c) ? coverage.filter((r) => r.target === c.target && hasRead(r) && r.from.getTime() < c.to.getTime() && r.to.getTime() > c.from.getTime()) : [];
+        if (reads.length === 0) {
+            out.push(c);
+            continue;
+        }
+        const end = c.to.getTime();
+        let start = c.from.getTime();
+        for (const r of reads.sort((a, b) => a.from.getTime() - b.from.getTime())) {
+            if (r.from.getTime() - start >= NO_READ_SLIVER_MS) out.push({ ...c, from: new Date(start), to: new Date(Math.min(r.from.getTime(), end)) });
+            start = Math.max(start, r.to.getTime());
+            if (start >= end) break;
+        }
+        if (end - start >= NO_READ_SLIVER_MS) out.push({ ...c, from: new Date(start), to: new Date(end) });
+    }
+    return out;
+}
+
 /** Several sidecars' rows, merged in time order: a session's sidecars, or both hosts'. */
 export function mergeSidecars(parts: readonly SidecarEvidence[]): SidecarEvidence {
     const merged = emptySidecar();

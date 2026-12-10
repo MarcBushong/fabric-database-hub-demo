@@ -222,7 +222,8 @@ What the observer captures beyond the evidence document, in documents of their o
   - Query Store off or read-only, a permission (the gap names the grant that fixes it: for example RCA-PG-17's `pg_read_all_stats` on T4's primary, the only server it reads; or RCA-AZ-04's server role), a timeout, an expired pending range, the sidecar's budget;
   - a session's sidecars past their budget when a span is bound to it, with nothing cut ([Limits](#limits));
   - on a Burstable T4: Query Store is off, as Learn advises there;
-  - on T2's kept PaygWizard guest: not captured, because its runner identity has no `VIEW DATABASE STATE`, with `RCA.CAPTURE.T2`'s fix.
+  - on T2's kept PaygWizard guest: not captured, because its runner identity has no `VIEW DATABASE STATE`, with `RCA.CAPTURE.T2`'s fix;
+  - in a history saved before 2026-12-10, the reducer's row that says no read is recorded ("No Query Store read of this target is recorded in this window.", with no state, read, or source of its own) can lie over minutes the target's other rows read ([the hold](#the-sidecar), above). The app keeps its line only for the minutes that no row of that target with a read covers: as it loads the rows (`withoutCoveredNoReads`), such a row is trimmed, split, or dropped, so every reader of the coverage has it, and a row over minutes nothing read stays as it is.
 
 ### Pending publication
 

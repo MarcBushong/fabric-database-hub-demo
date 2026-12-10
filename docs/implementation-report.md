@@ -11285,6 +11285,33 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** None found: S2's `Throttled` rows reach the lens through the same `Outcome` column. Until S2's change lands, the history has none.
 
+#### (i) No "No Query Store read" over minutes a target's reads covered
+
+**Why.** S1's report and the coordinator's go (2026-12-10). Runners before 48dde7e5 could write a coverage row that says "No Query Store read of this target is recorded in this window." over a sidecar's whole window, which other targets' reads set. At the rehearsal at d715e90f, T4 had two such rows, 10:17 to 10:32:36 and 10:47 to 11:03:57 UTC, inside its reads' windows from 10:00:45 to 11:28:07. The runner no longer writes them, but histories saved before keep them, the owner's included. In the app, `coverageGapLines` lifted the line into `explain_queries`' notCaptured and the holders' gaps, and `analyzeQueries`' last state could be that row.
+
+**Work summary.**
+
+- **The rule** (`withoutCoveredNoReads`, `fabric/app/src/rca/sidecar.ts`): a no-read row has no state, capture mode, interval, intervals read, or source of its own, no backfill, and the line among its gaps. It keeps only the minutes that no coverage row of its target with a read (a state, or the intervals read) covers. So it's trimmed, split, or dropped, and what's left under a second, its times' rounding, goes too. A no-read row with nothing covering it stays exactly as it was.
+- **Once, in the data layer:** `loadSidecar` (`src/rca/loader.ts`) applies it to every load, the one path through which Root cause, `explain_queries`, the holders' tool, the postmortem's causes, and the local preview read the coverage. A read row that covers any of the minutes asked about overlaps them, so the load has it; and `coverageGapLines` keeps only the rows that overlap those minutes, so a piece left outside them, where the load may lack a read, says nothing there.
+- **Docs:** rca/README.md (Coverage), the CHANGELOG, and this report.
+
+**Changed files.** `fabric/app/src/rca/sidecar.ts`, `src/rca/loader.ts`, and `src/rca/sidecar.test.ts`; `rca/README.md`; `CHANGELOG.md`; and this report.
+
+**Validation.**
+
+- `sidecar.test.ts`, through the loader as the history's model returns the rows and `explain_queries`:
+  - S1's case: T4's reads from 10:00:45 to 10:27 and 10:27 to 10:57, and a no-read row from 10:17 to 10:32:36. `explain_queries` over 10:17 to 10:32 has no "No Query Store read" line.
+  - A real gap: a read from 10:27 to 10:57 and a no-read row from 10:47 to 11:03:57. Over 10:50 to 10:55 there's no line, and the last state is the read's. Over 10:58 to 11:03 the line holds, as before.
+  - Both fail without the change.
+- `npm run verify` in `fabric/app`: typecheck, lint, 995 of 995 tests in 52 files (the 2 new ones included), and the build. The main chunk's size warning predates this.
+- Pester: `tests/unit/Rca.Contract.Tests.ps1` and `tests/unit/Repo.NeutralWording.Tests.ps1`, 91 passed, 0 failed, with no Azure call. Repo.Conventions' relative links and heading fragments, rca/README.md's `#the-sidecar` included: 2 passed.
+- markdownlint-cli2 0.23.3 on the three Markdown files: 0 issues. gitleaks 8.30.1 on the commit: no leaks.
+
+**Risks.**
+
+- The rule reads a read row's minutes as its own window, as the runner's rows do, so a row that read Query Store's intervals past its window trims nothing beyond it. Where nothing in the window read, the line stays: a real gap.
+- `run_dax` reads the table as it is, so a raw query still sees the old rows.
+
 ### Feature Enhancements 2, S4: Ask proposes, an operator confirms; and the incident log (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S4's part: Wave 2's W2-a (Ask, the Insights app's Copilot chat, proposes one of the session control's actions, and an operator confirms it) and W2-b (an incident log with write-back), designed first in [ADR 0032](adr/0032-copilot-actions-and-incident-log.md), with its threat model, reviewed once for security, built after the coordinator's go, and reviewed once more for security before landing, on `feature-enhancements-2`, each layer in a commit of its own.

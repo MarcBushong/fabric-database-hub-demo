@@ -1,7 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryFailure } from "@/data/query-client";
+import { EXPLAIN_QUERIES, explainQueries } from "./explain-queries";
 import { loadSidecar, PLAN_LAG_MINUTES, PLAN_QUERY_IDS, planDaxQueries, rcaDax, RcaReadError, sidecarDax, tableDax, type DaxLog } from "./loader";
-import { decodeSidecar, emptySidecar, latestReads, parseExact, SidecarFormatError, toId, type QueryStat, type QueryWait, type SidecarEvidence } from "./sidecar";
+import { decodeSidecar, emptySidecar, latestReads, NO_READ_GAP, parseExact, SidecarFormatError, toId, type QueryCoverage, type QueryStat, type QueryWait, type SidecarEvidence } from "./sidecar";
 import { RCA_SPEC, SIDECAR_SPEC, SIDECAR_TABLES, type SidecarTableKey } from "./spec";
 import { fixtureSidecar, namesAScenario, readContract, readContractExact, SIDECAR_FIXTURES } from "./testdata/contract";
 
@@ -164,6 +165,47 @@ function asModelRows(sidecar: SidecarEvidence, key: SidecarTableKey): Array<Reco
         return out;
     });
 }
+
+// S1's report, 2026-12-10: a history saved before the runner's fix (48dde7e5) can hold T4's no-read coverage row over
+// minutes T4's own reads covered (the rehearsal at d715e90f). The loader keeps the row's line only where nothing read, so
+// explain_queries, who held the connections, Root cause, and the postmortem all have it.
+describe("a no-read coverage row from a history saved before the runner's fix of 2026-12-10", () => {
+    const dec = (hms: string) => new Date(`2026-12-10T${hms}Z`);
+    const readRow = (from: string, to: string): QueryCoverage => ({ target: "T4", from: dec(from), to: dec(to), state: "top", intervalMinutes: 5, readFrom: dec(from), readTo: dec(to), backfill: false, sources: ["RCA-PG-10"], gaps: [] });
+    const noRead = (from: string, to: string): QueryCoverage => ({ target: "T4", from: dec(from), to: dec(to), backfill: false, sources: [], gaps: [NO_READ_GAP] });
+    /** explain_queries on T4's minutes, with the rows through the loader as the history's model returns them. */
+    async function explainT4(coverage: QueryCoverage[], from: string, to: string) {
+        const rows = { ...emptySidecar(), coverage };
+        const engine = async (query: string) => (query.includes("'RCA Query Coverage',") ? asModelRows(rows, "queryCoverage") : []);
+        return explainQueries({
+            args: { target: "T4", rankBy: "cpu" },
+            from: dec(from),
+            to: dec(to),
+            base: { tool: EXPLAIN_QUERIES, version: 1, window: { fromUtc: dec(from).toISOString(), toUtc: dec(to).toISOString() }, targets: ["T4"], episodes: [], findings: [], rootCause: null, recommendations: [], nextSteps: [], notCaptured: [] },
+            sidecar: (f, t, targets, tables) => loadSidecar(engine, f, t, targets, { tables }),
+            episodes: [],
+            resource: [],
+            now: dec("12:00:00"),
+        });
+    }
+    const noReadLines = (r: { notCaptured: string[] }) => r.notCaptured.filter((line) => line.includes(NO_READ_GAP));
+
+    it("says no read nowhere T4's reads covered: the rehearsal's rows, 10:17 to 10:32:36 inside reads from 10:00:45 to 10:57", async () => {
+        const r = await explainT4([readRow("10:00:45", "10:27:00"), noRead("10:17:00", "10:32:36"), readRow("10:27:00", "10:57:00")], "10:17:00", "10:32:00");
+        expect(noReadLines(r)).toEqual([]);
+        expect(r.details.state).toMatchObject({ state: "top" });
+    });
+
+    it("keeps a real gap: only the minutes no read covers keep the line, and the last state is a read's", async () => {
+        const rows = [readRow("10:27:00", "10:57:00"), noRead("10:47:00", "11:03:57")];
+        // The read covers 10:47 to 10:57: no line there, and the read's state is the last one, never the no-read row's.
+        const covered = await explainT4(rows, "10:50:00", "10:55:00");
+        expect(noReadLines(covered)).toEqual([]);
+        expect(covered.details.state).toMatchObject({ state: "top", gaps: [] });
+        // From 10:57 nothing read: the line holds there, as before.
+        expect(noReadLines(await explainT4(rows, "10:58:00", "11:03:00"))).toEqual([`T4: ${NO_READ_GAP}`]);
+    });
+});
 
 describe("the sidecar's DAX loader", () => {
     it("leaves Phase 1's queries as they were", () => {
