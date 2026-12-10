@@ -11165,6 +11165,56 @@ Run all's path, through the runbook, isn't part of it.
 - The sends again run in the wait's loop, one VM after another: one that takes its 60 seconds delays the other VM's next read by as much, inside the bound.
 - **Live proof (Final tests):** a cold `start-demo.ps1`, and a `deploy.ps1` that starts stopped VMs. `START.INTERIM_*` and `DEPLOY.INTERIM_*` are **Pass**; when `sqlvm01`'s first send isn't confirmed, as in the rehearsal, the console shows the read before the send again, the **Pass** says so with its `requests`, the StartVms row says so, and neither run is longer than its bound.
 
+#### (n) Microsoft.Bcl.Cryptography 10.0.16, and .NET 10.0.16 (2026-12-10)
+
+**Why.** CI run 48620266902, at 7fab12a4, failed the workload generator's restore on both OSes: "error NU1903: Warning As Error: Package 'Microsoft.Bcl.Cryptography' 10.0.15 has a known high severity vulnerability", [GHSA-jhxf-6qff-p2jg](https://github.com/advisories/GHSA-jhxf-6qff-p2jg).
+
+- **The advisory:** CVE-2026-128145, a .NET denial of service, published 2026-12-10 at 01:42 UTC. It covers Microsoft.Bcl.Cryptography, System.Text.Json, and System.Formats.Cbor 10.0.15 and earlier, and the 10.0.15 runtime. The fix is 10.0.16, from .NET's 2026-12-08 security release (23 CVEs), which ships SDK 10.0.405 (and 10.0.116).
+- **Who it reaches:**
+  - Microsoft.Data.SqlClient 8.0.0 and its Azure extension bring Microsoft.Bcl.Cryptography into the runner. `workload-generator/Directory.Build.props` treats warnings as errors.
+  - So `deploy.ps1`'s publish of the runner, which restores with NuGet's audit on, fails the same way.
+  - `main` has the same pins, so its deploys that build the runner fail today too.
+  - System.Text.Json and System.Formats.Cbor aren't in the runner's graph.
+
+**Work summary,** in two commits, as the coordinator asked:
+
+- **Commit A** (d938f9c0): only the transitive pin, `Microsoft.Bcl.Cryptography` 10.0.16 in `workload-generator/Directory.Packages.props`, and the two lock files, regenerated with `dotnet restore --force-evaluate` (SDK 10.0.404). The package moves from Transitive 10.0.15 to CentralTransitive 10.0.16, and nothing else in either lock file changes. `main`'s pins and lock files are identical, so the commit applies to `main` as it is, as a hotfix if the owner wants one; nothing went to `main`.
+- **Commit B:** the .NET pins moved to the 10.0.16 release, by `config/versions.json`'s own procedure:
+  - `tools.dotnetSdk`, `workload-generator/global.json`, and the dev container: 10.0.405.
+  - `dotnetSdkInstall`: SDK 10.0.405's `win-x64` and `win-arm64` zips, their URLs, sizes (303,609,984 and 293,823,643 bytes), and SHA-512s from the release metadata (`release-metadata/10.0/releases.json`), each confirmed by downloading the zip and hashing it.
+  - `dotnetRuntime`: `dotnet-runtime-10.0.16-win-x64.zip`, 36,983,775 bytes, its SHA-512 the same way, and `sdkVersion` 10.0.405.
+  - The nine other packages the lock files held at 10.0.15, all of which 10.0.16 shipped (the corporate feed serves each), pinned at 10.0.16 as transitive pins: System.Security.Cryptography.Pkcs (its pin moves), Microsoft.Extensions.Caching.Abstractions, Microsoft.Extensions.Caching.Memory, Microsoft.Extensions.Options, Microsoft.Extensions.Primitives, System.Configuration.ConfigurationManager, System.Diagnostics.EventLog, System.Security.Cryptography.ProtectedData, and System.Threading.RateLimiting. Those at 10.0.10 stay.
+  - The lock files were regenerated with SDK 10.0.405: exactly those nine move, and no 10.0.15 is left.
+- **What an update does:** `./scripts/deploy.ps1` installs the .NET SDK 10.0.405 for the user when the `dotnet` it finds doesn't have one that `global.json` accepts (`Initialize-DemoDotNetSdk`; on Windows, about 290 MB into `%LOCALAPPDATA%\DbHubDemo\dotnet\10.0.405`, with no administrator rights and no change to `PATH`). It then publishes the runner again, since the runner's source hash includes the SDK's version and the lock files. It sends the VMs the bootstrap bundle, whose manifest carries the runtime pin: each VM's `WorkloadRunner` step finds that its runtime's marker (version and SHA-512) differs, downloads the 10.0.16 zip, checks its SHA-512, and replaces its runtime (`vm/bootstrap/lib/Workload.ps1`).
+- **Docs:** the CHANGELOG's new Security section, with what an update does; ADR 0010's pin history; `config/versions.json`'s notes; and this report.
+
+**Changed files.**
+
+- **Commit A:** `workload-generator/Directory.Packages.props`, `workload-generator/src/ContosoCare.Workload/packages.lock.json`, `workload-generator/tests/ContosoCare.Workload.Tests/packages.lock.json`.
+- **Commit B:** those three again, plus `config/versions.json`, `workload-generator/global.json`, `.devcontainer/devcontainer.json`, `docs/adr/0010-workload-generator-technology.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure. This PC reaches NuGet only through the corporate feed, `packagefeedproxy.microsoft.io`, whose service index has `VulnerabilityInfo/6.7.0`, so NuGet's audit runs here as in CI.
+
+- **The failure, reproduced:** HEAD's sources (7fab12a4), `dotnet restore --locked-mode --force` with SDK 10.0.404: `NU1903` on Microsoft.Bcl.Cryptography 10.0.15, in both projects, as in CI.
+- **Commit A,** SDK 10.0.404:
+  - the same restore passes;
+  - `deploy.ps1`'s publish (`dotnet publish` for win-x64, Release, framework-dependent, `-p:RestoreLockedMode=true -p:DebugType=none`) passes with no NU warning and ships Microsoft.Bcl.Cryptography file version 10.0.1626;
+  - the build has 0 warnings;
+  - `dotnet test`: 1,169 passed, 30 skipped.
+- **Commit B,** SDK 10.0.405 (the `win-arm64` zip, installed beside 10.0.404 in a local test folder) and runtime 10.0.16:
+  - `dotnet restore --locked-mode --force -p:NuGetAudit=true -p:NuGetAuditMode=all` passes with no NU warning;
+  - `dotnet list package --vulnerable --include-transitive`: no vulnerable packages in either project;
+  - `deploy.ps1`'s publish passes with no warning: every pinned package's DLL is file version 10.0.1626, the runtimeconfig still asks for Microsoft.NETCore.App 10.0.0, and there are 46 files and no program database;
+  - the build has 0 warnings;
+  - `dotnet test`: 1,169 passed, 30 skipped.
+- **The Pester suites that read the pins,** in strict mode with no Azure CLI call reached: `DbHubDemo.DotNetSdk`, `DbHubDemo.FirstRun`, `DbHubDemo.Preflight`, `DbHubDemo.Workload`, `Repo.Conventions`, `Vm.Workload`, `Vm.WorkloadSteps`, `Vm.StateMachine`, `DbHubDemo.Bundle`, and `Vm.Compatibility`: results in the landing commit's message.
+
+**Risks.**
+
+- The first update on a PC whose `dotnet` has no SDK 10.0.405 or later downloads about 290 MB before it builds the runner, as each earlier SDK update did.
+- More advisories from the 2026-12-08 release may follow. The runner's packages from it are all at 10.0.16, and the runtime with them.
+- **Live proof (Final tests):** CI's restore and tests pass at the final SHA. On the owner's update, `DEPLOY.DOTNETSDK` installs SDK 10.0.405, or finds one, the runner is published again, and each VM's runtime is 10.0.16 (its `.runtime.json` marker under `C:\ProgramData\DbHubDemo\dotnet`), with the workload checks passing.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

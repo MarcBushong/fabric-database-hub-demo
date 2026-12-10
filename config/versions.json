@@ -8,7 +8,7 @@
     "psrule": "2.9.0",
     "psruleRulesAzure": "1.47.0",
     "bicep": "0.47.16",
-    "dotnetSdk": "10.0.404",
+    "dotnetSdk": "10.0.405",
     "markdownlintCli2": "0.23.3",
     "gitleaks": "8.30.1",
     "actionlint": "1.7.12",
@@ -422,34 +422,34 @@
     }
   },
   "dotnetRuntime": {
-    "note": "The .NET runtime that runs the framework-dependent workload runner on the VMs (ADR 0010, Phase 6 decision): the win-x64 zip, not the installer. It matches tools.dotnetSdk (a Pester test checks sdkVersion). 'sha512' is the hash Microsoft publishes in the release metadata (releaseMetadata), checked on 2026-12-05 by downloading the zip and hashing it (10.0.15, the runtime of SDK 10.0.404, from the 2026-11-10 security release; before it, 10.0.14 with SDK 10.0.403, checked on 2026-11-09, and 10.0.13 with SDK 10.0.402, checked on 2026-10-20). The VM verifies it before it extracts it to C:\\ProgramData\\DbHubDemo\\dotnet (Phase 11). Update it with the SDK: pick the release whose sdks list contains tools.dotnetSdk, then its runtime file dotnet-runtime-win-x64.zip.",
-    "version": "10.0.15",
-    "sdkVersion": "10.0.404",
+    "note": "The .NET runtime that runs the framework-dependent workload runner on the VMs (ADR 0010, Phase 6 decision): the win-x64 zip, not the installer. It matches tools.dotnetSdk (a Pester test checks sdkVersion). 'sha512' is the hash Microsoft publishes in the release metadata (releaseMetadata), checked on 2026-12-10 by downloading the zip and hashing it (10.0.16, the runtime of SDK 10.0.405, from the 2026-12-08 security release, 23 CVEs, among them CVE-2026-128145, which also covers Microsoft.Bcl.Cryptography 10.0.15 in the runner's packages; before it, 10.0.15 with SDK 10.0.404, checked on 2026-12-05, 10.0.14 with SDK 10.0.403, checked on 2026-11-09, and 10.0.13 with SDK 10.0.402, checked on 2026-10-20). The VM verifies it before it extracts it to C:\\ProgramData\\DbHubDemo\\dotnet (Phase 11). Update it with the SDK: pick the release whose sdks list contains tools.dotnetSdk, then its runtime file dotnet-runtime-win-x64.zip.",
+    "version": "10.0.16",
+    "sdkVersion": "10.0.405",
     "rid": "win-x64",
-    "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.15/dotnet-runtime-10.0.15-win-x64.zip",
-    "fileName": "dotnet-runtime-10.0.15-win-x64.zip",
-    "sizeBytes": 36980907,
-    "sha512": "06f0bedd59ae4ac722ada805a6d6bbf605bcdc790c71f59b7003878072902b5cde5dec8c40c0baa81192660d4748e9d79afdbdcb0c0ea9d6b821d0a044c4c6dd",
+    "url": "https://builds.dotnet.microsoft.com/dotnet/Runtime/10.0.16/dotnet-runtime-10.0.16-win-x64.zip",
+    "fileName": "dotnet-runtime-10.0.16-win-x64.zip",
+    "sizeBytes": 36983775,
+    "sha512": "49d59abed15d08c1369a9b8b4441dc472ef95a915d38c0c1090d0b2d6b5fa9e430cf4e6a410629afeab54dac4b3b0d102ebcdc07ae3930f5954dcf8fe0c30858",
     "releaseMetadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
-    "verifiedOn": "2026-12-05"
+    "verifiedOn": "2026-12-10"
   },
   "dotnetSdkInstall": {
-    "note": "The .NET SDK that deploy.ps1 installs for the user when no dotnet it finds has one that workload-generator/global.json accepts (2026-11-09, the owner's decision): Microsoft's SDK zip for Windows, never the installer, into %LOCALAPPDATA%\\DbHubDemo\\dotnet\\<version>, with no administrator rights and no change to PATH (Initialize-DemoDotNetSdk). 'version' matches tools.dotnetSdk and global.json (a Pester test checks). Each file's 'sha512' is the hash Microsoft publishes in the release metadata (releaseMetadata), checked on 2026-12-05, and also by downloading both zips and hashing them (win-arm64's through deploy.ps1's own install on an ARM64 PC); 'sizeBytes' is the zip's size, which deploy.ps1 shows before it downloads. deploy.ps1 checks the SHA-512, then dotnet.exe's Authenticode signature, then 'dotnet --version' in workload-generator, before it uses the SDK. Update it with the SDK: from the release whose sdks list contains tools.dotnetSdk, that SDK's files dotnet-sdk-win-x64.zip and dotnet-sdk-win-arm64.zip.",
-    "version": "10.0.404",
+    "note": "The .NET SDK that deploy.ps1 installs for the user when no dotnet it finds has one that workload-generator/global.json accepts (2026-11-09, the owner's decision): Microsoft's SDK zip for Windows, never the installer, into %LOCALAPPDATA%\\DbHubDemo\\dotnet\\<version>, with no administrator rights and no change to PATH (Initialize-DemoDotNetSdk). 'version' matches tools.dotnetSdk and global.json (a Pester test checks). Each file's 'sha512' is the hash Microsoft publishes in the release metadata (releaseMetadata), checked on 2026-12-10, and also by downloading both zips and hashing them; 'sizeBytes' is the zip's size, which deploy.ps1 shows before it downloads. deploy.ps1 checks the SHA-512, then dotnet.exe's Authenticode signature, then 'dotnet --version' in workload-generator, before it uses the SDK. Update it with the SDK: from the release whose sdks list contains tools.dotnetSdk, that SDK's files dotnet-sdk-win-x64.zip and dotnet-sdk-win-arm64.zip.",
+    "version": "10.0.405",
     "releaseMetadata": "https://builds.dotnet.microsoft.com/dotnet/release-metadata/10.0/releases.json",
-    "verifiedOn": "2026-12-05",
+    "verifiedOn": "2026-12-10",
     "files": {
       "win-x64": {
-        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-x64.zip",
-        "fileName": "dotnet-sdk-10.0.404-win-x64.zip",
-        "sizeBytes": 303618098,
-        "sha512": "330ddd2665b43cd2e428216a0d8ea1ac7bb19b5434fdc530e62010dc3b52823a620bf95489d628e1ed6f5122401793ee4887cca4a019122361a1231497f632ee"
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-x64.zip",
+        "fileName": "dotnet-sdk-10.0.405-win-x64.zip",
+        "sizeBytes": 303609984,
+        "sha512": "0f6f74b00a3a610520f722ae54ef00fdd5039df797eae23f42ed705a0d7d156759ca4aedbf888f5039d60d75e9a547e330e03e3f73a567a06c519fb09237c282"
       },
       "win-arm64": {
-        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.404/dotnet-sdk-10.0.404-win-arm64.zip",
-        "fileName": "dotnet-sdk-10.0.404-win-arm64.zip",
-        "sizeBytes": 293827291,
-        "sha512": "55c041098c709c898d416eaea9a56ab1d17ee884167b2093a5b3d68935a283d15ea796a880b9cf281baccdab56eae1537fae91627f480a68dec081734f535cf5"
+        "url": "https://builds.dotnet.microsoft.com/dotnet/Sdk/10.0.405/dotnet-sdk-10.0.405-win-arm64.zip",
+        "fileName": "dotnet-sdk-10.0.405-win-arm64.zip",
+        "sizeBytes": 293823643,
+        "sha512": "a96be4113967276934d3824b673339ed64eb1ec5420b101540453b7d47a235597885541de1cd0aba92d6b7ddb287d98681dbc9fa017cf431a66ec7dd20e6b8be"
       }
     }
   },
