@@ -2540,6 +2540,44 @@ print(json.dumps({
         $report.printed | Should -Not -Match 'Azure costs'
     }
 
+    It 'passes a stop''s cost read that Cost Management throttled as Throttled, with the wait it asked, and says so in one line, never a Warning (rehearsal of 2026-12-10)' {
+        if (-not $script:python) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed'
+            return
+        }
+        $filled = Get-FilledNotebook -Zone 'UTC'
+        $driver = Join-Path -Path $TestDrive -ChildPath 'throttled-costs.py'
+        Set-Content -LiteralPath $driver -Encoding utf8NoBOM -Value @'
+import json, sys, types
+sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
+cells = ["".join(cell["source"]) for cell in json.load(open(sys.argv[1], encoding="utf-8"))["cells"] if cell["cell_type"] == "code"]
+ns = {}
+for cell in cells[:3]:
+    exec(cell, ns)
+pointer = {"version": 1, "status": "Throttled", "readAtUtc": "2026-12-10T11:41:30Z", "resourceGroup": "rg-dbhub-demo", "fromDate": "2026-11-09",
+           "toDate": "2026-12-10", "rows": 0, "bundles": [], "sha256": "", "message": "x", "retryAfterSeconds": 58}
+out = {}
+for case, change in (("asked", {}), ("unnamed", {"retryAfterSeconds": None}), ("bogus", {"retryAfterSeconds": True})):
+    text, note = ns["session_costs"]({"sessionId": "c" * 32, "costs": dict(pointer, **change)})
+    out[case] = {"document": json.loads(text) if text else None, "note": note}
+print(json.dumps(out))
+'@
+        $output = & $script:python $driver $filled 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+        $result = ($output | Select-Object -Last 1) | ConvertFrom-Json
+        $read = $result.asked.document.reads[0]
+        $read.outcome | Should -Be 'Throttled'
+        $read.retryAfterSeconds | Should -Be 58
+        $read.resourceGroup | Should -Be 'rg-dbhub-demo'
+        $result.asked.document.sessionId | Should -Be ('c' * 32)
+        $result.asked.note | Should -Be 'Azure costs: Cost Management throttled the stop''s read and asked to wait 58 seconds, past the time the stop gives it, so the next read takes the same days.'
+        foreach ($case in 'unnamed', 'bogus') {
+            $result.$case.document.reads[0].outcome | Should -Be 'Throttled' -Because $case
+            $result.$case.document.reads[0].PSObject.Properties.Name | Should -Not -Contain 'retryAfterSeconds' -Because $case
+            $result.$case.note | Should -Be 'Azure costs: Cost Management throttled the stop''s read, without saying how long to wait, so the next read takes the same days.' -Because $case
+        }
+    }
+
     It 'leaves T5''s ACTIVITIES entry out when T5 isn''t one of the demo''s targets, and lists T5''s beats only until its own end' {
         if (-not $script:python) {
             Set-ItResult -Skipped -Because 'Python 3 is not installed'

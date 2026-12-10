@@ -2188,6 +2188,16 @@ out = io.StringIO()
 with contextlib.redirect_stdout(out):
     quiet["save_azure_costs"]()
 cases["noSpark"] = out.getvalue()
+# A read Cost Management throttled (rehearsal of 2026-12-10): its own outcome, with the wait it asked when that's a number.
+THROTTLED = document("session", [dict(read("rg-dbhub-demo", "2026-12-10T11:41:30Z", "2026-11-09", "2026-12-10", "Throttled"), retryAfterSeconds=58),
+                                 dict(read("rg-dbhub-control", "2026-12-10T11:41:30Z", "2026-11-09", "2026-12-10", "Throttled"), retryAfterSeconds=True)], A)
+throttled, error = ns["parse_azure_costs"](THROTTLED)
+cases["throttled"] = {"error": error, "waits": [item["retry_after"] for item in throttled], "plan": plan(throttled)}
+quiet = notebook(None, THROTTLED, "", A)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    quiet["save_azure_costs"]()
+cases["throttledPrinted"] = out.getvalue()
 print(json.dumps(cases))
 '@
         $output = & $interpreter $script $nb.Path 2>&1
@@ -2266,6 +2276,13 @@ print(json.dumps(cases))
         foreach ($line in @($result['printed']) + $result['noSpark']) {
             $line | Should -Not -Match '/subscriptions/|[0-9a-f]{8}-[0-9a-f]{4}-' -Because 'no ID is ever printed'
         }
+        # A throttled read (rehearsal of 2026-12-10): recorded as Throttled, with no rows and nothing replaced, and said in words.
+        $result['throttled']['error'] | Should -BeNullOrEmpty
+        $result['throttled']['waits'] | Should -Be @(58, $null)
+        @($result['throttled']['plan']['reads'] | ForEach-Object { '{0}={1}/{2}' -f $_['resource_group'], $_['outcome'], $_['cost_rows'] }) | Should -Be @('rg-dbhub-demo=Throttled/0', 'rg-dbhub-control=Throttled/0')
+        $result['throttled']['plan']['replaced'] | Should -HaveCount 0
+        $result['throttledPrinted'] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-demo, read at 2026-12-10 11:41 UTC (session): throttled: Cost Management asked to wait 58 seconds, longer than the read could, so the next read takes these days.'))
+        $result['throttledPrinted'] | Should -Match ([regex]::Escape('Azure costs of rg-dbhub-control, read at 2026-12-10 11:41 UTC (session): throttled by Cost Management, which named no wait, so the next read takes these days.'))
     }
 
     It 'takes the Azure costs and the estimate from parameters, and makes no network call for them (W2-e)' {

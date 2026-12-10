@@ -7,6 +7,14 @@
 
 $script:CostSkippedTypes = @('microsoft.fabric/capacities', 'microsoft.powerbidedicated/capacities')
 $script:CostDocumentBytes = 60000
+# Cost Management throttles the Query API per tenant, scope, and client type (rehearsal of 2026-12-10: the stop's reads); a
+# request without a ClientType header shares one client type's quota with every caller that sends none, as Microsoft's
+# answer on Learn Q&A says, so these reads send their own. The Azure CLI doesn't show a 429's headers, so a read waits as
+# long as the error's text asks, or 15 seconds.
+# https://learn.microsoft.com/azure/cost-management-billing/costs/manage-automation
+# https://learn.microsoft.com/answers/questions/1340993/exception-429-too-many-requests-for-azure-cost-man
+$script:CostClientType = 'DbHubDemo-Scripts'
+$script:CostDefaultWait = 15
 
 function ConvertTo-DemoCostResource {
     <#
@@ -161,6 +169,26 @@ function Get-DemoCostReadFailure {
     return 'Failed'
 }
 
+function Get-DemoCostRetryAfterSecond {
+    <#
+    .SYNOPSIS
+    How long a 429's error text asks to wait, in whole seconds ("retry after 58 seconds"), or -1 when it says no number.
+    The Azure CLI shows the answer's body, not its Retry-After or x-ms-ratelimit-*-retry-after headers. Internal and pure.
+    #>
+    [CmdletBinding()]
+    [OutputType([int])]
+    param(
+        [AllowEmptyString()]
+        [string] $ErrorText = ''
+    )
+
+    $match = [regex]::Match($ErrorText, '(?i)retry\s+after\s+([0-9]{1,5})\s*(?:s\b|sec|second)')
+    if (-not $match.Success) {
+        return -1
+    }
+    return [System.Math]::Max(1, [int]$match.Groups[1].Value)
+}
+
 function Get-DemoAzureCostRead {
     <#
     .SYNOPSIS
@@ -168,13 +196,18 @@ function Get-DemoAzureCostRead {
     Read-DbHubAzureCost writes (W2-e, 2026-12-09; ADR 0030's amendment, section 3). Internal.
 
     .DESCRIPTION
-    One read per resource group of the demo's: its own, rg-<prefix>-control, and rg-<prefix>-golden; one that doesn't
-    exist is left out. Each is Cost Management's Query API (Query - Usage) at the resource group, ActualCost, daily, from
-    midnight UTC 31 days before today until now, grouped by ResourceId and ServiceName, with Cost and CostUSD (PreTaxCost
-    when the offer answers 400 to them), at most 5 pages, through Invoke-DemoAz's az rest pinned to the configured
-    subscription, with the body in a private file. All of it ends within -BudgetSeconds (about 90): a 429 is tried again
-    once after 15 seconds while the time allows; what's left then is TimedOut. Each read's outcome is Read, NotGranted,
-    TimedOut, Unsupported, or Failed, never Azure's error text. Rows keep the resource group, type, and name only, never
+    One read per resource group of the demo's: its own, rg-<prefix>-control, and rg-<prefix>-golden, each only once
+    az group exists says it exists (through Invoke-DemoAz, pinned to the configured subscription): Cost Management can
+    answer a resource group that doesn't exist with an empty read (rehearsal of 2026-12-10), so one that doesn't, or that
+    can't be checked, gets no read and no cost_reads row. Each is Cost Management's Query API (Query - Usage) at the
+    resource group, ActualCost, daily, from midnight UTC 31 days before today until now, grouped by ResourceId and
+    ServiceName, with Cost and CostUSD (PreTaxCost when the offer answers 400 to them), at most 5 pages, through
+    Invoke-DemoAz's az rest pinned to the configured subscription, with the body in a private file and the scripts' own
+    ClientType header. All of it ends within -BudgetSeconds (about 90): a 429 waits as long as its error's text asks, or
+    15 seconds (Get-DemoCostRetryAfterSecond), and tries again, as often as the time allows, never waiting past it; a read
+    still throttled then is Throttled, with that wait when it named one (retryAfterSeconds), and one that ran out of time
+    otherwise is TimedOut. Each read's outcome is Read, NotGranted, Throttled, TimedOut, Unsupported, or Failed, never
+    Azure's error text. Rows keep the resource group, type, and name only, never
     an ID (ConvertTo-DemoCostRead); the oldest days are dropped while the document is over 60,000 bytes, and the reads
     whose rows they were say so in their window. Returns Json ('' without a read) and Reads (each read's resource group,
     outcome, and rows). Never throws, except for a stop of the run.
@@ -196,7 +229,7 @@ function Get-DemoAzureCostRead {
 
     $subscriptionId = [string]$Config['subscriptionId']
     $culture = [System.Globalization.CultureInfo]::InvariantCulture
-    $now = [datetime]::UtcNow
+    $now = Get-DemoUtcNow
     $deadline = $now.AddSeconds($BudgetSeconds)
     $today = [datetime]::SpecifyKind($now.Date, [System.DateTimeKind]::Utc)
     $from = $today.AddDays(-31).ToString('yyyy-MM-dd', $culture)
@@ -213,8 +246,21 @@ function Get-DemoAzureCostRead {
     $directory = Initialize-DemoPrivateDirectory -Prefix 'dbhub-costs'
     try {
         foreach ($group in $groups) {
+            # Only a resource group that exists is read: Cost Management answered rg-<prefix>-golden, which never existed,
+            # with an empty read, and later throttled it (rehearsal of 2026-12-10).
+            $checkSeconds = [int][System.Math]::Max(5, [System.Math]::Min(30, [System.Math]::Floor(($deadline - (Get-DemoUtcNow)).TotalSeconds)))
+            $exists = Invoke-DemoAz -SubscriptionId $subscriptionId -ArgumentList @('group', 'exists', '--name', $group) -AllowFailure -TimeoutSeconds $checkSeconds
+            if ([int]$exists.ExitCode -ne 0) {
+                Write-DemoLog -Message ('The demo''s Azure costs: {0} couldn''t be checked, so it wasn''t read; the next read takes the same days.' -f $group)
+                continue
+            }
+            if (([string]$exists.StdOut).Trim() -ne 'true') {
+                continue
+            }
             $url = '{0}resourceGroups/{1}/providers/Microsoft.CostManagement/query?api-version={2}' -f $prefix, $group, $version
             $outcome = ''
+            $asked = -1
+            $throttled = $false
             $columns = @()
             $rows = [System.Collections.Generic.List[object]]::new()
             foreach ($aggregation in $aggregations) {
@@ -227,25 +273,30 @@ function Get-DemoAzureCostRead {
                 $file = Write-DemoPrivateFile -Directory $directory -Name 'query.json' -Content (ConvertTo-Json -InputObject $body -Depth 10)
                 $next = $url
                 $pages = 0
-                $retried = $false
                 $outcome = ''
                 $rows.Clear()
                 while ($next -and $pages -lt 5) {
-                    $remaining = ($deadline - [datetime]::UtcNow).TotalSeconds
+                    $remaining = ($deadline - (Get-DemoUtcNow)).TotalSeconds
                     if ($remaining -lt 5) {
-                        $outcome = 'TimedOut'
+                        $outcome = if ($throttled) { 'Throttled' } else { 'TimedOut' }
                         break
                     }
-                    $answer = Invoke-DemoAz -SubscriptionId $subscriptionId -ArgumentList @('rest', '--method', 'post', '--url', $next, '--body', ('@{0}' -f $file)) -AllowFailure -TimeoutSeconds ([int][System.Math]::Max(5, [System.Math]::Min(60, [System.Math]::Floor($remaining))))
+                    $answer = Invoke-DemoAz -SubscriptionId $subscriptionId -ArgumentList @('rest', '--method', 'post', '--url', $next, '--body', ('@{0}' -f $file), '--headers', ('ClientType={0}' -f $script:CostClientType)) -AllowFailure -TimeoutSeconds ([int][System.Math]::Max(5, [System.Math]::Min(60, [System.Math]::Floor($remaining))))
+                    $throttled = $false
                     if ([int]$answer.ExitCode -ne 0) {
                         $failure = Get-DemoCostReadFailure -ExitCode ([int]$answer.ExitCode) -ErrorText ([string]$answer.StdErr)
-                        if ($failure -eq 'Throttled' -and -not $retried -and ($deadline - [datetime]::UtcNow).TotalSeconds -gt 25) {
-                            $retried = $true
-                            Start-Sleep -Seconds 15
-                            continue
+                        if ($failure -eq 'Throttled') {
+                            # Wait as long as it asks, and try again while the time allows another request after the wait.
+                            $throttled = $true
+                            $asked = Get-DemoCostRetryAfterSecond -ErrorText ([string]$answer.StdErr)
+                            $wait = if ($asked -ge 0) { $asked } else { $script:CostDefaultWait }
+                            if ((($deadline - (Get-DemoUtcNow)).TotalSeconds - $wait) -ge 5) {
+                                Write-DemoLog -Message ('The demo''s Azure costs: Cost Management throttled the read of {0} (HTTP 429); waiting {1} seconds, then trying again.' -f $group, $wait)
+                                Start-Sleep -Seconds $wait
+                                continue
+                            }
                         }
                         $outcome = switch ($failure) {
-                            'Throttled' { 'TimedOut' }
                             'BadRequest' { if ($pages -eq 0) { 'Refused' } else { 'Unsupported' } }
                             default { $failure }
                         }
@@ -275,6 +326,9 @@ function Get-DemoAzureCostRead {
                 continue
             }
             $read = [ordered]@{ resourceGroup = $group; readAtUtc = $readAt; fromDate = $from; toDate = $today.ToString('yyyy-MM-dd', $culture); outcome = $(if ($outcome -eq 'Refused') { 'Unsupported' } elseif ($outcome) { $outcome } else { 'Read' }) }
+            if ($outcome -eq 'Throttled' -and $asked -gt 0) {
+                $read['retryAfterSeconds'] = $asked
+            }
             if (-not $outcome) {
                 $coded = ConvertTo-DemoCostRead -Columns $columns -Rows $rows.ToArray()
                 $read['resources'] = $coded.Resources

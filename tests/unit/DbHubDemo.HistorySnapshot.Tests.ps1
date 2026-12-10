@@ -1105,17 +1105,33 @@ Describe 'The demo''s Azure costs for the history''s saves (W2-e, 2026-12-09)' {
     BeforeEach {
         $script:config = New-TestConfig
         Mock -ModuleName DbHubDemo -CommandName Write-DemoLog -MockWith { }
-        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { }
+        # A clock that the waits move (rehearsal of 2026-12-10: a 429's wait, as often as the 90 seconds allow).
+        $script:clock = [datetime]::new(2026, 12, 10, 12, 0, 0, [System.DateTimeKind]::Utc)
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoUtcNow -MockWith { $script:clock }
+        Mock -ModuleName DbHubDemo -CommandName Start-Sleep -MockWith { $script:clock = $script:clock.AddSeconds($Seconds) }
         $script:sub = '11111111-2222-3333-4444-555555555555'
         $script:calls = [System.Collections.Generic.List[object]]::new()
+        # The resource groups that exist, the ones az group exists can't check, and the checks it was asked for.
+        $script:groups = [System.Collections.Generic.List[string]]@('rg-dbhub-demo', 'rg-dbhub-control')
+        $script:checkFails = @()
+        $script:checks = [System.Collections.Generic.List[string]]::new()
         # Cost Management's answers per resource group: a list of answers, one per call (Invoke-DemoAz's -AllowFailure result).
         $script:answers = @{}
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoAz -MockWith {
+            if ([string]$ArgumentList[0] -eq 'group') {
+                $name = [string]$ArgumentList[3]
+                $script:checks.Add($name)
+                if ($script:checkFails -contains $name) {
+                    return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'ERROR: The Azure CLI couldn''t reach Azure.' }
+                }
+                return [pscustomobject]@{ ExitCode = 0; StdOut = $(if ($script:groups.Contains($name)) { 'true' } else { 'false' }); StdErr = '' }
+            }
             $url = [string]$ArgumentList[4]
             $group = [regex]::Match($url, '/resourceGroups/([^/]+)/').Groups[1].Value
             $raw = Get-Content -LiteralPath ([string]$ArgumentList[6]).Substring(1) -Raw
             $body = $raw | ConvertFrom-Json
-            $script:calls.Add([pscustomobject]@{ Group = $group; Url = $url; Aggregation = @($body.dataset.aggregation.PSObject.Properties.Name) -join ','; From = [regex]::Match($raw, '"from":\s*"([^"]+)"').Groups[1].Value; Timeout = $TimeoutSeconds })
+            $headers = [array]::IndexOf([string[]]$ArgumentList, '--headers')
+            $script:calls.Add([pscustomobject]@{ Group = $group; Url = $url; Aggregation = @($body.dataset.aggregation.PSObject.Properties.Name) -join ','; From = [regex]::Match($raw, '"from":\s*"([^"]+)"').Groups[1].Value; Timeout = $TimeoutSeconds; At = $script:clock; Headers = $(if ($headers -ge 0) { [string]$ArgumentList[$headers + 1] } else { '' }) })
             $queue = $script:answers[$group]
             if ($null -eq $queue -or $queue.Count -eq 0) {
                 return [pscustomobject]@{ ExitCode = 1; StdOut = ''; StdErr = 'ERROR: (ResourceGroupNotFound) Resource group ''x'' could not be found.' }
@@ -1143,7 +1159,9 @@ Describe 'The demo''s Azure costs for the history''s saves (W2-e, 2026-12-09)' {
             (New-CostAnswer -Rows @(@(9.0, 9.0, 20261208, $script:capacity, 'Microsoft Fabric', 'EUR'), @(0.25, 0.27, 20261209, $script:db, 'SQL Database', 'EUR'), @(1.0, 1.0, 'bad', $script:vm, 'Virtual Machines', 'EUR'))))
         $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Forbidden({"error":{"code":"AuthorizationFailed","message":"The client ''x'' with object id ''11111111-2222-3333-4444-555555555555'' does not have authorization"}})'))
         $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'stop' }
-        @($script:calls | ForEach-Object Group) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-demo', 'rg-dbhub-control', 'rg-dbhub-golden')
+        @($script:checks) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control', 'rg-dbhub-golden')
+        @($script:calls | ForEach-Object Group) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-demo', 'rg-dbhub-control')
+        @($script:calls | ForEach-Object Headers | Select-Object -Unique) | Should -Be @('ClientType=DbHubDemo-Scripts')
         $script:calls[1].Url | Should -Be $next
         $script:calls[0].Aggregation | Should -Be 'totalCost,totalCostUSD'
         $script:calls[0].From | Should -Match '^\d{4}-\d{2}-\d{2}T00:00:00Z$'
@@ -1164,16 +1182,33 @@ Describe 'The demo''s Azure costs for the history''s saves (W2-e, 2026-12-09)' {
         @($read.Reads | ForEach-Object { '{0}={1}/{2}' -f $_.ResourceGroup, $_.Outcome, $_.Rows }) | Should -Be @('rg-dbhub-demo=Read/2', 'rg-dbhub-control=NotGranted/0')
     }
 
-    It 'asks for PreTaxCost when the offer refuses Cost and CostUSD, tries a 429 again once, and records a time-out, a 404, and a failure as outcomes' {
+    It 'asks for PreTaxCost when the offer refuses Cost and CostUSD, waits as long as a 429 asks, as often as the 90 seconds allow, and records a throttled read, a time-out, a 404, and a failure as outcomes (rehearsal of 2026-12-10)' {
+        $script:groups.Add('rg-dbhub-golden')
         $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Bad Request({"error":{"code":"BadRequest"}})'), (New-CostAnswer -PreTax -Rows @(, @(2.0, 20261208, $script:vm, 'Virtual Machines', 'USD'))))
-        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'ERROR: Too Many Requests({})'), (New-CostFailure 'ERROR: Too Many Requests({})'))
+        $tooMany = 'ERROR: Too Many Requests({"error":{"code":"429","message":"Too many requests. Please retry after 30 seconds."}})'
+        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostFailure $tooMany), (New-CostFailure $tooMany), (New-CostFailure $tooMany), (New-CostAnswer))
         $script:answers['rg-dbhub-golden'] = [System.Collections.Generic.List[object]]@((New-CostFailure 'The Azure CLI did not finish within 60 seconds and was stopped.' -1))
         $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
         $script:calls[1].Aggregation | Should -Be 'totalCost'
         $document = $read.Json | ConvertFrom-Json
-        @($document.reads | ForEach-Object outcome) | Should -Be @('Read', 'TimedOut', 'TimedOut')
+        @($document.reads | ForEach-Object outcome) | Should -Be @('Read', 'Throttled', 'TimedOut')
         @($document.reads[0].rows[0]) | Should -Be @(20261208, 0, 0, 0, 2.0, $null)
-        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -Times 1 -Exactly -ParameterFilter { $Seconds -eq 15 }
+        # The control group's read at 0, 30, and 60 seconds: a third wait of 30 would end past the 90, so none.
+        @($script:calls | Where-Object Group -EQ 'rg-dbhub-control' | ForEach-Object { ($_.At - $script:calls[0].At).TotalSeconds }) | Should -Be @(0, 30, 60)
+        Should -Invoke -ModuleName DbHubDemo -CommandName Start-Sleep -Times 2 -Exactly -ParameterFilter { $Seconds -eq 30 }
+        $document.reads[1].retryAfterSeconds | Should -Be 30
+        $document.reads[2].PSObject.Properties.Name | Should -Not -Contain 'retryAfterSeconds'
+        # A 429 that names no wait: 15 seconds each, as often as they fit.
+        $script:calls.Clear()
+        $script:clock = [datetime]::new(2026, 12, 10, 12, 0, 0, [System.DateTimeKind]::Utc)
+        $script:groups.Remove('rg-dbhub-control')
+        $script:groups.Remove('rg-dbhub-golden')
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@(1..8 | ForEach-Object { New-CostFailure 'ERROR: Too Many Requests({})' })
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+        @($script:calls | ForEach-Object { ($_.At - $script:calls[0].At).TotalSeconds }) | Should -Be @(0, 15, 30, 45, 60, 75)
+        ($read.Json | ConvertFrom-Json).reads[0].outcome | Should -Be 'Throttled'
+        ($read.Json | ConvertFrom-Json).reads[0].PSObject.Properties.Name | Should -Not -Contain 'retryAfterSeconds'
+        $script:groups.Add('rg-dbhub-control')
         foreach ($case in @(@('ERROR: Not Found({"error":{"code":"NotFound"}})', 'Unsupported'), @('ERROR: Internal Server Error', 'Failed'), @('ERROR: Unauthorized', 'NotGranted'))) {
             $script:calls.Clear()
             $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostFailure $case[0]))
@@ -1184,6 +1219,27 @@ Describe 'The demo''s Azure costs for the history''s saves (W2-e, 2026-12-09)' {
         $script:answers.Clear()
         $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
         $read.Json | Should -Be ''
+    }
+
+    It 'reads only a resource group that az group exists says exists, though Cost Management would answer one that doesn''t, and leaves out one it can''t check (rehearsal of 2026-12-10)' {
+        # Live: Cost Management answered rg-dbhubre-golden, which never existed, with an empty read, so the history said it was read.
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostAnswer -Rows @(, @(1.5, 1.6, 20261208, $script:vm, 'Virtual Machines', 'USD'))))
+        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostAnswer))
+        $script:answers['rg-dbhub-golden'] = [System.Collections.Generic.List[object]]@((New-CostAnswer))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'deploy' }
+        @($script:calls | ForEach-Object Group) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control') -Because 'a resource group that doesn''t exist is never read'
+        @(($read.Json | ConvertFrom-Json).reads | ForEach-Object resourceGroup) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control')
+        @($read.Reads | ForEach-Object ResourceGroup) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control')
+        @($script:checks) | Should -Be @('rg-dbhub-demo', 'rg-dbhub-control', 'rg-dbhub-golden')
+        # A check that doesn't answer: that group isn't read either, and the log says so.
+        $script:calls.Clear()
+        $script:checkFails = @('rg-dbhub-control')
+        $script:answers['rg-dbhub-demo'] = [System.Collections.Generic.List[object]]@((New-CostAnswer))
+        $script:answers['rg-dbhub-control'] = [System.Collections.Generic.List[object]]@((New-CostAnswer))
+        $read = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoAzureCostRead -Config $C -Source 'stop' }
+        @($script:calls | ForEach-Object Group) | Should -Be @('rg-dbhub-demo')
+        @(($read.Json | ConvertFrom-Json).reads | ForEach-Object resourceGroup) | Should -Be @('rg-dbhub-demo')
+        Should -Invoke -ModuleName DbHubDemo -CommandName Write-DemoLog -Times 1 -Exactly -ParameterFilter { $Message -match '^The demo''s Azure costs: rg-dbhub-control couldn''t be checked, so it wasn''t read' }
     }
 
     It 'ends within its budget, and keeps the document within 60,000 bytes by leaving out the oldest days, whose read''s window then starts later' {

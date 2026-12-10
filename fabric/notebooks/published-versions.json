@@ -233,7 +233,7 @@
         }
       },
       {
-        "sha256": "b1fe1ed57053ce1f1f61bd63ca75e5e3a25aad89d4d3607b153d6f1c01dccedb",
+        "sha256": "25f47cff014a887a990955121ae5a21a7839ea4d2938e4cb74d8663e80a51a5e",
         "since": "2026-12-09",
         "parameters": {
           "WORKSPACE_ID": "",
@@ -243,8 +243,8 @@
         }
       },
       {
-        "sha256": "25f47cff014a887a990955121ae5a21a7839ea4d2938e4cb74d8663e80a51a5e",
-        "since": "2026-12-10",
+        "sha256": "b1fe1ed57053ce1f1f61bd63ca75e5e3a25aad89d4d3607b153d6f1c01dccedb",
+        "since": "2026-12-09",
         "parameters": {
           "WORKSPACE_ID": "",
           "LAKEHOUSE_ID": "",
@@ -624,6 +624,15 @@
       },
       {
         "sha256": "47bb69a91443a13d548bc8e8f2ca9906482a912701bee7dba9e4fc73c3ff79c6",
+        "since": "2026-12-09",
+        "parameters": {
+          "WORKSPACE_ID": "",
+          "LAKEHOUSE_ID": "",
+          "LAKEHOUSE_NAME": "LH_DatabaseHub"
+        }
+      },
+      {
+        "sha256": "a7a7fd1719f23d1fec7827c59c0bc49cc44a6d3c73ddadb66d1ada8bbce041da",
         "since": "2026-12-10",
         "parameters": {
           "WORKSPACE_ID": "",

@@ -1,4 +1,4 @@
-/// Each read of the demo's Azure costs, one row per read and resource group: the days it covered and its outcome, so a day without rows in Azure Costs can be told apart from a day that wasn't read. Read, NotGranted, TimedOut, Unsupported, or Failed; only a read with outcome Read has rows (ADR 0030's amendment of 2026-12-09, W2-e).
+/// Each read of the demo's Azure costs, one row per read and resource group: the days it covered and its outcome, so a day without rows in Azure Costs can be told apart from a day that wasn't read. Read, NotGranted, Throttled, TimedOut, Unsupported, or Failed; only a read with outcome Read has rows (ADR 0030's amendment of 2026-12-09, W2-e).
 table 'Cost Reads'
 
     /// The notebook's RUN_ID: session-<SESSION_ID> for a control session, as the other history tables.
@@ -40,7 +40,7 @@ table 'Cost Reads'
         formatString: yyyy-mm-dd
         sourceColumn: read_to_date
 
-    /// Read, NotGranted (the reader's role can't read costs), TimedOut, Unsupported (Cost Management has no data for the scope yet), or Failed.
+    /// Read, NotGranted (the reader's role can't read costs), Throttled (Cost Management throttled the read, HTTP 429, and asked to wait past the read's time; since 2026-12-10), TimedOut (no answer in time), Unsupported (Cost Management has no data for the scope yet), or Failed. Every outcome but Read means the read's days weren't read, never that they cost nothing.
     column Outcome
         dataType: string
         sourceColumn: outcome

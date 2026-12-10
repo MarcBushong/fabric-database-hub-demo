@@ -30,9 +30,11 @@ BeforeAll {
         return [pscustomobject]@{ WebhookName = 'dbhub-activity-test'; RequestBody = $text; RequestHeader = @{ 'Content-Type' = 'application/json' } }
     }
 
-    function New-Response([int] $Status, [string] $Json = '') {
+    # An answer of Invoke-DbHubArm's, with the Retry-After and x-ms-ratelimit-* headers that -RateLimit names (rehearsal of
+    # 2026-12-10: Cost Management's 429s).
+    function New-Response([int] $Status, [string] $Json = '', [System.Collections.IDictionary] $RateLimit = $null) {
         $body = if ($Json) { $Json | ConvertFrom-Json } else { $null }
-        return [pscustomobject]@{ StatusCode = $Status; Body = $body; Error = $(if ($Status -ge 400) { 'HTTP {0}' -f $Status } else { '' }) }
+        return [pscustomobject]@{ StatusCode = $Status; Body = $body; Error = $(if ($Status -ge 400) { 'HTTP {0}' -f $Status } else { '' }); RateLimit = $RateLimit }
     }
 
     # A small Azure: the VMs' power states, T3, T4, the auto-stop and monitoring re-check schedules and their links,
@@ -1586,7 +1588,7 @@ Describe 'The control session (ADR 0026, 2026-11-14): one Run all, its read repl
         Mock Get-DbHubUtcNow { return $script:clock }
         Mock Start-Sleep { $script:clock = $script:clock.AddSeconds($Seconds) }
         Mock Invoke-DbHubArm {
-            $script:calls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Body = $Body; At = $script:clock })
+            $script:calls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Body = $Body; At = $script:clock; Header = $PesterBoundParameters['Header'] })
             return (Invoke-TestAzure -Method $Method -Path $Path -Body $Body)
         }
         # An environment deploy.ps1 set the replica up in, with T4 stopped on its default size and no replica between sessions.
@@ -2082,18 +2084,20 @@ Describe 'The control session (ADR 0026, 2026-11-14): one Run all, its read repl
     }
 
     It 'records <Case> as <Expected>, writes no bundle, never prints Azure''s words, and the stop goes on (W2-e, 2026-12-09)' -ForEach @(
-        @{ Case = 'a query the role refuses'; Answers = @(403); Expected = 'NotGranted'; Requests = 1 }
-        @{ Case = 'a 429 that comes twice'; Answers = @(429, 429); Expected = 'TimedOut'; Requests = 2 }
-        @{ Case = 'no answer at all'; Answers = @(0); Expected = 'TimedOut'; Requests = 1 }
-        @{ Case = 'an offer that refuses both cost columns'; Answers = @(400, 400); Expected = 'Unsupported'; Requests = 2 }
-        @{ Case = 'a subscription Cost Management has no data for'; Answers = @(422); Expected = 'Unsupported'; Requests = 1 }
-        @{ Case = 'an answer it can''t use'; Answers = @(500); Expected = 'Failed'; Requests = 1 }
+        @{ Case = 'a query the role refuses'; Answers = @(403); RateLimit = $null; Expected = 'NotGranted'; Requests = 1; Wait = $null }
+        # Rehearsal of 2026-12-10: a read Cost Management throttles is Throttled, never "didn't answer".
+        @{ Case = 'a 429 whose wait ends past the 90 seconds'; Answers = @(429); RateLimit = @{ 'x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after' = '120' }; Expected = 'Throttled'; Requests = 1; Wait = 120 }
+        @{ Case = '429s that name no wait, until the 90 seconds run out'; Answers = @(429, 429, 429, 429, 429, 429); RateLimit = $null; Expected = 'Throttled'; Requests = 6; Wait = $null }
+        @{ Case = 'no answer at all'; Answers = @(0); RateLimit = $null; Expected = 'TimedOut'; Requests = 1; Wait = $null }
+        @{ Case = 'an offer that refuses both cost columns'; Answers = @(400, 400); RateLimit = $null; Expected = 'Unsupported'; Requests = 2; Wait = $null }
+        @{ Case = 'a subscription Cost Management has no data for'; Answers = @(422); RateLimit = $null; Expected = 'Unsupported'; Requests = 1; Wait = $null }
+        @{ Case = 'an answer it can''t use'; Answers = @(500); RateLimit = $null; Expected = 'Failed'; Requests = 1; Wait = $null }
     ) {
         $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
         $script:t4 = 'Ready'
         $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
         foreach ($code in $Answers) {
-            $script:costAnswers.Add((New-Response $code '{"error":{"code":"AuthorizationFailed","message":"The client in tenant 66666666-7777-8888-9999-000000000000 can''t read /subscriptions/11111111-2222-3333-4444-555555555555."}}'))
+            $script:costAnswers.Add((New-Response $code '{"error":{"code":"AuthorizationFailed","message":"The client in tenant 66666666-7777-8888-9999-000000000000 can''t read /subscriptions/11111111-2222-3333-4444-555555555555."}}' $RateLimit))
         }
         $context = New-TestContext
         $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context $context
@@ -2110,6 +2114,52 @@ Describe 'The control session (ADR 0026, 2026-11-14): one Run all, its read repl
         if ($Expected -eq 'NotGranted') {
             $stopped.costs.message | Should -Match 'grant-safety-stop\.ps1'
         }
+        if ($Expected -eq 'Throttled') {
+            $stopped.costs.message | Should -Match '^Cost Management throttled the read \(HTTP 429'
+            $stopped.costs.message | Should -Not -Match 'didn''t answer'
+            $named = $stopped.costs.PSObject.Properties['retryAfterSeconds']
+            if ($null -eq $Wait) {
+                $named | Should -BeNullOrEmpty
+                $stopped.costs.message | Should -Match 'without saying how long to wait'
+            }
+            else {
+                $named.Value | Should -Be $Wait
+                $stopped.costs.message | Should -Match ('asked to wait {0} seconds more, past the 90 seconds the stop gives it' -f $Wait)
+            }
+            ($script:clock - $script:costRequests[0].At).TotalSeconds | Should -BeLessOrEqual 90 -Because 'no wait ends past the read''s 90 seconds'
+        }
+    }
+
+    It 'waits as long as Cost Management asks after each 429, as often as its 90 seconds allow, with the stop''s own ClientType, and prints the rate-limit headers, names and numbers only (rehearsal of 2026-12-10)' {
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        # The client type's quota, then the query processing units', each with the wait it asks; then the answer.
+        $script:costAnswers.Add((New-Response 429 '{"error":{"code":"429","message":"Too many requests. Please retry."}}' ([ordered]@{
+                        'x-ms-ratelimit-remaining-microsoft.costmanagement-entity-requests' = 'Scope:/subscriptions/11111111-2222-3333-4444-555555555555'
+                        'x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after'    = '40'
+                        'x-ms-ratelimit-remaining-microsoft.costmanagement-clienttype-requests' = 'DefaultQuota:0'
+                        'x-ms-ratelimit-remaining-microsoft.costmanagement-tenant-requests' = 'DefaultQuota:19'
+                    })))
+        $script:costAnswers.Add((New-Response 429 '' ([ordered]@{ 'retry-after' = '12'; 'x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after' = '20' })))
+        $script:costAnswers.Add((New-CostPage -Rows @(, (New-CostRow 1.5 20261026 'microsoft.compute/virtualmachines/sqlvm01' 'Virtual Machines'))))
+        $context = New-TestContext
+        $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context $context
+        $result.status | Should -Be 'Stopped'
+        $costs = (Get-SessionStatus).costs
+        $costs.status | Should -Be 'Read'
+        $costs.rows | Should -Be 1
+        # 40 seconds as the first 429 asked, then 20, the longer of the second's two.
+        $script:costRequests.Count | Should -Be 3
+        ($script:costRequests[1].At - $script:costRequests[0].At).TotalSeconds | Should -Be 40
+        ($script:costRequests[2].At - $script:costRequests[1].At).TotalSeconds | Should -Be 20
+        @($script:calls | Where-Object { $_.Path -match 'Microsoft\.CostManagement/query' } | ForEach-Object { $_.Header['ClientType'] }) | Should -Be @('DbHubDemo-SessionControl', 'DbHubDemo-SessionControl', 'DbHubDemo-SessionControl')
+        # Which limit was hit, in the job output.
+        $headers = @($context.Log | Where-Object { $_ -match 'rate-limit headers' })
+        $headers.Count | Should -Be 2
+        $headers[0] | Should -Match 'Azure costs: Cost Management answered HTTP 429 with the rate-limit headers x-ms-ratelimit-microsoft\.costmanagement-clienttype-retry-after=40, x-ms-ratelimit-remaining-microsoft\.costmanagement-clienttype-requests=DefaultQuota:0, x-ms-ratelimit-remaining-microsoft\.costmanagement-tenant-requests=DefaultQuota:19$'
+        $headers[1] | Should -Match 'retry-after=12, x-ms-ratelimit-microsoft\.costmanagement-qpu-retry-after=20$'
+        @($context.Log | Where-Object { $_ -match 'waiting 40 seconds, as it asked, then trying again' }).Count | Should -Be 1
+        @($context.Log | Where-Object { $_ -match '11111111-2222|/subscriptions/' }) | Should -BeNullOrEmpty -Because 'a value that isn''t names and numbers is never printed'
     }
 
     It 'asks for PreTaxCost when the offer refuses Cost and CostUSD, and keeps no USD figure then (W2-e)' {
@@ -7412,6 +7462,66 @@ Describe 'Invoke-DbHubArm''s requests' {
         (Invoke-DbHubArm -Context (New-TestContext) -Method GET -Path $path -ApiVersion '2026-01-01' -TimeoutSec 30 -Attempts 1).StatusCode | Should -Be 503
         @($script:tries) | Should -Be @(30)
         Should -Invoke Start-Sleep -Times 2 -Exactly
+    }
+
+    It 'returns an answer''s Retry-After and x-ms-ratelimit-* headers, alone, from Windows PowerShell 5.1''s and PowerShell 7''s errors and answers, and sends -Header, never in place of Authorization (rehearsal of 2026-12-10)' {
+        $path = $script:demo + '/providers/Microsoft.CostManagement/query'
+        # Windows PowerShell 5.1, where the runbooks run: a WebException's HttpWebResponse, whose headers are a WebHeaderCollection.
+        $script:web = [System.Net.WebHeaderCollection]::new()
+        $script:web.Add('Retry-After', '30')
+        $script:web.Add('x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after', '58')
+        $script:web.Add('x-ms-request-id', '77777777-7777-7777-7777-777777777777')
+        Mock Invoke-WebRequest {
+            $script:sentHeaders = $Headers
+            $failure = [System.Exception]::new('The remote server returned an error: (429) Too Many Requests.')
+            $failure | Add-Member -NotePropertyName Response -NotePropertyValue ([pscustomobject]@{ StatusCode = 429; Headers = $script:web })
+            throw $failure
+        }
+        $result = Invoke-DbHubArm -Context (New-TestContext) -Method POST -Path $path -ApiVersion '2026-06-01' -Body @{ type = 'ActualCost' } -Header @{ ClientType = 'DbHubDemo-SessionControl' } -Attempts 1
+        $result.StatusCode | Should -Be 429
+        @($result.RateLimit.Keys) | Should -Be @('retry-after', 'x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after')
+        $result.RateLimit['x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after'] | Should -Be '58'
+        $script:sentHeaders['ClientType'] | Should -Be 'DbHubDemo-SessionControl'
+        $script:sentHeaders['Authorization'] | Should -Be 'Bearer test-token-not-real'
+        # PowerShell 7: an HttpResponseException's HttpResponseMessage.
+        $script:message = [System.Net.Http.HttpResponseMessage]::new([System.Net.HttpStatusCode]::TooManyRequests)
+        $null = $script:message.Headers.TryAddWithoutValidation('x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after', '12')
+        $script:message.Headers.RetryAfter = [System.Net.Http.Headers.RetryConditionHeaderValue]::new([TimeSpan]::FromSeconds(20))
+        Mock Invoke-WebRequest {
+            $failure = [System.Exception]::new('Response status code does not indicate success: 429 (Too Many Requests).')
+            $failure | Add-Member -NotePropertyName Response -NotePropertyValue $script:message
+            throw $failure
+        }
+        $result = Invoke-DbHubArm -Context (New-TestContext) -Method POST -Path $path -ApiVersion '2026-06-01' -Body @{ type = 'ActualCost' } -Attempts 1
+        $result.StatusCode | Should -Be 429
+        $result.RateLimit['retry-after'] | Should -Be '20'
+        $result.RateLimit['x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after'] | Should -Be '12'
+        # An answer: its headers' dictionary, of string arrays on PowerShell 7.
+        Mock Invoke-WebRequest { return [pscustomobject]@{ StatusCode = 200; Content = '{}'; Headers = @{ 'x-ms-ratelimit-microsoft.costmanagement-qpu-consumed' = [string[]]@('2'); 'Content-Type' = [string[]]@('application/json') } } }
+        $result = Invoke-DbHubArm -Context (New-TestContext) -Method POST -Path $path -ApiVersion '2026-06-01' -Body @{ type = 'ActualCost' }
+        @($result.RateLimit.Keys) | Should -Be @('x-ms-ratelimit-microsoft.costmanagement-qpu-consumed')
+        $result.RateLimit['x-ms-ratelimit-microsoft.costmanagement-qpu-consumed'] | Should -Be '2'
+        { Invoke-DbHubArm -Context (New-TestContext) -Method GET -Path $path -ApiVersion '2026-06-01' -Header @{ Authorization = 'Bearer another' } } | Should -Throw '*Refusing the request header Authorization*'
+    }
+
+    It 'takes the longest wait a throttled answer names, and prints its rate-limit headers as names and numbers only, in lines the job output keeps whole (rehearsal of 2026-12-10)' {
+        $now = [datetime]::new(2026, 12, 10, 12, 0, 0, [System.DateTimeKind]::Utc)
+        Get-DbHubRetryAfterSecond -RateLimit ([ordered]@{ 'retry-after' = '12'; 'x-ms-ratelimit-microsoft.costmanagement-entity-retry-after' = '46'; 'x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after' = '0.4' }) -NowUtc $now | Should -Be 46
+        Get-DbHubRetryAfterSecond -RateLimit ([ordered]@{ 'retry-after' = 'Thu, 10 Dec 2026 12:01:05 GMT' }) -NowUtc $now | Should -Be 65
+        Get-DbHubRetryAfterSecond -RateLimit ([ordered]@{ 'x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after' = '0' }) -NowUtc $now | Should -Be 1
+        Get-DbHubRetryAfterSecond -RateLimit ([ordered]@{ 'x-ms-ratelimit-remaining-microsoft.costmanagement-tenant-requests' = 'DefaultQuota:19' }) -NowUtc $now | Should -Be -1
+        Get-DbHubRetryAfterSecond -RateLimit $null -NowUtc $now | Should -Be -1
+        $many = [ordered]@{ 'x-ms-ratelimit-remaining-microsoft.costmanagement-entity-requests' = 'Scope:/subscriptions/11111111-2222-3333-4444-555555555555'; 'retry-after' = 'Thu, 10 Dec 2026 12:01:05 GMT' }
+        foreach ($number in 1..14) {
+            $many[('x-ms-ratelimit-microsoft.costmanagement-quota{0:d2}-retry-after' -f $number)] = [string]$number
+        }
+        $lines = @(ConvertTo-DbHubRateLimitText -RateLimit $many)
+        $lines.Count | Should -BeGreaterThan 1
+        @($lines | Where-Object { $_.Length -gt 300 }) | Should -BeNullOrEmpty
+        @(($lines -join ', ') -split ', ').Count | Should -Be 12
+        ($lines -join ', ') | Should -Not -Match '11111111|/subscriptions/|GMT'
+        $lines[0] | Should -Match '^x-ms-ratelimit-microsoft\.costmanagement-quota01-retry-after=1, '
+        @(ConvertTo-DbHubRateLimitText -RateLimit $null).Count | Should -Be 0
     }
 }
 

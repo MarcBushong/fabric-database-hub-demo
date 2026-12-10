@@ -233,13 +233,69 @@ function Get-DbHubArmToken {
     return $token
 }
 
+function Get-DbHubRateLimitHeader {
+    # A response's Retry-After and x-ms-ratelimit-* headers, by lowercase name, with the values as the service sent them
+    # (several joined with a comma), from either runtime's response: Windows PowerShell 5.1's answer (a dictionary) or
+    # error (an HttpWebResponse, whose WebHeaderCollection a function's output would enumerate into its names alone, so
+    # it's read here from the response), and PowerShell 7's answer (a dictionary of string arrays) or error (an
+    # HttpResponseMessage's HttpResponseHeaders). No other header is kept. Pure; never throws.
+    param(
+        [AllowNull()]
+        [object] $Response
+    )
+
+    $found = [ordered]@{}
+    if ($null -eq $Response) {
+        return $found
+    }
+    $property = $Response.PSObject.Properties['Headers']
+    if ($null -eq $property -or $null -eq $property.Value) {
+        return $found
+    }
+    $Headers = $property.Value
+    $pairs = New-Object -TypeName 'System.Collections.Generic.List[object]'
+    try {
+        if ($Headers -is [System.Collections.IDictionary]) {
+            foreach ($key in @($Headers.Keys)) {
+                $pairs.Add(@([string]$key, $Headers[$key]))
+            }
+        }
+        elseif ($null -ne $Headers.PSObject.Properties['AllKeys']) {
+            foreach ($key in @($Headers.AllKeys)) {
+                $pairs.Add(@([string]$key, $Headers[[string]$key]))
+            }
+        }
+        else {
+            foreach ($pair in $Headers) {
+                $pairs.Add(@([string](Get-DbHubMember -InputObject $pair -Name 'Key'), (Get-DbHubMember -InputObject $pair -Name 'Value')))
+            }
+        }
+    }
+    catch {
+        return $found
+    }
+    foreach ($pair in $pairs) {
+        $name = ([string]$pair[0]).ToLowerInvariant()
+        if ($name -ne 'retry-after' -and -not $name.StartsWith('x-ms-ratelimit-', [System.StringComparison]::Ordinal)) {
+            continue
+        }
+        $value = $pair[1]
+        if ($value -isnot [string] -and $value -is [System.Collections.IEnumerable]) {
+            $value = @($value | ForEach-Object { [string]$_ }) -join ','
+        }
+        $found[$name] = [string]$value
+    }
+    return $found
+}
+
 function Invoke-DbHubArm {
     <#
     .SYNOPSIS
     One Azure Resource Manager request under the configured subscription. Returns StatusCode (0 when the request
-    couldn't be sent), Body (parsed JSON or $null), and Error (redacted text). HTTP errors don't throw; 429 and 5xx
-    are tried again, at most -Attempts times (3), each with -TimeoutSec (100): a read that must stay short, after a stop's
-    billable work (item 10, 2026-12-09), asks for one try of 30 seconds.
+    couldn't be sent), Body (parsed JSON or $null), Error (redacted text), and RateLimit (the answer's Retry-After and
+    x-ms-ratelimit-* headers, Get-DbHubRateLimitHeader). HTTP errors don't throw; 429 and 5xx are tried again, at most
+    -Attempts times (3), each with -TimeoutSec (100): a read that must stay short, after a stop's billable work (item 10,
+    2026-12-09), asks for one try of 30 seconds. -Header adds request headers, never Authorization or Content-Type.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -262,16 +318,30 @@ function Invoke-DbHubArm {
         [int] $TimeoutSec = 100,
 
         [ValidateRange(1, 3)]
-        [int] $Attempts = 3
+        [int] $Attempts = 3,
+
+        [AllowNull()]
+        [System.Collections.IDictionary] $Header = $null
     )
 
     $prefix = '/subscriptions/{0}/' -f [string]$Context.Settings.subscriptionId
     if (-not $Path.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -or $Path -match '[\s"''<>]') {
         throw ('Refusing a request outside the configured subscription: {0}' -f $Path)
     }
+    $headers = @{}
+    if ($null -ne $Header) {
+        foreach ($key in @($Header.Keys)) {
+            $name = [string]$key
+            if ($name -notmatch '^[A-Za-z][A-Za-z0-9-]{0,63}$' -or $name -in 'Authorization', 'Content-Type') {
+                throw ('Refusing the request header {0}.' -f $name)
+            }
+            $headers[$name] = [string]$Header[$key]
+        }
+    }
     if (-not $Context.Token) {
         $Context.Token = Get-DbHubArmToken -ClientId ([string]$Context.Settings.identityClientId)
     }
+    $headers['Authorization'] = 'Bearer ' + $Context.Token
     $separator = '?'
     if ($Path.Contains('?')) {
         $separator = '&'
@@ -279,7 +349,7 @@ function Invoke-DbHubArm {
     $request = @{
         Method          = $Method
         Uri             = ('{0}{1}{2}api-version={3}' -f $script:DbHubArmRoot, $Path, $separator, $ApiVersion)
-        Headers         = @{ Authorization = ('Bearer ' + $Context.Token) }
+        Headers         = $headers
         UseBasicParsing = $true
         TimeoutSec      = $TimeoutSec
     }
@@ -300,18 +370,21 @@ function Invoke-DbHubArm {
         $status = 0
         $content = ''
         $errorText = ''
+        $rateLimit = [ordered]@{}
         try {
             $response = Invoke-WebRequest @request
             $status = [int]$response.StatusCode
             $content = [string]$response.Content
+            $rateLimit = Get-DbHubRateLimitHeader -Response $response
         }
         catch {
             # Windows PowerShell 5.1 throws a WebException with an HttpWebResponse; PowerShell 7 an
-            # HttpResponseException. Both put the response body in ErrorDetails.
+            # HttpResponseException. Both put the response body in ErrorDetails, and the response's headers on Response.
             $errorText = [string]$_.Exception.Message
             $failed = Get-DbHubMember -InputObject $_.Exception -Name 'Response'
             if ($null -ne $failed) {
                 $status = [int](Get-DbHubMember -InputObject $failed -Name 'StatusCode')
+                $rateLimit = Get-DbHubRateLimitHeader -Response $failed
             }
             if ($null -ne $_.ErrorDetails -and $_.ErrorDetails.Message) {
                 $content = [string]$_.ErrorDetails.Message
@@ -344,7 +417,7 @@ function Invoke-DbHubArm {
         }
         $errorText = ConvertTo-DbHubSafeText -Text $errorText
     }
-    return [pscustomobject]@{ StatusCode = $status; Body = $parsed; Error = $errorText }
+    return [pscustomobject]@{ StatusCode = $status; Body = $parsed; Error = $errorText; RateLimit = $rateLimit }
 }
 
 function Get-DbHubApiVersion {
@@ -13159,6 +13232,95 @@ function Write-DbHubStopStatus {
 $script:DbHubCostSkippedTypes = @('microsoft.fabric/capacities', 'microsoft.powerbidedicated/capacities')
 $script:DbHubCostBundleChars = 23000
 $script:DbHubCostDocumentBytes = 60000
+# Cost Management throttles the Query API per tenant (query processing units), per scope, and per client type, and says
+# how long to back off in its x-ms-ratelimit-microsoft.costmanagement-*-retry-after headers (rehearsal of 2026-12-10: 3 of
+# 4 stops throttled). Requests that send no ClientType header share one client type's quota with every caller that sends
+# none, as Microsoft's answer on Learn Q&A says, so the stop's read sends its own. Without a wait in the answer, it waits
+# 15 seconds. https://learn.microsoft.com/azure/cost-management-billing/costs/manage-automation
+# https://learn.microsoft.com/answers/questions/1340993/exception-429-too-many-requests-for-azure-cost-man
+$script:DbHubCostClientType = 'DbHubDemo-SessionControl'
+$script:DbHubCostDefaultWait = 15
+# A rate-limit header's value as the job output may show it: a number, or names with numbers (DefaultQuota:3), never an ID.
+$script:DbHubRateLimitValuePattern = '^(?:[A-Za-z][A-Za-z0-9]{0,39}[:=])?[0-9]{1,12}(?:\.[0-9]{1,6})?(?:[;, ]{1,2}(?:[A-Za-z][A-Za-z0-9]{0,39}[:=])?[0-9]{1,12}(?:\.[0-9]{1,6})?){0,9}$'
+
+function Get-DbHubRetryAfterSecond {
+    # How long a throttled answer asks to wait, in whole seconds: the longest of its Retry-After (seconds, or an HTTP
+    # date) and x-ms-ratelimit-*-retry-after headers, at least 1; -1 when it names none. Pure.
+    param(
+        [AllowNull()]
+        [System.Collections.IDictionary] $RateLimit,
+
+        [Parameter(Mandatory = $true)]
+        [datetime] $NowUtc
+    )
+
+    if ($null -eq $RateLimit) {
+        return -1
+    }
+    $culture = [System.Globalization.CultureInfo]::InvariantCulture
+    $longest = -1.0
+    foreach ($key in @($RateLimit.Keys)) {
+        $name = ([string]$key).ToLowerInvariant()
+        if ($name -ne 'retry-after' -and $name -notmatch '^x-ms-ratelimit-[a-z0-9.-]*retry-after$') {
+            continue
+        }
+        $text = ([string]$RateLimit[$key]).Trim()
+        $seconds = -1.0
+        $number = 0.0
+        $when = [datetime]::MinValue
+        if ($text -match '^[0-9]{1,9}(\.[0-9]{1,6})?$' -and [double]::TryParse($text, [System.Globalization.NumberStyles]::Float, $culture, [ref]$number)) {
+            $seconds = $number
+        }
+        elseif ([datetime]::TryParseExact($text, 'r', $culture, ([System.Globalization.DateTimeStyles]::AdjustToUniversal -bor [System.Globalization.DateTimeStyles]::AssumeUniversal), [ref]$when)) {
+            $seconds = [System.Math]::Max(0.0, ($when - $NowUtc.ToUniversalTime()).TotalSeconds)
+        }
+        if ($seconds -gt $longest) {
+            $longest = $seconds
+        }
+    }
+    if ($longest -lt 0) {
+        return -1
+    }
+    return [int][System.Math]::Max(1.0, [System.Math]::Ceiling($longest))
+}
+
+function ConvertTo-DbHubRateLimitText {
+    # A response's rate-limit headers for the job output, "name=value", names and numbers only: a value that isn't a
+    # number, or names with numbers (DefaultQuota:3), is left out, so no ID gets through. At most 12, in lines of at most
+    # 300 characters, which ConvertTo-DbHubSafeText's 400 keep whole with their prefix. Pure.
+    param(
+        [AllowNull()]
+        [System.Collections.IDictionary] $RateLimit
+    )
+
+    $lines = New-Object -TypeName 'System.Collections.Generic.List[string]'
+    if ($null -eq $RateLimit) {
+        return
+    }
+    $line = ''
+    $count = 0
+    foreach ($key in @($RateLimit.Keys)) {
+        $name = ([string]$key).ToLowerInvariant()
+        $value = ([string]$RateLimit[$key]).Trim()
+        if ($name -notmatch '^(retry-after|x-ms-ratelimit-[a-z0-9.-]{1,100})$' -or $value -notmatch $script:DbHubRateLimitValuePattern) {
+            continue
+        }
+        $part = '{0}={1}' -f $name, $value
+        if ($line -and ($line.Length + 2 + $part.Length) -gt 300) {
+            $lines.Add($line)
+            $line = ''
+        }
+        $line = if ($line) { '{0}, {1}' -f $line, $part } else { $part }
+        $count++
+        if ($count -ge 12) {
+            break
+        }
+    }
+    if ($line) {
+        $lines.Add($line)
+    }
+    return $lines.ToArray()
+}
 
 function ConvertTo-DbHubCostResource {
     # A Cost Management ResourceId as its resource group, type (<provider>/<type>[/<child type>...]), and name
@@ -13271,14 +13433,20 @@ function Read-DbHubAzureCost {
     The demo resource group's actual costs at a session's stop (W2-e, 2026-12-09; ADR 0030's amendment, section 3), after
     the stop's billable work: Cost Management's Query API (Query - Usage), ActualCost, daily, from midnight UTC 31 days
     before today until now, grouped by ResourceId and ServiceName, with Cost and CostUSD (PreTaxCost when the offer answers
-    400 to them). Every request, its pages (at most 5) and one try again after a 429 included, ends within -BudgetSeconds
-    (about 90): what's left then is TimedOut, recorded as a refused read is, and the stop goes on. The rows, without any ID
-    (the resource group, type, and name only), go into bundles of the metrics secret, earlier versions as the
-    RCA's are, gzip and base64 in ContosoCare.CostBundle documents of at most 23,000 characters, at most 3; the oldest days
-    are dropped to fit, and the read's window says so. Returns the stopped status's costs member: version 1, status (Read,
-    NotGranted, TimedOut, Unsupported, or Failed), readAtUtc, resourceGroup, fromDate, toDate, rows, bundles (their version
-    IDs), sha256 (of the bundles' text), and message, never Azure's error text. Never throws.
+    400 to them), and the stop's own ClientType header. Every request, its pages (at most 5) included, ends within
+    -BudgetSeconds (about 90). A 429 waits as long as Cost Management asks (Get-DbHubRetryAfterSecond; 15 seconds when it
+    names no wait) and tries again, as often as the budget allows, and never sleeps past it: a read still throttled then is
+    Throttled, with the wait it asked (retryAfterSeconds), and one that ran out of time otherwise, or got no answer, is
+    TimedOut; both are recorded as a refused read is, and the stop goes on. Each answer's rate-limit headers go to the job
+    output, names and numbers only (ConvertTo-DbHubRateLimitText). The rows, without any ID (the resource group, type, and
+    name only), go into bundles of the metrics secret, earlier versions as the RCA's are, gzip and base64 in
+    ContosoCare.CostBundle documents of at most 23,000 characters, at most 3; the oldest days are dropped to fit, and the
+    read's window says so. Returns the stopped status's costs member: version 1, status (Read, NotGranted, Throttled,
+    TimedOut, Unsupported, or Failed), readAtUtc, resourceGroup, fromDate, toDate, rows, bundles (their version IDs), sha256
+    (of the bundles' text), message, never Azure's error text, and with Throttled, retryAfterSeconds when it named a wait.
+    Never throws.
     https://learn.microsoft.com/rest/api/cost-management/query/usage
+    https://learn.microsoft.com/azure/cost-management-billing/costs/manage-automation
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -13316,6 +13484,21 @@ function Read-DbHubAzureCost {
         $columns = @()
         $rows = New-Object -TypeName 'System.Collections.Generic.List[object]'
         $read = $false
+        $clientType = @{ ClientType = $script:DbHubCostClientType }
+        # Cost Management's 429s: how many, the last wait it asked (-1: none named), and whether the last answer was one.
+        $throttles = 0
+        $asked = -1
+        $throttled = $false
+        $sayThrottled = {
+            if ($asked -ge 0) {
+                $pointer['retryAfterSeconds'] = $asked
+                $text = 'Cost Management throttled the read (HTTP 429, {0} time(s)) and asked to wait {1} seconds more, past the {2} seconds the stop gives it, so the stop went on without them; the next read takes the same days' -f $throttles, $asked, $BudgetSeconds
+            }
+            else {
+                $text = 'Cost Management throttled the read (HTTP 429, {0} time(s)) without saying how long to wait, until the {1} seconds the stop gives it ran out, so the stop went on without them; the next read takes the same days' -f $throttles, $BudgetSeconds
+            }
+            return (& $say 'Throttled' $text)
+        }
         foreach ($aggregation in $aggregations) {
             $body = [ordered]@{
                 type       = 'ActualCost'
@@ -13325,26 +13508,47 @@ function Read-DbHubAzureCost {
             }
             $next = $path
             $pages = 0
-            $retried = $false
             $refused = $false
             $rows.Clear()
             while ($next -and $pages -lt 5) {
                 $remaining = ($deadline - (Get-DbHubUtcNow)).TotalSeconds
                 if ($remaining -lt 5) {
+                    if ($throttled) {
+                        return (& $sayThrottled)
+                    }
                     return (& $say 'TimedOut' ('not read within its {0} seconds, so the stop went on without them; the next read takes the same days' -f $BudgetSeconds))
                 }
-                $answer = Invoke-DbHubArm -Context $Context -Method POST -Path $next -ApiVersion $version -Body $body -TimeoutSec ([int][System.Math]::Max(5, [System.Math]::Min(30, [System.Math]::Floor($remaining)))) -Attempts 1
-                if ($answer.StatusCode -eq 429 -and -not $retried -and ($deadline - (Get-DbHubUtcNow)).TotalSeconds -gt 25) {
-                    $retried = $true
-                    Start-Sleep -Seconds 15
+                $answer = Invoke-DbHubArm -Context $Context -Method POST -Path $next -ApiVersion $version -Body $body -Header $clientType -TimeoutSec ([int][System.Math]::Max(5, [System.Math]::Min(30, [System.Math]::Floor($remaining)))) -Attempts 1
+                $rateLimit = Get-DbHubMember -InputObject $answer -Name 'RateLimit'
+                foreach ($limits in @(ConvertTo-DbHubRateLimitText -RateLimit $rateLimit)) {
+                    Write-DbHubLog -Context $Context -Message ('Azure costs: Cost Management answered HTTP {0} with the rate-limit headers {1}' -f $answer.StatusCode, $limits)
+                }
+                $throttled = $answer.StatusCode -eq 429
+                if ($throttled) {
+                    # Wait as long as it asks, and try again while the budget allows another request after the wait.
+                    $throttles++
+                    $asked = Get-DbHubRetryAfterSecond -RateLimit $rateLimit -NowUtc (Get-DbHubUtcNow)
+                    $wait = $script:DbHubCostDefaultWait
+                    if ($asked -ge 0) {
+                        $wait = $asked
+                    }
+                    if ((($deadline - (Get-DbHubUtcNow)).TotalSeconds - $wait) -lt 5) {
+                        return (& $sayThrottled)
+                    }
+                    $why = 'since it named no wait'
+                    if ($asked -ge 0) {
+                        $why = 'as it asked'
+                    }
+                    Write-DbHubLog -Context $Context -Message ('Azure costs: Cost Management throttled the read (HTTP 429); waiting {0} seconds, {1}, then trying again' -f $wait, $why)
+                    Start-Sleep -Seconds $wait
                     continue
                 }
                 if ($answer.StatusCode -in 401, 403) {
                     return (& $say 'NotGranted' 'the session control''s role can''t read them yet (Microsoft.CostManagement/query/read); deploy.ps1 and stop-demo.ps1 -SaveHistory read them with your sign-in until an Owner runs ./scripts/grant-safety-stop.ps1 once')
                 }
-                # A second 429, or no answer at all (0: the request timed out or couldn't be sent).
-                if ($answer.StatusCode -in 0, 429) {
-                    return (& $say 'TimedOut' ('Cost Management didn''t answer within its {0} seconds, so the stop went on without them; the next read takes the same days' -f $BudgetSeconds))
+                # No answer at all (0: the request timed out or couldn't be sent).
+                if ($answer.StatusCode -eq 0) {
+                    return (& $say 'TimedOut' 'Cost Management didn''t answer: the request timed out or couldn''t be sent, so the stop went on without them; the next read takes the same days')
                 }
                 if ($answer.StatusCode -eq 400 -and $pages -eq 0) {
                     $refused = $true
