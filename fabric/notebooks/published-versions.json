@@ -223,6 +223,16 @@
         }
       },
       {
+        "sha256": "1d4ad735e43d4a9cdfd33b77609480800e94b1d527a39c05b7461ee79e621832",
+        "since": "2026-12-09",
+        "parameters": {
+          "WORKSPACE_ID": "",
+          "LAKEHOUSE_ID": "",
+          "LAKEHOUSE_NAME": "LH_DatabaseHub",
+          "GITHUB_REPOSITORY": "MarcBushong/fabric-database-hub-demo"
+        }
+      },
+      {
         "sha256": "b1fe1ed57053ce1f1f61bd63ca75e5e3a25aad89d4d3607b153d6f1c01dccedb",
         "since": "2026-12-09",
         "parameters": {
@@ -578,6 +588,15 @@
       {
         "sha256": "c7a5c49ff726b8056fa9573644371169706803903c11a7b33b33b4c38b3a0da5",
         "since": "2026-11-24",
+        "parameters": {
+          "WORKSPACE_ID": "",
+          "LAKEHOUSE_ID": "",
+          "LAKEHOUSE_NAME": "LH_DatabaseHub"
+        }
+      },
+      {
+        "sha256": "1d15d803263e5f1f047aea3fc4e3254b8531367425085e72194371e74319ffcf",
+        "since": "2026-12-09",
         "parameters": {
           "WORKSPACE_ID": "",
           "LAKEHOUSE_ID": "",

@@ -131,9 +131,9 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 ### 2. T2's migration readiness at every session (item 10): `migration_readiness`
 
 - **Who reads it, and when:**
-  - **The session control,** at each session's stop (Stop now, the session's end, or an auto-stop), with T4's and T5's metrics. Its runbook reads T2's `Microsoft.AzureArcData/sqlServerInstances` resource, as `Get-DemoT2Migration` does, and keeps the verdict in the session's metrics secret (`t2Migration`). Run all passes it to the activity notebook (`MIGRATION_READINESS`).
-  - **`deploy.ps1`'s history snapshot** passes the verdict it already reads at each deploy, and **`stop-demo.ps1 -SaveHistory`** reads it with the person's sign-in, so a session from the PC has one too.
-  - **Permission:** the session control's custom role gets `Microsoft.AzureArcData/sqlServerInstances/read`, read-only, at the demo resource group, where its role is today; `deploy.ps1` updates the role when the deployer may. On a Contributor's environment, until an Owner runs `./scripts/grant-safety-stop.ps1` again, the session's read is refused: the app keeps today's at-deploy readiness, the run says so once, and a session never fails or warns for it.
+  - **The session control,** at each session's stop (Stop now, the session's end, or an auto-stop), with T4's and T5's metrics. Its runbook reads T2's `Microsoft.AzureArcData/sqlServerInstances` resource, as `Get-DemoT2Migration` does, once the stop's billable work is done: one read of at most 30 seconds, never tried again (`Read-DbHubT2Migration`). It keeps the reading in the session's stopped status (`t2Migration`), and Run all passes it to the activity notebook (`MIGRATION_READINESS`), as does its next Run all when it saves a session that the run ending it didn't.
+  - **`deploy.ps1`'s history snapshot** reads it again, as it does for the Insights app, and **`stop-demo.ps1 -SaveHistory`** reads it, both with the person's sign-in, so a session from the PC has one too. Each passes it only to a copy of the notebook that declares `MIGRATION_READINESS`, and only a reading (`Read` or `NoAssessment`).
+  - **Permission:** the session control's custom role gets `Microsoft.AzureArcData/sqlServerInstances/read`, read-only, at the demo resource group, where its role is today; `deploy.ps1` updates the role when the deployer may. On a Contributor's environment, until an Owner runs `./scripts/grant-safety-stop.ps1` again, the session's read is refused (`NotGranted`): the app keeps the scripts' readings, `CONTROL.ROLE.DEFINITION` and **DONE**'s first note say so, and a session never fails or warns for it.
 - **One row per read and Azure SQL target type:**
 
   | Column | Type | What it holds |
@@ -141,7 +141,7 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
   | `run_id` | string | The history run that saved it (`session-<id>` for a session) |
   | `read_id` | string | One read: `<source>:<yyyymmddThhmmssZ>`, the same on each of its rows |
   | `source` | string | `session` (the session control's stop), `stop` (`stop-demo.ps1 -SaveHistory`), or `deploy` |
-  | `session_id` | string | The session whose stop read it; empty for `deploy` |
+  | `session_id` | string | The session whose stop read it; empty for `stop` and `deploy` |
   | `read_at_utc` | timestamp | When Azure Resource Manager was read |
   | `target` | string | `T2` |
   | `resource_name` | string | The SQL Server instance resource, `arcsql01` |
@@ -215,7 +215,7 @@ The owner's choice (2026-11-23): creams instead of white, earth tones, and softe
 
 - **New tables:** **Migration Readiness**, **Azure Costs**, **Cost Reads**, and **Cost Estimates**. Their columns are the table's, in the model's own words (`Read At UTC`, `Target Type`, `Readiness`, `Usage Date`, `Service Name`, `Cost`, and so on), with `run_id` and `report_date_utc` hidden, as the other tables. **Target** gets four rows for the costs: `ask`, `shared`, `control`, and `golden`.
 - **Unchanged:** **Scenario Runs** and **Incident Windows** have the same columns; they only hold T4's and T5's rows now.
-- **An older lakehouse:** the model leaves out a table the lakehouse doesn't have yet, and says so, as for the RCA tables (`FABRIC.SEMANTICMODEL.RCA`), until the next history step creates it.
+- **An older lakehouse:** the model leaves out a table the lakehouse doesn't have yet, and says so, as for the RCA tables (`FABRIC.SEMANTICMODEL.RCA`), until the next history step creates it: `FABRIC.SEMANTICMODEL.HISTORY`, a **Warning** with the RCA tables' fix (since 2026-12-09, for Migration Readiness).
 
 ### Validation, when built
 

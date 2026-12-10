@@ -57,6 +57,7 @@ $script:ActivityControlRoleActions = @(
     'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/write'
     'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/delete'
     'Microsoft.Insights/metrics/read'
+    'Microsoft.AzureArcData/sqlServerInstances/read'
     'Microsoft.Resources/tags/write'
     'Microsoft.Automation/automationAccounts/read'
     'Microsoft.Automation/automationAccounts/runbooks/read'
@@ -78,8 +79,8 @@ $script:SessionWriterRoleActions = @(
     'Microsoft.KeyVault/vaults/secrets/read'
     'Microsoft.KeyVault/vaults/secrets/write'
 )
-# What each action added on 2026-11-14 and 2026-11-19 could touch, for the grant's output (ADR 0026, ADR 0027,
-# docs/permissions.md).
+# What each action added on 2026-11-14, 2026-11-19, and 2026-12-09 could touch, for the grant's output (ADR 0026, ADR 0027,
+# ADR 0030's amendment of 2026-12-09, docs/permissions.md).
 $script:ActivityControlActionReach = [ordered]@{
     'Microsoft.DBforPostgreSQL/flexibleServers/write'                      = 'creates T4''s read replica; it could also change T4, which the runbook never does'
     'Microsoft.DBforPostgreSQL/flexibleServers/delete'                     = 'deletes T4''s read replica after a session; it could also delete T4, which the runbook never does (it deletes only a server whose replicationRole says it''s a read replica)'
@@ -90,6 +91,7 @@ $script:ActivityControlActionReach = [ordered]@{
     'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/write'  = 'creates T5''s container for a session, so its throughput bills only then; it could change any container in the demo resource group, which the runbook never does (it creates contosocare/patient-events only)'
     'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/delete' = 'deletes T5''s container after a session; it could delete any container in the demo resource group, which the runbook never does (it deletes contosocare/patient-events only); nothing of the account, its keys, its network, or its data plane'
     'Microsoft.Insights/metrics/read'                                      = 'reads T4''s, the replica''s, and T5''s Azure Monitor metrics for the history; read-only'
+    'Microsoft.AzureArcData/sqlServerInstances/read'                       = 'reads T2''s SQL Server instance enabled by Azure Arc at each session''s stop, for its migration readiness in the history (2026-12-09); read-only, and it could read any such instance''s settings in the demo resource group'
     'Microsoft.Resources/tags/write'                                       = 'marks the demo busy for the nightly stop and records the session; it could change any tag in the demo resource group'
     'Microsoft.KeyVault/vaults/secrets/read'                               = 'reads the session secrets'' properties (never their values through Azure Resource Manager); at those two secrets only'
     'Microsoft.KeyVault/vaults/secrets/write'                              = 'writes the session''s status and metrics; it could overwrite those two secrets'' values, at those two secrets only'
@@ -310,7 +312,9 @@ function Get-DemoActivityControlLackingText {
     )
 
     $without = [System.Collections.Generic.List[string]]::new()
-    if (@($Lacking | Where-Object { $_ -notlike 'Microsoft.DocumentDB/*' -and $_ -notlike 'Microsoft.Network/*' }).Count -gt 0) {
+    # Reads for the history alone (2026-12-09): T2's migration readiness at each session's stop.
+    $historyReads = @('Microsoft.AzureArcData/sqlServerInstances/read')
+    if (@($Lacking | Where-Object { $_ -notlike 'Microsoft.DocumentDB/*' -and $_ -notlike 'Microsoft.Network/*' -and $_ -notin $historyReads }).Count -gt 0) {
         $without.Add('a session in the control notebook runs without T4''s read replica, the busy marker, or the history''s metrics')
     }
     elseif (@($Lacking | Where-Object { $_ -like 'Microsoft.Network/*' }).Count -gt 0) {
@@ -318,6 +322,9 @@ function Get-DemoActivityControlLackingText {
     }
     if (@($Lacking | Where-Object { $_ -like 'Microsoft.DocumentDB/*' }).Count -gt 0) {
         $without.Add('T5''s container can''t exist only during a session: it stays between sessions, and its throughput keeps billing')
+    }
+    if ($Lacking -contains 'Microsoft.AzureArcData/sqlServerInstances/read') {
+        $without.Add('a session''s stop can''t read T2''s migration readiness, and the Insights app shows it as of each deploy instead of each session')
     }
     return ($without -join '; and ')
 }
@@ -545,8 +552,9 @@ function Get-DemoActivityControlRunbookSetting {
     $versions = Get-Content -LiteralPath (Join-Path -Path $script:RepoRoot -ChildPath 'config/versions.json') -Raw | ConvertFrom-Json -AsHashtable
     $apiVersions = [ordered]@{}
     # Microsoft.DocumentDB/databaseAccounts (2026-11-19, ADR 0027): T5's container, which a session creates and its stop
-    # deletes.
-    foreach ($type in 'Microsoft.Automation/automationAccounts', 'Microsoft.Compute/virtualMachines', 'Microsoft.Compute/virtualMachines/runCommands', 'Microsoft.Resources/resourceGroups', 'Microsoft.Sql/servers/databases', 'Microsoft.DBforPostgreSQL/flexibleServers', 'Microsoft.DBforPostgreSQL/flexibleServers/configurations', 'Microsoft.KeyVault/vaults', 'Microsoft.Resources/tags', 'Microsoft.Insights/metrics', 'Microsoft.DocumentDB/databaseAccounts') {
+    # deletes. Microsoft.AzureArcData/sqlServerInstances (2026-12-09, item 10): T2's migration readiness, which a session's
+    # stop reads.
+    foreach ($type in 'Microsoft.Automation/automationAccounts', 'Microsoft.Compute/virtualMachines', 'Microsoft.Compute/virtualMachines/runCommands', 'Microsoft.Resources/resourceGroups', 'Microsoft.Sql/servers/databases', 'Microsoft.DBforPostgreSQL/flexibleServers', 'Microsoft.DBforPostgreSQL/flexibleServers/configurations', 'Microsoft.KeyVault/vaults', 'Microsoft.Resources/tags', 'Microsoft.Insights/metrics', 'Microsoft.DocumentDB/databaseAccounts', 'Microsoft.AzureArcData/sqlServerInstances') {
         $apiVersions[$type] = [string]$versions['apiVersions'][$type]
         if (-not $apiVersions[$type]) {
             throw ('config/versions.json has no API version for {0}.' -f $type)

@@ -646,9 +646,9 @@ $firstRun = $liveReady -and ($liveOperation -eq 'created' -or $newLakehouse)
 # the subscription guard; one that can't list the tables runs nothing, and the model's step leaves the tables out.
 if ($liveReady -and -not $firstRun -and -not $RunLiveActivity -and $liveOperation -eq 'updated' -and $config -and -not $WhatIfPreference -and -not $guardFailed) {
     $tablePlan = Get-DemoRcaModelTablePlan -Config $config -WorkspaceId ([string]$fabric['workspaceId']) -LakehouseId ([string]$fabric['lakehouseId'])
-    $tableEvidence = $tablePlan.Result.evidence
-    if (@($tablePlan.Excluded).Count -gt 0 -and [bool]$tableEvidence['listed']) {
-        Write-DemoLog -Message ('NB_DatabaseHub_LiveActivity was updated, and the lakehouse doesn''t have {0} yet: the notebook runs once now and creates them, so the history model reads them.' -f (@($tableEvidence['excluded']) -join ', '))
+    # The RCA's tables and, since 2026-12-09, the history's added ones (migration_readiness), from one listing.
+    if (@($tablePlan.Excluded).Count -gt 0 -and [bool]$tablePlan.Listed) {
+        Write-DemoLog -Message ('NB_DatabaseHub_LiveActivity was updated, and the lakehouse doesn''t have {0} yet: the notebook runs once now and creates them, so the history model reads them.' -f (@($tablePlan.Missing) -join ', '))
         $firstRun = $true
     }
 }

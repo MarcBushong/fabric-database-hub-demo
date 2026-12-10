@@ -40,8 +40,9 @@ function Test-DemoSemanticModelData {
     blank for at least one of their values. The defaults are the axes the report's visuals put in context.
 
     .PARAMETER OptionalTable
-    Tables, by their model names, that the deployed model may not have: by default the Incident RCA's, which
-    configure-powerbi.ps1 leaves out while the lakehouse lacks them (Get-DemoRcaModelTablePlan; ADR 0031). They're counted
+    Tables, by their model names, that the deployed model may not have: by default the Incident RCA's and the history's
+    added since 2026-12-09 (Get-DemoHistoryExtraTable), which configure-powerbi.ps1 leaves out while the lakehouse lacks
+    them (Get-DemoRcaModelTablePlan; ADR 0031). They're counted
     first, in one query; one the model can't count isn't in it, so its rows and measures aren't checked, and the summary
     says so.
 
@@ -70,7 +71,7 @@ function Test-DemoSemanticModelData {
         [string[]] $Grain = @("'Telemetry Snapshots'[Bucket UTC]", "'Incident Windows'[Incident Key]", "'Signal'[Signal]"),
 
         [AllowEmptyCollection()]
-        [string[]] $OptionalTable = @(Get-DemoRcaHistoryTable | ForEach-Object Model)
+        [string[]] $OptionalTable = @(@(Get-DemoRcaHistoryTable | ForEach-Object Model) + @(Get-DemoHistoryExtraTable | ForEach-Object Model))
     )
 
     $docUrl = 'https://learn.microsoft.com/rest/api/power-bi/datasets/execute-queries-in-group'
@@ -332,7 +333,7 @@ function Test-DemoSemanticModelData {
     }
     if ($absent.Count -gt 0) {
         $counts['notInModel'] = $absent
-        $message += ' The deployed model doesn''t read {0} yet (FABRIC.SEMANTICMODEL.RCA says why), so their measures weren''t evaluated.' -f ($absent -join ', ')
+        $message += ' The deployed model doesn''t read {0} yet (FABRIC.SEMANTICMODEL.RCA and FABRIC.SEMANTICMODEL.HISTORY say why), so their measures weren''t evaluated.' -f ($absent -join ', ')
     }
     $remediation = switch ($status) {
         'Fail' { 'Fix the failing measures or tables above, then run configure-powerbi.ps1 again.' }

@@ -153,6 +153,9 @@ Describe 'Invoke-DemoHistorySnapshotStep (2026-11-06)' {
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRcaSidecarFetch -MockWith { $null }
         Mock -ModuleName DbHubDemo -CommandName Invoke-DemoRcaSidecarDrain -MockWith { }
         Mock -ModuleName DbHubDemo -CommandName Complete-DemoRcaSidecarSave -MockWith { $null }
+        # T2's migration readiness (item 10, 2026-12-09): a read that didn't work, unless a test says otherwise.
+        $script:readiness = [ordered]@{ version = 1; source = 'deploy'; sessionId = ''; status = 'Failed'; readAtUtc = '2026-12-09T16:00:00Z' }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -MockWith { $script:readiness }
 
         $script:progress = Join-Path -Path $TestDrive -ChildPath ('progress-' + [guid]::NewGuid().ToString('N') + '.json')
         InModuleScope DbHubDemo -Parameters @{ Path = $script:progress } { Initialize-DemoProgress -Path $Path -Model (New-DemoProgressModel -Catalog (Get-DemoProgressCatalog)) -Confirm:$false }
@@ -218,6 +221,33 @@ Describe 'Invoke-DemoHistorySnapshotStep (2026-11-06)' {
         @($script:warned).Count | Should -Be 0
     }
 
+    It 'sends T2''s migration readiness, read at the snapshot, as MIGRATION_READINESS to a copy of the notebook that knows it, and nothing for a read that didn''t work (item 10, 2026-12-09)' {
+        $script:readiness = [ordered]@{ version = 1; source = 'deploy'; sessionId = ''; status = 'Read'; readAtUtc = '2026-12-09T16:00:00Z'; resource = 'arcsql01'; enabled = $true; assessedAtUtc = '2026-12-06T23:00:00Z'; targets = [ordered]@{ azureSqlManagedInstance = [ordered]@{ readiness = 'Ready'; tier = 'General Purpose'; vcores = 4 } } }
+        $script:knows = $true
+        Mock -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -MockWith { [pscustomobject]@{ Known = $true; Has = $script:knows; Error = '' } }
+        $record = & $script:invoke
+        $record.status | Should -Be 'Pass'
+        $record.evidence.parameters.MIGRATION_READINESS | Should -Be 'sent'
+        $record.evidence.migrationReadiness.status | Should -Be 'Read'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -Times 1 -Exactly -ParameterFilter { $Source -eq 'deploy' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 1 -Exactly -ParameterFilter { $WorkspaceId -eq $script:workspaceId -and $Name -eq 'NB_DatabaseHub_LiveActivity' -and $Parameter -eq 'MIGRATION_READINESS' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 1 -Exactly -ParameterFilter { ($Parameter['MIGRATION_READINESS'] | ConvertFrom-Json).targets.azureSqlManagedInstance.readiness -eq 'Ready' }
+        # A copy of the notebook from before it would ignore it: not sent, said in the evidence only, and the run goes on.
+        $script:knows = $false
+        $record = & $script:invoke
+        $record.status | Should -Be 'Pass'
+        $record.evidence.parameters.MIGRATION_READINESS | Should -Be ''
+        $record.evidence.migrationReadiness.note | Should -Match 'from before T2''s readiness in the history'
+        # A read that didn't work sends nothing, asks the notebook nothing, and warns of nothing.
+        $script:knows = $true
+        $script:readiness = [ordered]@{ version = 1; source = 'deploy'; sessionId = ''; status = 'Failed'; readAtUtc = '2026-12-09T16:00:00Z' }
+        $record = & $script:invoke
+        $record.status | Should -Be 'Pass'
+        $record.evidence.parameters.MIGRATION_READINESS | Should -Be ''
+        $record.evidence.migrationReadiness.status | Should -Be 'Failed'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 2 -Exactly -ParameterFilter { $Parameter -eq 'MIGRATION_READINESS' }
+        @($script:warned).Count | Should -Be 0
+    }
     It 'says the earlier measure check came before this snapshot, and what stays blank with the baseline profile' {
         $script:done = @(New-DoneResult) + @(New-DemoResult -CheckId 'FABRIC.SEMANTICMODEL.MEASURES' -Area 'fabric' -Target 'fabric' -Status 'Warning' -Message 'The history report is empty until NB_DatabaseHub_LiveActivity saves its first snapshots.')
         $record = & $script:invoke @{ ActivityProfile = [pscustomobject]@{ Name = 'baseline'; HasIncidents = $false } }
@@ -971,5 +1001,68 @@ Describe 'deploy.ps1''s history snapshot with the Incident RCA''s evidence (2026
         # Never in DONE's way.
         $outcome = InModuleScope DbHubDemo -Parameters @{ Result = (@($script:done) + @($record)); State = (New-FinishedState); Config = $script:config } { Get-DemoDeploymentOutcome -Result $Result -State $State -Config $Config }
         $outcome.Kind | Should -Be 'Done'
+    }
+}
+
+Describe 'T2''s migration readiness for the history''s saves (item 10, 2026-12-09)' {
+    BeforeEach {
+        $script:config = New-TestConfig
+        $script:machine = '/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.HybridCompute/machines/arcsql01'
+        function New-Instance([string] $Name, [string] $Instance = 'MSSQLSERVER', [string] $Machine = $script:machine, [object] $Results = $null, [string] $Uploaded = '2026-12-06T23:00:12Z') {
+            $assessment = [ordered]@{ enabled = $true; assessmentUploadTime = $Uploaded }
+            if ($null -ne $Results) {
+                $assessment['skuRecommendationResults'] = $Results
+            }
+            [pscustomobject]@{ id = ('/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.AzureArcData/sqlServerInstances/{0}' -f $Name); name = $Name; properties = [pscustomobject]@{ instanceName = $Instance; containerResourceId = $Machine; migration = [pscustomobject]@{ assessment = [pscustomobject]$assessment } } }
+        }
+        $script:assessed = [ordered]@{
+            azureSqlManagedInstance = [ordered]@{ recommendationStatus = 'Ready'; targetSku = [ordered]@{ category = [ordered]@{ sqlServiceTier = 'GeneralPurpose' }; computeSize = 4 } }
+            azureSqlVirtualMachine  = [ordered]@{ recommendationStatus = 'Ready'; targetSku = [ordered]@{ computeSize = '8' } }
+            azureSqlDatabase        = [ordered]@{ recommendationStatus = 'Not Ready <b>'; targetSku = $null }
+        }
+        $script:instances = @()
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoArmCollection -MockWith { , @($script:instances) }
+    }
+
+    It 'reads the default instance on T2''s machine into the document the runbook writes, words and numbers only' {
+        # A named instance listed first, and T1's on its own machine: the default instance on T2's machine is read.
+        $script:instances = @(
+            (New-Instance -Name 'arcsql01-named' -Instance 'NAMED' -Results ([ordered]@{ azureSqlDatabase = [ordered]@{ recommendationStatus = 'Ready' } }))
+            (New-Instance -Name 'sqlvm01' -Machine '/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.HybridCompute/machines/sqlvm01' -Results $script:assessed)
+            (New-Instance -Name 'arcsql01' -Results $script:assessed)
+        )
+        $reading = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoMigrationReading -Config $C -Source 'stop' }
+        $reading['version'] | Should -Be 1
+        $reading['source'] | Should -Be 'stop'
+        $reading['sessionId'] | Should -Be ''
+        $reading['status'] | Should -Be 'Read'
+        $reading['resource'] | Should -Be 'arcsql01'
+        $reading['enabled'] | Should -BeTrue
+        $reading['assessedAtUtc'] | Should -Be '2026-12-06T23:00:12Z'
+        $reading['readAtUtc'] | Should -Match '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$'
+        @($reading['targets'].Keys) | Should -Be @('azureSqlManagedInstance', 'azureSqlVirtualMachine') -Because 'a readiness that isn''t words is left out'
+        $reading['targets']['azureSqlManagedInstance']['tier'] | Should -Be 'General Purpose'
+        $reading['targets']['azureSqlManagedInstance']['vcores'] | Should -Be 4
+        @($reading['targets']['azureSqlVirtualMachine'].Keys) | Should -Be @('readiness', 'vcores')
+        $reading['targets']['azureSqlVirtualMachine']['vcores'] | Should -Be 8
+        (ConvertTo-Json -InputObject $reading -Depth 6 -Compress) | Should -Not -Match '11111111-2222|/subscriptions/'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoArmCollection -Times 1 -Exactly -ParameterFilter { $SubscriptionId -eq '11111111-2222-3333-4444-555555555555' -and $Url -match '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.AzureArcData/sqlServerInstances\?api-version=' }
+    }
+
+    It 'says NoAssessment before Azure assessed T2, NotFound without T2''s instance, and Failed when Azure can''t be read, never throwing' {
+        $script:instances = @(New-Instance -Name 'arcsql01' -Uploaded '')
+        $reading = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoMigrationReading -Config $C -Source 'deploy' }
+        $reading['status'] | Should -Be 'NoAssessment'
+        $reading['resource'] | Should -Be 'arcsql01'
+        $reading['assessedAtUtc'] | Should -Be ''
+        @($reading['targets'].Keys).Count | Should -Be 0
+        $script:instances = @()
+        $reading = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoMigrationReading -Config $C -Source 'deploy' }
+        $reading['status'] | Should -Be 'NotFound'
+        @($reading.Keys) | Should -Be @('version', 'source', 'sessionId', 'status', 'readAtUtc')
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoArmCollection -MockWith { throw 'Reading https://management.azure.com/subscriptions/11111111-2222-3333-4444-555555555555/... failed: AuthorizationFailed' }
+        $reading = InModuleScope DbHubDemo -Parameters @{ C = $script:config } { Get-DemoMigrationReading -Config $C -Source 'deploy' }
+        $reading['status'] | Should -Be 'Failed'
+        (ConvertTo-Json -InputObject $reading -Compress) | Should -Not -Match 'AuthorizationFailed|11111111'
     }
 }

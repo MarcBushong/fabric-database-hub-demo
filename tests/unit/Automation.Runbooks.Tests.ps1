@@ -166,6 +166,31 @@ BeforeAll {
         $script:secretVersions = 0
         # A script block each secret write runs first, given the secret's name and the request's body (review of 15ad76d).
         $script:secretWriteHook = $null
+        # T2's SQL Server instances enabled by Azure Arc (2026-12-09, item 10): the demo resource group's list, as a session's
+        # stop reads it for T2's migration readiness, or the HTTP status Azure answers it with instead.
+        $script:arcStatus = 200
+        $script:arcInstances = @(New-ArcInstance)
+    }
+
+    # One Microsoft.AzureArcData/sqlServerInstances resource, as Sql Server Instances - List By Resource Group returns it:
+    # hosted on an Arc machine, with its migration assessment's readiness per Azure SQL target type.
+    function New-ArcInstance([string] $Name = 'arcsql01', [string] $Machine = 'arcsql01', [string] $Instance = 'MSSQLSERVER', [object] $Results = 'default', [object] $Enabled = $true, [string] $Uploaded = '2026-10-25T23:00:00Z') {
+        if ($Results -is [string] -and $Results -eq 'default') {
+            $Results = [ordered]@{
+                azureSqlManagedInstance = [ordered]@{ recommendationStatus = 'Ready'; targetSku = [ordered]@{ category = [ordered]@{ sqlServiceTier = 'GeneralPurpose' }; computeSize = 4 } }
+                azureSqlVirtualMachine  = [ordered]@{ recommendationStatus = 'Ready'; targetSku = [ordered]@{ computeSize = 4 } }
+                azureSqlDatabase        = [ordered]@{ recommendationStatus = 'Not Ready'; targetSku = $null }
+            }
+        }
+        $assessment = [ordered]@{ enabled = $Enabled; assessmentUploadTime = $Uploaded }
+        if ($null -ne $Results) {
+            $assessment['skuRecommendationResults'] = $Results
+        }
+        return [ordered]@{
+            id         = '/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.AzureArcData/sqlServerInstances/{0}' -f $Name
+            name       = $Name
+            properties = [ordered]@{ instanceName = $Instance; containerResourceId = '/subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo/providers/Microsoft.HybridCompute/machines/{0}' -f $Machine; migration = [ordered]@{ assessment = $assessment } }
+        }
     }
 
     # An Rca Run Command's instance view (Invoke-DemoControlRca): its result line, then the runner's own line, if any. -Action
@@ -290,6 +315,12 @@ BeforeAll {
                 }
                 if ($script:t5Container -in 'Present', 'Deleting') { return (New-Response 200 '{"name":"patient-events","properties":{"resource":{"id":"patient-events"}}}') }
                 return (New-Response 404 '{"error":{"code":"NotFound","message":"Resource Not Found."}}')
+            }
+            '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.AzureArcData/sqlServerInstances$' {
+                # T2's migration readiness at a session's stop (2026-12-09, item 10). Azure's 403 names the subscription.
+                if ($script:arcStatus -eq 403) { return (New-Response 403 '{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization to perform action Microsoft.AzureArcData/sqlServerInstances/read over scope /subscriptions/11111111-2222-3333-4444-555555555555/resourceGroups/rg-dbhub-demo."}}') }
+                if ($script:arcStatus -ne 200) { return (New-Response $script:arcStatus) }
+                return (New-Response 200 (ConvertTo-Json -InputObject ([ordered]@{ value = @($script:arcInstances) }) -Depth 12 -Compress))
             }
             '/resourceGroups/rg-dbhub-demo/providers/Microsoft\.Resources/tags/default$' {
                 if ($script:tagsForbidden) { return (New-Response 403 '{"error":{"code":"AuthorizationFailed","message":"The client does not have authorization to perform action Microsoft.Resources/tags/write."}}') }
@@ -1848,6 +1879,100 @@ Describe 'The control session (ADR 0026, 2026-11-14): one Run all, its read repl
         @($script:calls | Where-Object { $_.Path -match '/runCommands/' -and $_.Method -eq 'DELETE' -and $_.Path -notmatch '/runCommands/DbHubControl-rca-' }) | Should -BeNullOrEmpty
         @($script:rcaCommands | ForEach-Object { $_.Request.command }) | Should -Be @('export', 'export', 'sidecar-export', 'sidecar-export')
         @($script:rcaCommands | Where-Object { $script:rcaDeleted -notcontains $_.Name }) | Should -BeNullOrEmpty
+    }
+
+    It 'reads T2''s migration readiness at a session''s stop, once and after its billable work, into its stopped status (item 10, 2026-12-09)' {
+        Mock Invoke-DbHubArm {
+            $script:calls.Add([pscustomobject]@{ Method = $Method; Path = $Path; Body = $Body; At = $script:clock; TimeoutSec = $TimeoutSec; Attempts = $Attempts })
+            return (Invoke-TestAzure -Method $Method -Path $Path -Body $Body)
+        }
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:t4 = 'Ready'
+        $script:replica = 'Ready'
+        $script:replicaSku = 'Standard_D4ds_v5'
+        $script:groupTags = @{ DbHubT4Replica = 'Session'; DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        # A named instance on T2's guest, listed first, and T1's unified-inventory instance on its own machine: the default
+        # instance on T2's machine is the one read.
+        $script:arcInstances = @(
+            (New-ArcInstance -Name 'arcsql01-named' -Instance 'NAMED' -Results ([ordered]@{ azureSqlDatabase = [ordered]@{ recommendationStatus = 'Ready' } }))
+            (New-ArcInstance -Name 'sqlvm01' -Machine 'sqlvm01')
+            (New-ArcInstance)
+        )
+        $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context (New-TestContext)
+        $result.status | Should -Be 'Stopped'
+        $reading = (Get-SessionStatus).t2Migration
+        $reading.version | Should -Be 1
+        $reading.source | Should -Be 'session'
+        $reading.sessionId | Should -Be $script:sessionId
+        $reading.status | Should -Be 'Read'
+        $reading.resource | Should -Be 'arcsql01'
+        $reading.enabled | Should -BeTrue
+        ([datetime]$reading.assessedAtUtc).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-10-25T23:00:00Z'
+        ([datetime]$reading.readAtUtc).ToUniversalTime() | Should -BeGreaterOrEqual ([datetime]::new(2026, 10, 27, 15, 0, 0, [System.DateTimeKind]::Utc))
+        @($reading.targets.PSObject.Properties.Name) | Should -Be @('azureSqlManagedInstance', 'azureSqlVirtualMachine', 'azureSqlDatabase')
+        $reading.targets.azureSqlManagedInstance.readiness | Should -Be 'Ready'
+        $reading.targets.azureSqlManagedInstance.tier | Should -Be 'General Purpose'
+        $reading.targets.azureSqlManagedInstance.vcores | Should -Be 4
+        @($reading.targets.azureSqlVirtualMachine.PSObject.Properties.Name) | Should -Be @('readiness', 'vcores')
+        @($reading.targets.azureSqlDatabase.PSObject.Properties.Name) | Should -Be @('readiness')
+        $reading.targets.azureSqlDatabase.readiness | Should -Be 'Not Ready'
+        # One read of at most 30 seconds, never tried again, after the VMs' deallocation, the replica's delete, and T4's stop.
+        $read = @($script:calls | Where-Object { $_.Path -match '/Microsoft\.AzureArcData/sqlServerInstances$' })
+        $read.Count | Should -Be 1
+        $read[0].Method | Should -Be 'GET'
+        $read[0].TimeoutSec | Should -Be 30
+        $read[0].Attempts | Should -Be 1
+        $at = $script:calls.IndexOf($read[0])
+        foreach ($billable in @(
+                @{ Method = 'POST'; Path = '/virtualMachines/sqlvm01/deallocate$' }
+                @{ Method = 'POST'; Path = '/virtualMachines/archost01/deallocate$' }
+                @{ Method = 'DELETE'; Path = '/flexibleServers/pgreplica01-abc123$' }
+                @{ Method = 'POST'; Path = '/flexibleServers/pgflex01-abc123/stop$' }
+            )) {
+            $index = $script:calls.IndexOf((@($script:calls | Where-Object { $_.Method -eq $billable.Method -and $_.Path -match $billable.Path }) | Select-Object -First 1))
+            $index | Should -BeGreaterOrEqual 0 -Because $billable.Path
+            $index | Should -BeLessThan $at -Because $billable.Path
+        }
+    }
+
+    It 'records <Case> as <Expected> at a session''s stop, without Azure''s words, and the stop goes on (item 10, 2026-12-09)' -ForEach @(
+        @{ Case = 'a read the role refuses (no Azure Arc read before an Owner''s grant)'; ArcStatus = 403; Instances = ''; Expected = 'NotGranted' }
+        @{ Case = 'a read that failed'; ArcStatus = 503; Instances = ''; Expected = 'Failed' }
+        @{ Case = 'no instance on T2''s machine'; ArcStatus = 200; Instances = 'other'; Expected = 'NotFound' }
+        @{ Case = 'an instance Azure hasn''t assessed yet'; ArcStatus = 200; Instances = 'unassessed'; Expected = 'NoAssessment' }
+    ) {
+        $script:vm = @{ sqlvm01 = 'running'; archost01 = 'running' }
+        $script:t4 = 'Ready'
+        $script:groupTags = @{ DbHubBusyBy = 'session'; DbHubSessionId = $script:sessionId; DbHubSessionStartUtc = '2026-10-27T13:30:00Z' }
+        $script:arcStatus = $ArcStatus
+        if ($Instances -eq 'other') {
+            $script:arcInstances = @(New-ArcInstance -Name 'sqlvm01' -Machine 'sqlvm01')
+        }
+        elseif ($Instances -eq 'unassessed') {
+            $script:arcInstances = @(New-ArcInstance -Results $null -Uploaded '')
+        }
+        $context = New-TestContext
+        $result = Invoke-DbHubControl -WebhookData (New-Webhook @{ action = 'stop'; sessionId = $script:sessionId }) -Context $context
+        $result.status | Should -Be 'Stopped'
+        $stopped = Get-SessionStatus
+        $stopped.phase | Should -Be 'stopped'
+        @($stopped.failed) | Should -BeNullOrEmpty
+        $stopped.t2Migration.status | Should -Be $Expected
+        $stopped.t2Migration.source | Should -Be 'session'
+        $stopped.t2Migration.sessionId | Should -Be $script:sessionId
+        (ConvertTo-Json -InputObject $stopped.t2Migration -Depth 8 -Compress) | Should -Not -Match '11111111-2222|AuthorizationFailed|/subscriptions/'
+        @($context.Log | Where-Object { $_ -match 'AuthorizationFailed|11111111-2222' }) | Should -BeNullOrEmpty
+        if ($Expected -eq 'NoAssessment') {
+            $stopped.t2Migration.resource | Should -Be 'arcsql01'
+            @($stopped.t2Migration.targets.PSObject.Properties).Count | Should -Be 0
+            $stopped.t2Migration.assessedAtUtc | Should -BeNullOrEmpty
+        }
+        else {
+            @($stopped.t2Migration.PSObject.Properties.Name) | Should -Not -Contain 'targets'
+        }
+        if ($Expected -eq 'NotGranted') {
+            @($context.Log | Where-Object { $_ -match 'grant-safety-stop\.ps1 adds it' }).Count | Should -Be 1
+        }
     }
 
     It 'ends a session that a start-demo.ps1 session took over without stopping the demo at its planned end, and an explicit Stop now before it still stops everything (2026-11-20)' {
@@ -7104,6 +7229,19 @@ Describe 'Invoke-DbHubArm''s requests' {
         $null = Invoke-DbHubArm -Context (New-TestContext) -Method GET -Path ($script:demo + '/providers/Microsoft.Compute/virtualMachines/sqlvm01/instanceView') -ApiVersion '2024-07-01'
         $script:sent.ContentType | Should -BeNullOrEmpty
         $script:sent.Body | Should -BeNullOrEmpty
+    }
+
+    It 'tries a 429 or 5xx again up to -Attempts times, each within -TimeoutSec: three of 100 seconds by default, and one of 30 for a read after a stop''s billable work (item 10, 2026-12-09)' {
+        $script:tries = [System.Collections.Generic.List[int]]::new()
+        Mock Invoke-WebRequest { $script:tries.Add([int]$TimeoutSec); return [pscustomobject]@{ StatusCode = 503; Content = '' } }
+        Mock Start-Sleep { }
+        $path = $script:demo + '/providers/Microsoft.AzureArcData/sqlServerInstances'
+        (Invoke-DbHubArm -Context (New-TestContext) -Method GET -Path $path -ApiVersion '2026-01-01').StatusCode | Should -Be 503
+        @($script:tries) | Should -Be @(100, 100, 100)
+        $script:tries.Clear()
+        (Invoke-DbHubArm -Context (New-TestContext) -Method GET -Path $path -ApiVersion '2026-01-01' -TimeoutSec 30 -Attempts 1).StatusCode | Should -Be 503
+        @($script:tries) | Should -Be @(30)
+        Should -Invoke Start-Sleep -Times 2 -Exactly
     }
 }
 

@@ -62,6 +62,14 @@ relationship 'Incident Windows to Date'
     fromColumn: 'Incident Windows'.'Report Date UTC'
     toColumn: Date.Date
 
+relationship 'Migration Readiness to Target'
+    fromColumn: 'Migration Readiness'.'Target Key'
+    toColumn: Target.'Target Key'
+
+relationship 'Migration Readiness to Date'
+    fromColumn: 'Migration Readiness'.'Report Date UTC'
+    toColumn: Date.Date
+
 relationship 'RCA Sessions to Target'
     fromColumn: 'RCA Sessions'.'Target Key'
     toColumn: Target.'Target Key'

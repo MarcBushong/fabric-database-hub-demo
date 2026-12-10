@@ -1573,6 +1573,33 @@ Describe 'stop-demo.ps1 -SaveHistory (Save-DemoFabricHistory)' {
         }
         $script:notebookKnows = [pscustomobject]@{ Known = $true; Has = $true; Error = '' }
         Mock -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -MockWith { $script:notebookKnows }
+        # T2's migration readiness (item 10, 2026-12-09): a read that didn't work, unless a test says otherwise.
+        $script:readiness = [ordered]@{ version = 1; source = 'stop'; sessionId = ''; status = 'Failed'; readAtUtc = '2026-12-09T16:00:00Z' }
+        Mock -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -MockWith { $script:readiness }
+    }
+
+    It 'sends T2''s migration readiness, read now, as MIGRATION_READINESS to a copy of the notebook that knows it, and nothing for a read that didn''t work (item 10, 2026-12-09)' {
+        $script:readiness = [ordered]@{ version = 1; source = 'stop'; sessionId = ''; status = 'NoAssessment'; readAtUtc = '2026-12-09T16:00:00Z'; resource = 'arcsql01'; enabled = $true; assessedAtUtc = ''; targets = [ordered]@{} }
+        $saved = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
+        $saved.Result.status | Should -Be 'Pass'
+        $saved.Result.evidence['migrationReadiness']['sent'] | Should -BeTrue
+        $saved.Result.evidence['migrationReadiness']['status'] | Should -Be 'NoAssessment'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Get-DemoMigrationReading -Times 1 -Exactly -ParameterFilter { $Source -eq 'stop' }
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 1 -Exactly -ParameterFilter { ($Parameter['MIGRATION_READINESS'] | ConvertFrom-Json).status -eq 'NoAssessment' }
+        # A copy of the notebook from before it: not sent, in the evidence only, and the save is a Pass as before.
+        $script:notebookKnows = [pscustomobject]@{ Known = $true; Has = $false; Error = '' }
+        $saved = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
+        $saved.Result.status | Should -Be 'Pass'
+        $saved.Result.evidence['migrationReadiness']['sent'] | Should -BeFalse
+        $saved.Result.evidence['migrationReadiness']['note'] | Should -Match 'from before T2''s readiness in the history \(2026-12-09\)'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Invoke-DemoFabricNotebookRun -Times 1 -Exactly -ParameterFilter { -not $Parameter.Contains('MIGRATION_READINESS') }
+        # A read that didn't work: nothing sent, and the notebook isn't asked.
+        $script:notebookKnows = [pscustomobject]@{ Known = $true; Has = $true; Error = '' }
+        $script:readiness = [ordered]@{ version = 1; source = 'stop'; sessionId = ''; status = 'NotFound'; readAtUtc = '2026-12-09T16:00:00Z' }
+        $saved = InModuleScope DbHubDemo -Parameters @{ C = $script:historyConfig } { Save-DemoFabricHistory -Config $C }
+        $saved.Result.status | Should -Be 'Pass'
+        $saved.Result.evidence['migrationReadiness']['status'] | Should -Be 'NotFound'
+        Should -Invoke -ModuleName DbHubDemo -CommandName Test-DemoFabricNotebookParameter -Times 2 -Exactly -ParameterFilter { $Parameter -eq 'MIGRATION_READINESS' }
     }
 
     It 'sends T4''s metrics only to a copy of the notebook that knows POSTGRES_METRICS, and otherwise says so and asks to keep them (2026-11-16)' {

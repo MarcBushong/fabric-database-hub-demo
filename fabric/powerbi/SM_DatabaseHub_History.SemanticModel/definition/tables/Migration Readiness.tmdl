@@ -1,0 +1,87 @@
+/// T2's migration readiness, one row per read and Azure SQL target type: its SQL Server instance enabled by Azure Arc and the migration assessment Azure Arc uploads for it (properties.migration.assessment), as read at each session's stop, each stop-demo.ps1 -SaveHistory, and each deploy. A read before Azure assessed T2 is one row with an empty Target Type; a read that didn't work has no row (ADR 0030's amendment of 2026-12-09, item 10).
+table 'Migration Readiness'
+
+    /// The notebook's RUN_ID: session-<SESSION_ID> for a control session, as the other history tables.
+    column 'Run ID'
+        dataType: string
+        isHidden
+        sourceColumn: run_id
+
+    /// One read: <source>:<yyyymmddThhmmssZ>, the same on each of its rows.
+    column 'Read ID'
+        dataType: string
+        sourceColumn: read_id
+
+    /// Who read it: session (the session control at a session's stop), stop (stop-demo.ps1 -SaveHistory), or deploy.
+    column Source
+        dataType: string
+        sourceColumn: source
+
+    /// The session whose stop read it; empty for stop and deploy.
+    column 'Session ID'
+        dataType: string
+        sourceColumn: session_id
+
+    /// When Azure Resource Manager was read (UTC).
+    column 'Read At UTC'
+        dataType: dateTime
+        formatString: yyyy-mm-dd hh:nn
+        sourceColumn: read_at_utc
+
+    /// T2.
+    column 'Target Key'
+        dataType: string
+        isHidden
+        sourceColumn: target
+
+    /// The SQL Server instance resource enabled by Azure Arc.
+    column 'Resource Name'
+        dataType: string
+        sourceColumn: resource_name
+
+    /// Whether the instance's migration assessment is on.
+    column 'Assessment Enabled'
+        dataType: boolean
+        sourceColumn: assessment_enabled
+
+    /// When Azure Arc last uploaded the assessment (UTC): each Sunday at 23:00 on the server's clock, and after each deploy's first run. Empty until one has.
+    column 'Assessed At UTC'
+        dataType: dateTime
+        formatString: yyyy-mm-dd hh:nn
+        sourceColumn: assessed_at_utc
+
+    /// Azure's own name of the Azure SQL target: azureSqlDatabase, azureSqlManagedInstance, or azureSqlVirtualMachine. Empty on a read before Azure assessed T2.
+    column 'Target Type'
+        dataType: string
+        sourceColumn: target_type
+
+    /// Azure's recommendationStatus for the target, as Azure gives it, for example Ready or Not Ready. Empty on a read before Azure assessed T2.
+    column Readiness
+        dataType: string
+        sourceColumn: readiness
+
+    /// The recommended service tier, for example General Purpose; empty when Azure names none.
+    column 'Recommended Tier'
+        dataType: string
+        sourceColumn: recommended_tier
+
+    /// The recommended size in vCores; empty when Azure names none.
+    column 'Recommended vCores'
+        dataType: int64
+        formatString: #,0
+        summarizeBy: none
+        sourceColumn: recommended_vcores
+
+    /// The UTC date of the read; relates the table to Date, as the other history tables.
+    column 'Report Date UTC'
+        dataType: dateTime
+        isHidden
+        formatString: yyyy-mm-dd
+        sourceColumn: report_date_utc
+
+    partition 'Migration Readiness' = entity
+        mode: directLake
+        source
+            entityName: migration_readiness
+            schemaName: dbo
+            expressionSource: 'DirectLake - LH_DatabaseHub'

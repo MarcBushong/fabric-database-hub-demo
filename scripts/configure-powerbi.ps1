@@ -324,6 +324,8 @@ $model = Get-DemoFabricSemanticModelDefinition -WorkspaceId $lakehouseWorkspaceI
 if (-not ($CheckModelData -or $SkipModel)) {
     $rcaPlan = Get-DemoRcaModelTablePlan -Config $config -WorkspaceId $lakehouseWorkspaceId -LakehouseId $targetLakehouseId
     $results.Add($rcaPlan.Result)
+    # The history's tables added since 2026-12-09 (migration_readiness), the same way: FABRIC.SEMANTICMODEL.HISTORY.
+    $results.Add($rcaPlan.History)
     if (@($rcaPlan.Excluded).Count -gt 0) {
         $model = Get-DemoFabricSemanticModelDefinition -WorkspaceId $lakehouseWorkspaceId -LakehouseId $targetLakehouseId -DisplayName $modelName -ExcludeTable @($rcaPlan.Excluded) -SnapshotValueForm $SnapshotValueForm
     }

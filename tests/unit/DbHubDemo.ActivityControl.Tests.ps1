@@ -36,6 +36,8 @@ BeforeAll {
         'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/write'
         'Microsoft.DocumentDB/databaseAccounts/sqlDatabases/containers/delete'
         'Microsoft.Insights/metrics/read'
+        # T2's migration readiness, which a session's stop reads for the history (2026-12-09, item 10).
+        'Microsoft.AzureArcData/sqlServerInstances/read'
         'Microsoft.Resources/tags/write'
         'Microsoft.Automation/automationAccounts/read'
         'Microsoft.Automation/automationAccounts/runbooks/read'

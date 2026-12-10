@@ -824,7 +824,7 @@ assert dropped == [] and removed == [], (dropped, removed)
 ns, dropped, removed = run(PURGE_DEMO_TABLES=True)
 # The five history tables and the Incident RCA's fourteen (rca/history-tables.json, purge), then its two folders (purgeFiles),
 # each followed by Files/rca once it's empty, which this stand-in always says it is.
-assert dropped == ["DROP TABLE IF EXISTS " + table for table in ns["DEMO_TABLES"]] and len(dropped) == 19, dropped
+assert dropped == ["DROP TABLE IF EXISTS " + table for table in ns["DEMO_TABLES"]] and len(dropped) == 20, dropped
 assert removed == [("Files/rca/inbox", True), ("Files/rca", False), ("Files/rca/acks", True), ("Files/rca", False)], removed
 workspace, lakehouse = "-".join(("1" * 8, "2" * 4, "3" * 4, "4" * 4, "5" * 12)), "-".join(("6" * 8, "7" * 4, "8" * 4, "9" * 4, "a" * 12))
 ns, dropped, removed = run(PURGE_DEMO_TABLES=True, WORKSPACE_ID=workspace, LAKEHOUSE_ID=lakehouse)
@@ -1835,6 +1835,140 @@ print(json.dumps({name: list(value) for name, value in cases.items()}, default=s
         $body | Should -Match 'postgres, cosmos = globals\(\)\.get\("POSTGRES_CAPTURE"\), globals\(\)\.get\("COSMOS_CAPTURE"\)'
         $verdict = [regex]::Match($part3, '(?ms)^def monitor_beat_verdict\(.*?(?=^\S)').Value
         $verdict | Should -Not -Match 'https://|requests\.|get_token|getSecret|write_delta|_spark\('
+    }
+
+    It 'turns MIGRATION_READINESS into migration_readiness rows: one per target type, one empty while Azure hasn''t assessed T2, and none for a read that didn''t work (item 10, 2026-12-09)' {
+        # Needs Python 3 with pandas: set DBHUB_TEST_PYTHON to its python.
+        $interpreter = $pandasPython
+        $PSNativeCommandUseErrorActionPreference = $false
+        if (-not $interpreter) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $null = & $interpreter -c 'import pandas' 2>&1
+        if ($LASTEXITCODE -ne 0) {
+            Set-ItResult -Skipped -Because 'pandas is not installed for that Python (set DBHUB_TEST_PYTHON to a Python 3 with pandas)'
+            return
+        }
+        $script = Join-Path -Path $TestDrive -ChildPath 'migration-readiness.py'
+        Set-Content -LiteralPath $script -Encoding utf8NoBOM -Value @'
+import contextlib, io, json, sys, types
+sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
+cells = ["".join(cell["source"]) for cell in json.load(open(sys.argv[1], encoding="utf-8"))["cells"] if cell["cell_type"] == "code"]
+ns = {}
+exec(next(cell for cell in cells if cell.startswith("# Parameters cell")), ns)
+with contextlib.redirect_stdout(io.StringIO()):
+    for index, cell in enumerate(cells):
+        if cell.startswith("# Helpers, part"):
+            exec(compile(cell, "cell-%d" % index, "exec"), ns)
+ns["RUN_ID"] = "session-" + "a" * 32
+session = "a" * 32
+read = {"version": 1, "source": "session", "sessionId": session, "status": "Read", "readAtUtc": "2026-12-09T16:05:00Z", "resource": "arcsql01",
+        "enabled": True, "assessedAtUtc": "2026-12-06T23:00:12Z",
+        "targets": {"azureSqlManagedInstance": {"readiness": "Ready", "tier": "General Purpose", "vcores": 4},
+                    "azureSqlVirtualMachine": {"readiness": "Ready", "vcores": 4}, "azureSqlDatabase": {"readiness": "Not Ready"},
+                    "azureSqlSomethingElse": {"readiness": "Ready"}}}
+refused = {"version": 1, "source": "session", "sessionId": session, "status": "NotGranted", "readAtUtc": "2026-12-09T16:05:00Z"}
+
+
+def rows(document):
+    reading, error = ns["parse_migration_readiness"](document if isinstance(document, str) else json.dumps(document))
+    found = ns["migration_readiness_rows"](reading) if reading else []
+    return {"error": error, "rows": [{key: (None if value is None else str(value) if key.endswith("_utc") else value) for key, value in row.items()} for row in found]}
+
+
+cases = {
+    "read": rows(read),
+    "noAssessment": rows(dict(read, status="NoAssessment", targets={}, assessedAtUtc="")),
+    "readWithoutWords": rows(dict(read, targets={"azureSqlDatabase": {"readiness": "<b>Ready</b>"}})),
+    "notGranted": rows(refused),
+    "deploy": rows(dict(read, source="deploy", sessionId="")),
+    "badTierAndSize": rows(dict(read, targets={"azureSqlManagedInstance": {"readiness": "Ready", "tier": "General; DROP", "vcores": True}})),
+    "notJson": rows("{"),
+    "version2": rows(dict(read, version=2)),
+    "badSource": rows(dict(read, source="portal")),
+    "badResource": rows(dict(read, resource="/subscriptions/x")),
+    "badSession": rows(dict(read, sessionId="nope")),
+    "badTime": rows(dict(read, readAtUtc="yesterday")),
+}
+saved = []
+ns["write_delta"] = lambda table, found: saved.append([table, len(found)]) or len(found)
+out = io.StringIO()
+with contextlib.redirect_stdout(out):
+    for text in (json.dumps(read), json.dumps(refused), "", "{"):
+        ns["MIGRATION_READINESS"] = text
+        ns["save_migration_readiness"]()
+cases["saved"] = saved
+cases["printed"] = out.getvalue()
+cases["columns"] = [name for name, _ in ns["TABLE_COLUMNS"]["migration_readiness"]]
+cases["dateSource"] = list(ns["REPORT_DATE_SOURCES"]["migration_readiness"])
+print(json.dumps(cases))
+'@
+        $output = & $interpreter $script $nb.Path 2>&1
+        $LASTEXITCODE | Should -Be 0 -Because ($output -join "`n")
+        $result = ($output | Select-Object -Last 1) | ConvertFrom-Json -AsHashtable
+
+        $result['columns'] | Should -Be @('run_id', 'read_id', 'source', 'session_id', 'read_at_utc', 'target', 'resource_name', 'assessment_enabled', 'assessed_at_utc', 'target_type', 'readiness', 'recommended_tier', 'recommended_vcores', 'report_date_utc')
+        $result['dateSource'] | Should -Be @('read_at_utc')
+        $read = $result['read']['rows']
+        $result['read']['error'] | Should -BeNullOrEmpty
+        @($read | ForEach-Object { $_['target_type'] }) | Should -Be @('azureSqlDatabase', 'azureSqlManagedInstance', 'azureSqlVirtualMachine') -Because 'Azure''s three target types only, each once'
+        foreach ($row in $read) {
+            $row['run_id'] | Should -Be ('session-' + ('a' * 32))
+            $row['read_id'] | Should -Be 'session:20261209T160500Z'
+            $row['source'] | Should -Be 'session'
+            $row['session_id'] | Should -Be ('a' * 32)
+            $row['target'] | Should -Be 'T2'
+            $row['resource_name'] | Should -Be 'arcsql01'
+            $row['assessment_enabled'] | Should -BeTrue
+            $row['read_at_utc'] | Should -Be '2026-12-09 16:05:00+00:00'
+            $row['assessed_at_utc'] | Should -Be '2026-12-06 23:00:12+00:00'
+        }
+        $read[0]['readiness'] | Should -Be 'Not Ready'
+        $read[0]['recommended_tier'] | Should -Be ''
+        $read[0]['recommended_vcores'] | Should -BeNullOrEmpty
+        $read[1]['readiness'] | Should -Be 'Ready'
+        $read[1]['recommended_tier'] | Should -Be 'General Purpose'
+        $read[1]['recommended_vcores'] | Should -Be 4
+        $read[2]['recommended_tier'] | Should -Be ''
+        $read[2]['recommended_vcores'] | Should -Be 4
+        # While Azure hasn't assessed T2: one row, with its read's time, and empty target type and readiness.
+        foreach ($case in 'noAssessment', 'readWithoutWords') {
+            @($result[$case]['rows']).Count | Should -Be 1 -Because $case
+            $result[$case]['rows'][0]['target_type'] | Should -Be '' -Because $case
+            $result[$case]['rows'][0]['readiness'] | Should -Be '' -Because $case
+            $result[$case]['rows'][0]['read_id'] | Should -Be 'session:20261209T160500Z' -Because $case
+        }
+        $result['noAssessment']['rows'][0]['assessed_at_utc'] | Should -BeNullOrEmpty
+        # A read that didn't work writes nothing; neither does a document this notebook can't trust.
+        @($result['notGranted']['rows']).Count | Should -Be 0
+        $result['notGranted']['error'] | Should -BeNullOrEmpty
+        $result['deploy']['rows'][0]['read_id'] | Should -Be 'deploy:20261209T160500Z'
+        $result['deploy']['rows'][0]['session_id'] | Should -Be ''
+        $result['badTierAndSize']['rows'][0]['recommended_tier'] | Should -Be ''
+        $result['badTierAndSize']['rows'][0]['recommended_vcores'] | Should -BeNullOrEmpty
+        foreach ($case in 'notJson', 'version2', 'badSource', 'badResource', 'badSession', 'badTime') {
+            $result[$case]['error'] | Should -Not -BeNullOrEmpty -Because $case
+            @($result[$case]['rows']).Count | Should -Be 0 -Because $case
+        }
+        # One line each, and only the read's rows are written.
+        @($result['saved']).Count | Should -Be 1
+        $result['saved'][0] | Should -Be @('migration_readiness', 3)
+        $result['printed'] | Should -Match ([regex]::Escape('T2''s migration readiness, read at 2026-12-09 16:05 UTC (session): azureSqlDatabase Not Ready; azureSqlManagedInstance Ready; azureSqlVirtualMachine Ready.'))
+        $result['printed'] | Should -Match ([regex]::Escape('T2''s migration readiness wasn''t read at 2026-12-09 16:05 UTC (session): the session control''s role can''t read it yet, so the Insights app shows it as of the last deploy; an Owner''s ./scripts/grant-safety-stop.ps1 adds that read.'))
+        $result['printed'] | Should -Match ([regex]::Escape('T2''s migration readiness wasn''t saved: MIGRATION_READINESS it isn''t JSON.'))
+        @($result['printed'] -split "`n" | Where-Object { $_ }).Count | Should -Be 3
+    }
+
+    It 'takes T2''s migration readiness from a parameter, and makes no network call for it (item 10)' {
+        $parameters = @($nb.Code | Where-Object { $_.Source.StartsWith('# Parameters cell') })[0].Source
+        $parameters | Should -Match '(?m)^MIGRATION_READINESS = ""$'
+        $helpers = (@($nb.Code | Where-Object { $_.Source.StartsWith('# Helpers, part') }) | ForEach-Object Source) -join "`n"
+        foreach ($name in 'parse_migration_readiness', 'migration_readiness_rows') {
+            $body = [regex]::Match($helpers, ('(?ms)^def {0}\(.*?(?=^\S)' -f $name)).Value
+            $body | Should -Not -BeNullOrEmpty
+            $body | Should -Not -Match 'https://|requests\.|get_token|getSecret|write_delta|_spark\(' -Because $name
+        }
     }
 
     It 'turns the document Get-DemoPostgresHistoryParameter writes into postgresql rows and findings, and says so in one line without one (ADR 0025)' {
@@ -2885,13 +3019,13 @@ Describe 'Report tables for the Power BI history report (Phase 19)' {
         }
     }
 
-    It 'prepares the report tables in the persist cell, after the RCA evidence and both writes, and only when SAVE_RESULTS is True, then works out the kept values before a reference run''s exit (F35)' {
+    It 'prepares the report tables in the persist cell, after the RCA evidence, both writes, and T2''s migration readiness (item 10), and only when SAVE_RESULTS is True, then works out the kept values before a reference run''s exit (F35)' {
         $persist = @($live.Code | Where-Object { $_.Source -match '^# Persist:' })
         $persist.Count | Should -Be 1
         # The RCA evidence first, so its RCA.EVIDENCE finding is saved with the others (ADR 0031). The kept values come after
         # the session's rows (F35), and before a reference run that was passed evidence ends with RCA.EVIDENCE as its exit
         # value, since the exit ends the run.
-        $persist[0].Source | Should -Match '(?s)if SAVE_RESULTS:\s+#[^\n]*\n\s+save_rca_evidence\(\)\s+write_delta\("telemetry_snapshots", SNAPSHOT_ROWS\)\s+write_delta\("analysis_findings", FINDINGS\)\s+REPORT_TABLES = prepare_report_tables\(\)\s+#[^\n]*\n\s+SESSION_ROWS = [^\n]*\n\s+if SESSION_ROWS:\s+write_delta\("scenario_runs", SESSION_ROWS\)\s+#[^\n]*\n\s+KEPT_VALUES = save_kept_values\(\)\s+if REFERENCE_RUN and RCA_STATE\["passed"\] and _notebookutils\(\) is not None:\s+#[^\n]*\n\s+_notebookutils\(\)\.notebook\.exit\(rca_exit_value\(\)\)\s+else:'
+        $persist[0].Source | Should -Match '(?s)if SAVE_RESULTS:\s+#[^\n]*\n\s+save_rca_evidence\(\)\s+write_delta\("telemetry_snapshots", SNAPSHOT_ROWS\)\s+write_delta\("analysis_findings", FINDINGS\)\s+#[^\n]*\n\s+save_migration_readiness\(\)\s+REPORT_TABLES = prepare_report_tables\(\)\s+#[^\n]*\n\s+SESSION_ROWS = [^\n]*\n\s+if SESSION_ROWS:\s+write_delta\("scenario_runs", SESSION_ROWS\)\s+#[^\n]*\n\s+KEPT_VALUES = save_kept_values\(\)\s+if REFERENCE_RUN and RCA_STATE\["passed"\] and _notebookutils\(\) is not None:\s+#[^\n]*\n\s+_notebookutils\(\)\.notebook\.exit\(rca_exit_value\(\)\)\s+else:'
     }
 
     It 'creates missing tables, adds and backfills report_date_utc in UTC, and compacts tables with many files' {
@@ -2962,11 +3096,12 @@ Describe 'Report tables for the Power BI history report (Phase 19)' {
         }
     }
 
-    It 'drops incident_windows and every Incident RCA table in the deployment notebook''s cleanup, with the staged evidence and the acknowledgements, and says the semantic model needs the tables back' {
+    It 'drops incident_windows, migration_readiness, and every Incident RCA table in the deployment notebook''s cleanup, with the staged evidence and the acknowledgements, and says the semantic model needs the tables back' {
         $cleanup = @($deployment.Code | Where-Object { $_.Source -match '^# RESOURCE-CHANGING CELL: drops' })[0].Source
         $tables = @([regex]::Matches([regex]::Match($cleanup, '(?s)DEMO_TABLES = \((.*?)\)\n').Groups[1].Value, '"(\w+)"') | ForEach-Object { $_.Groups[1].Value })
         $purge = (Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'rca/history-tables.json') -Raw | ConvertFrom-Json).purge
-        $tables | Should -Be (@('validation_results', 'scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows') + @($purge))
+        # migration_readiness since 2026-12-09 (item 10): T2's migration readiness at each read.
+        $tables | Should -Be (@('validation_results', 'scenario_runs', 'telemetry_snapshots', 'analysis_findings', 'incident_windows', 'migration_readiness') + @($purge))
         $cleanup | Should -Match ('DEMO_FOLDERS = \({0}\)' -f [regex]::Escape((@((Get-Content -LiteralPath (Join-Path -Path $repoRoot -ChildPath 'rca/history-tables.json') -Raw | ConvertFrom-Json).purgeFiles) | ForEach-Object { '"{0}"' -f $_ }) -join ', '))
         $cleanup | Should -Match 'SM_DatabaseHub_History'
         $cleanup | Should -Match 'NB_DatabaseHub_LiveActivity runs with SAVE_RESULTS = True and recreates the tables'

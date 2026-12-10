@@ -474,7 +474,9 @@ function Save-DemoFabricHistory {
     Warning that says why, and the caller keeps the documents' list for the next save (Save-DemoRcaPending); so is a run
     that completed without writing it (the notebook left the staged file; review of 3b1348a). The save's RCA sidecars
     (2026-11-23, -RcaSidecar) go with the run as RCA_SIDECAR_FILE, for a copy of the notebook that declares it; the caller
-    reads what came of them in -RcaSidecar and says so in STOP.RCA.SIDECAR. Returns Result,
+    reads what came of them in -RcaSidecar and says so in STOP.RCA.SIDECAR. T2's migration readiness (2026-12-09, item 10) is
+    read then, and goes as MIGRATION_READINESS to a copy of the notebook that declares it (Add-DemoMigrationReadinessParameter;
+    the evidence's migrationReadiness says whether). Returns Result,
     StillRunning (the run hadn't finished when the wait ended, so the capacity mustn't be paused under it),
     PostgresDropped, CosmosDropped, RcaSaved (the evidence was passed, the run completed, and the notebook wrote it), and
     RcaNote (why not).
@@ -594,6 +596,9 @@ function Save-DemoFabricHistory {
             $parameters['COSMOS_METRICS'] = $CosmosMetrics
         }
     }
+    # T2's migration readiness (item 10, 2026-12-09), read now with your sign-in, for a copy of the notebook that knows
+    # MIGRATION_READINESS: the history keeps one reading per save.
+    $readiness = Add-DemoMigrationReadinessParameter -Config $Config -Parameter $parameters -WorkspaceId ([string](Get-DemoMemberValue -InputObject $resolved['fabric'] -Name 'workspaceId')) -Token $token -Source 'stop'
     $rcaRun = Invoke-DemoRcaNotebookRun -Config $resolved -Parameter $parameters -Token $token -Evidence $RcaEvidence -TimeoutMinutes $TimeoutMinutes -Sidecar $RcaSidecar
     $run = $rcaRun.Run
     $jobStatus = [string](Get-DemoMemberValue -InputObject $run.evidence -Name 'status')
@@ -605,6 +610,7 @@ function Save-DemoFabricHistory {
     if ($cosmosWithheld) {
         $evidence['cosmosMetrics'] = 'withheld'
     }
+    $evidence['migrationReadiness'] = [ordered]@{ sent = [bool]$readiness.Sent; status = [string]$readiness.Status; note = [string]$readiness.Note }
     # The RCA evidence that wasn't passed: a copy of the notebook from before the Incident RCA, or a file that couldn't be
     # staged. The documents' list is kept for the next save (STOP.RCA.PENDING).
     $rcaWithheld = if ($RcaEvidence -and -not $rcaRun.RcaSent) { [string]$rcaRun.RcaNote } else { '' }

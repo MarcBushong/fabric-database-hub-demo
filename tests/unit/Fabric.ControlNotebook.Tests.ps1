@@ -396,6 +396,15 @@ def stopped_status(session_id, ended, running=None, kept=None):
     return status
 
 
+def readiness_reading(session, read, status="Read"):
+    """T2's migration readiness as the runbook's stop reads it (Read-DbHubT2Migration, item 10, 2026-12-09)."""
+    reading = {"version": 1, "source": "session", "sessionId": session, "status": status, "readAtUtc": iso(read)}
+    if status == "Read":
+        reading.update(resource="arcsql01", enabled=True, assessedAtUtc="2026-11-09T23:00:00Z",
+                       targets={"azureSqlManagedInstance": {"readiness": "Ready", "tier": "General Purpose", "vcores": 4}})
+    return reading
+
+
 def cosmos_document(session, start, end):
     return {"version": 1, "sessionId": session, "capturedBy": "control", "capturedUtc": iso(end), "startUtc": iso(start), "endUtc": iso(end),
             "windowMinutes": int((end - start).total_seconds() // 60), "intervalMinutes": 1, "accounts": [{"target": "T5", "resourceName": "cosmos01-abc123"}],
@@ -412,14 +421,18 @@ if scenario in ("leftover", "leftoverplan", "leftoverjob"):
     VAULT["dbhub-session-metrics"] = json.dumps({"version": 1, "sessionId": "e" * 32, "capturedUtc": iso(earlier), "startUtc": iso(earlier - real_dt.timedelta(minutes=100)),
                                                  "endUtc": iso(earlier), "windowMinutes": 100, "intervalMinutes": 1, "servers": [], "series": [{"metric": "cpu_percent"}]}, separators=(",", ":"))
     if scenario == "leftoverplan":
-        # Its stop, which keeps its plan (2026-11-19): it ran its 90 minutes, accepted 10 minutes after its metrics start.
-        VAULT["dbhub-session-status"] = json.dumps(stopped_status("e" * 32, earlier, running_status("e" * 32, earlier - real_dt.timedelta(minutes=90), 90)))
+        # Its stop, which keeps its plan (2026-11-19): it ran its 90 minutes, accepted 10 minutes after its metrics start;
+        # and T2's migration readiness, which the stop read (item 10, 2026-12-09).
+        leftover = stopped_status("e" * 32, earlier, running_status("e" * 32, earlier - real_dt.timedelta(minutes=90), 90))
+        leftover["t2Migration"] = readiness_reading("e" * 32, earlier)
+        VAULT["dbhub-session-status"] = json.dumps(leftover)
 if scenario in ("stoppedend", "stoppedold"):
     # The app's Stop now cancelled the run that was ending session bbbb... while it waited for the telemetry (2026-11-19):
     # the runbook had stopped it and kept its metrics, 5 minutes ago ("stoppedold": 10 days ago). A runbook from before
     # 2026-11-19 wrote its stopped status, with no plan.
     ended = Clock.now - (real_dt.timedelta(days=10) if scenario == "stoppedold" else real_dt.timedelta(minutes=5))
-    VAULT["dbhub-session-status"] = json.dumps(stopped_status("b" * 32, ended))
+    # A stop whose role couldn't read T2's migration readiness yet (item 10, 2026-12-09): nothing to pass for it.
+    VAULT["dbhub-session-status"] = json.dumps(dict(stopped_status("b" * 32, ended), t2Migration=readiness_reading("b" * 32, ended, "NotGranted")))
     VAULT["dbhub-session-metrics"] = json.dumps({"version": 1, "sessionId": "b" * 32, "capturedUtc": iso(ended), "startUtc": iso(ended - real_dt.timedelta(minutes=90)),
                                                  "endUtc": iso(ended), "windowMinutes": 90, "intervalMinutes": 1, "servers": [], "series": [{"metric": "cpu_percent"}]}, separators=(",", ":"))
 if scenario in ("stoppedplan", "stoppedplannometrics"):
@@ -534,6 +547,9 @@ def runbook(body):
             if scenario == "earlierrca":
                 stopped["rcaEarlier"] = json.loads(VAULT["dbhub-session-status"]).get("rcaEarlier") or RUNNING_EARLIER[0]
             VAULT["dbhub-session-status"] = json.dumps(stopped)
+        if session and scenario == "sessioncosmos":
+            # A runbook with T2's migration readiness (item 10, 2026-12-09): the stop's read, in its stopped status.
+            VAULT["dbhub-session-status"] = json.dumps(dict(json.loads(VAULT["dbhub-session-status"]), t2Migration=readiness_reading(session, Clock.now)))
         if session:
             accepted = RUNBOOK["accepted"] or Clock.now
             document = {"version": 1, "sessionId": session, "capturedUtc": iso(Clock.now), "startUtc": iso(accepted), "endUtc": iso(Clock.now),
@@ -2490,6 +2506,11 @@ print(json.dumps({
         $cosmos.series[0].statusCode | Should -Be '429'
         ($job.POSTGRES_METRICS | ConvertFrom-Json).PSObject.Properties.Name | Should -Not -Contain 'cosmos'
         ($job.POSTGRES_METRICS | ConvertFrom-Json).sessionId | Should -Be $job.SESSION_ID
+        # T2's migration readiness that the stop read (item 10, 2026-12-09), as its own parameter.
+        $readiness = $job.MIGRATION_READINESS | ConvertFrom-Json
+        $readiness.sessionId | Should -Be $job.SESSION_ID
+        $readiness.status | Should -Be 'Read'
+        $readiness.targets.azureSqlManagedInstance.readiness | Should -Be 'Ready'
     }
 
     It 'leaves T5''s ACTIVITIES entry out when T5 isn''t one of the demo''s targets, and lists T5''s beats only until its own end' {
@@ -2623,6 +2644,8 @@ print(json.dumps(out))
             (& $utc $plan.endUtc) | Should -Be '2026-11-13T14:00:00Z'
             (& $utc $report.refs[0].args.WINDOW_START_UTC) | Should -Be '2026-11-13T12:25:00Z'
             $report.printed | Should -Not -Match 'without its beats'
+            # T2's migration readiness from its stopped status (item 10, 2026-12-09).
+            ($report.refs[0].args.MIGRATION_READINESS | ConvertFrom-Json).sessionId | Should -Be ('e' * 32)
         }
         if ($Scenario -eq 'leftovercosmos') {
             # T5's alone: COSMOS_METRICS, and no POSTGRES_METRICS for an empty T4 document.
@@ -2656,6 +2679,9 @@ print(json.dumps(out))
             @($report.order) | Should -Be @('sent:stop', 'history:bbbbbbbb')
             $report.refs[0].args.SESSION_ID | Should -Be ('b' * 32)
             $report.refs[0].args.PSObject.Properties.Name | Should -Contain 'POSTGRES_METRICS'
+            # Its stop couldn't read T2's migration readiness (NotGranted, item 10): nothing goes for it, and nothing warns.
+            $report.refs[0].args.PSObject.Properties.Name | Should -Not -Contain 'MIGRATION_READINESS'
+            $report.printed | Should -Not -Match 'migration readiness'
             # Its window from its metrics, five minutes either side (ConvertFrom-Json reads the times as dates).
             ([datetime]$report.refs[0].args.WINDOW_START_UTC).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-11-14T12:20:00Z'
             ([datetime]$report.refs[0].args.WINDOW_END_UTC).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') | Should -Be '2026-11-14T14:00:00Z'

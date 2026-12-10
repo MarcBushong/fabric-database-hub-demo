@@ -136,6 +136,8 @@ function Invoke-DemoHistorySnapshotRun {
        (Invoke-DemoRcaSidecarFetch), staged with the run as RCA_SIDECAR_FILE, more runs for what's left
        (Invoke-DemoRcaSidecarDrain), and acknowledged on the VMs at once; DEPLOY.RCA.SIDECAR goes into the record's message
        and evidence (rca.sidecar), and its Warning makes a Pass a Warning too.
+       T2's migration readiness (2026-12-09, item 10), read then, goes with the run as MIGRATION_READINESS for a copy of
+       the notebook that declares it (Add-DemoMigrationReadinessParameter; the record's evidence migrationReadiness).
     4. The refresh (Find-DemoSemanticModel, Invoke-DemoSemanticModelRefresh with -TableRetryMinutes 0, at most
        -RefreshTimeoutSeconds): Direct Lake framing, so the report shows the new rows now. Pass (Saved) when it passed;
        otherwise a Warning (SavedNotRefreshed): the snapshots are saved, and Direct Lake picks them up by itself (Keep
@@ -252,6 +254,10 @@ function Invoke-DemoHistorySnapshotRun {
     # next save (Save-DemoRcaPending). Its sidecars (2026-11-23), after it: fetched (Invoke-DemoRcaSidecarFetch), staged
     # with the run as RCA_SIDECAR_FILE, more runs for what's left while the VMs run (Invoke-DemoRcaSidecarDrain, F9), and
     # acknowledged on the VMs at once (Complete-DemoRcaSidecarSave -Now: DEPLOY.RCA.SIDECAR, in this record).
+    # T2's migration readiness (item 10, 2026-12-09), read now, as MIGRATION_READINESS for a copy of the notebook that knows
+    # it: the history keeps one reading per save (migration_readiness).
+    $readiness = Add-DemoMigrationReadinessParameter -Config $Config -Parameter $Parameter -WorkspaceId $workspaceId -Token $token -Source 'deploy'
+    $evidence['migrationReadiness'] = [ordered]@{ sent = [bool]$readiness.Sent; status = [string]$readiness.Status; note = [string]$readiness.Note }
     $export = Invoke-DemoRcaScriptExport -Config $Config -CheckPrefix DEPLOY
     $sidecar = Invoke-DemoRcaSidecarFetch -Config $Config -CheckPrefix DEPLOY -Runs 3
     $rcaRun = $null
@@ -551,6 +557,7 @@ function Invoke-DemoHistorySnapshotStep {
     # file too (2026-11-23).
     $sent['RCA_EVIDENCE_FILE'] = if ($parameters.Contains('RCA_EVIDENCE_FILE')) { 'sent' } else { '' }
     $sent['RCA_SIDECAR_FILE'] = if ($parameters.Contains('RCA_SIDECAR_FILE')) { 'sent' } else { '' }
+    $sent['MIGRATION_READINESS'] = if ($parameters.Contains('MIGRATION_READINESS')) { 'sent' } else { '' }
     $item = & $record $answer
     $state = switch ([string]$item.status) {
         'Pass' { 'Done' }

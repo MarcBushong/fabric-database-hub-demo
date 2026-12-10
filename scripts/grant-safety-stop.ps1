@@ -25,8 +25,8 @@ would do. It never signs in or changes the Azure CLI context: sign in first with
 Since 2026-11-14 (ADR 0026) it also grants the on-demand control's roles, which deploy.ps1 sets up in every deployment:
 "DbHub Demo Activity Operator" for id-<prefix>-automation at the demo resource group (A1) and the control's Automation
 account (A2), with the session's actions (create and delete T4's read replica, set its streaming delay, read the servers'
-metrics, tag the demo resource group, and since 2026-11-19 create, read, and
-delete T5's container); "DbHub Demo Session Writer" for the same identity at the control vault's two session secrets
+metrics, tag the demo resource group, since 2026-11-19 create, read, and delete T5's container, and since 2026-12-09
+read T2's migration readiness at a session's stop); "DbHub Demo Session Writer" for the same identity at the control vault's two session secrets
 only (A4); and Key Vault Secrets User on the control vault's three secrets for you, the environment's deployer, and
 control.notebookUserObjectIds (A3). The deployer (2026-11-19) is the person whose deploy.ps1 last set up the control
 vault, as Azure records it on the vault (CONTROL.ROLE.DEPLOYER), so a Contributor who deployed can Run all in

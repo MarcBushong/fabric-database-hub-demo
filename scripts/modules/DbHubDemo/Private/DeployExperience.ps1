@@ -851,14 +851,17 @@ function Get-DemoOwnerGrantNote {
     if ($stopRole.Count -eq 0 -and $controlRoles.Count -eq 0) {
         return [pscustomobject]@{ Text = ''; SessionWaits = $false; StopCovered = $false }
     }
-    # An operator role that lacks only its network join actions (2026-11-23): Run all runs a whole session, and only T4's
-    # read replica waits for the grant, where Azure checks those joins.
-    $joinOnly = {
+    # An operator role that lacks only its network join actions (2026-11-23), or the history's read of T2's migration
+    # readiness (2026-12-09), or both: Run all runs a whole session; T4's read replica waits for the grant where Azure checks
+    # those joins, and the history keeps T2's readiness as of each deploy.
+    $historyRead = 'Microsoft.AzureArcData/sqlServerInstances/read'
+    $lackingOf = { param($Item) @(Get-DemoActivityControlList -InputObject (Get-DemoMemberValue -InputObject $Item -Name 'evidence') -Name 'lacking') }
+    $optionalOnly = {
         param($Item)
-        $lacking = @(Get-DemoActivityControlList -InputObject (Get-DemoMemberValue -InputObject $Item -Name 'evidence') -Name 'lacking')
-        [string]$Item.checkId -eq 'CONTROL.ROLE.DEFINITION' -and $lacking.Count -gt 0 -and @($lacking | Where-Object { [string]$_ -notlike 'Microsoft.Network/*' }).Count -eq 0
+        $lacking = @(& $lackingOf $Item)
+        [string]$Item.checkId -eq 'CONTROL.ROLE.DEFINITION' -and $lacking.Count -gt 0 -and @($lacking | Where-Object { [string]$_ -notlike 'Microsoft.Network/*' -and [string]$_ -ne $historyRead }).Count -eq 0
     }
-    $sessionRoles = @($controlRoles | Where-Object { -not (& $joinOnly $_) })
+    $sessionRoles = @($controlRoles | Where-Object { -not (& $optionalOnly $_) })
     $command = if ($stopRole.Count) { [string](Get-DemoMemberValue -InputObject (Get-DemoMemberValue -InputObject $stopRole[0] -Name 'evidence') -Name 'command') } else { '' }
     if (-not $command) {
         $source = @($stopRole) + @($controlRoles) | Select-Object -First 1
@@ -872,7 +875,13 @@ function Get-DemoOwnerGrantNote {
         $waits.Add('Run all can''t run a whole session (from a PC, ./scripts/start-demo.ps1 works)')
     }
     elseif ($controlRoles.Count) {
-        $waits.Add('Run all can''t create T4''s read replica where Azure checks that it may join T4''s subnet, as in West Central US (from a PC, ./scripts/start-demo.ps1 creates it)')
+        $lacking = @($controlRoles | ForEach-Object { & $lackingOf $_ })
+        if (@($lacking | Where-Object { [string]$_ -like 'Microsoft.Network/*' }).Count) {
+            $waits.Add('Run all can''t create T4''s read replica where Azure checks that it may join T4''s subnet, as in West Central US (from a PC, ./scripts/start-demo.ps1 creates it)')
+        }
+        if ($lacking -contains $historyRead) {
+            $waits.Add('the Insights app shows T2''s migration readiness as of each deploy, not each session')
+        }
     }
     if ($stopRole.Count) {
         $waits.Add('nothing stops T4 when Azure starts it again 7 days after a stop')

@@ -484,6 +484,21 @@ Describe 'The one ending: DONE or NOT DONE (brief items 1, 15, 16)' {
         $outcome.SessionWaitsForGrant | Should -BeTrue
         $mixed = New-DemoResult -CheckId 'CONTROL.ROLE.DEFINITION' -Area 'workload' -Target 'subscription' -Status 'Warning' -Message 'The custom role "DbHub Demo Activity Operator" lacks 3 of its approved actions.' -Evidence ([ordered]@{ role = 'DbHub Demo Activity Operator'; lacking = (@($joins) + @('Microsoft.Resources/tags/write')) }) -Remediation ('An Owner of the subscription runs, signed in with multifactor authentication: {0}' -f $grant)
         (& $outcomeOf @($mixed)).SessionWaitsForGrant | Should -BeTrue
+
+        # The history's read of T2's migration readiness (item 10, 2026-12-09) never keeps Run all from a whole session: it
+        # names only what waits, alone or with the joins.
+        $arc = 'Microsoft.AzureArcData/sqlServerInstances/read'
+        $readiness = 'the Insights app shows T2''s migration readiness as of each deploy, not each session'
+        $arcOnly = New-DemoResult -CheckId 'CONTROL.ROLE.DEFINITION' -Area 'workload' -Target 'subscription' -Status 'Warning' -Message 'The custom role "DbHub Demo Activity Operator" lacks 1 of its approved actions.' -Evidence ([ordered]@{ role = 'DbHub Demo Activity Operator'; lacking = @($arc) }) -Remediation ('An Owner of the subscription runs, signed in with multifactor authentication: {0}' -f $grant)
+        $outcome = & $outcomeOf @($arcOnly)
+        $outcome.Notes[0] | Should -Be ('First, once: an Owner of the subscription runs {0}, which grants the nightly safety stop''s and the session control''s roles. Until then, {1}.' -f $grant, $readiness)
+        $outcome.SessionWaitsForGrant | Should -BeFalse
+        $arcAndJoins = New-DemoResult -CheckId 'CONTROL.ROLE.DEFINITION' -Area 'workload' -Target 'subscription' -Status 'Warning' -Message 'The custom role "DbHub Demo Activity Operator" lacks 3 of its approved actions.' -Evidence ([ordered]@{ role = 'DbHub Demo Activity Operator'; lacking = (@($joins) + @($arc)) }) -Remediation ('An Owner of the subscription runs, signed in with multifactor authentication: {0}' -f $grant)
+        $outcome = & $outcomeOf @($arcAndJoins)
+        $outcome.Notes[0] | Should -Match ('Until then, Run all can''t create T4''s read replica .* and {0}\.$' -f [regex]::Escape($readiness))
+        $outcome.SessionWaitsForGrant | Should -BeFalse
+        (InModuleScope DbHubDemo -Parameters @{ Lacking = @($arc) } { Get-DemoActivityControlLackingText -Lacking $Lacking }) | Should -Be 'a session''s stop can''t read T2''s migration readiness, and the Insights app shows it as of each deploy instead of each session'
+        (InModuleScope DbHubDemo -Parameters @{ Lacking = @($arc, 'Microsoft.Resources/tags/write') } { Get-DemoActivityControlLackingText -Lacking $Lacking }) | Should -Match '^a session in the control notebook runs without '
     }
 
     It 'names only the scripts for each session while Run all isn''t ready: Fabric skipped, or the notebook not in Fabric yet (the review of dd5aee1)' {

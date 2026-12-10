@@ -238,7 +238,8 @@ function Invoke-DbHubArm {
     .SYNOPSIS
     One Azure Resource Manager request under the configured subscription. Returns StatusCode (0 when the request
     couldn't be sent), Body (parsed JSON or $null), and Error (redacted text). HTTP errors don't throw; 429 and 5xx
-    are tried again, at most 3 times.
+    are tried again, at most -Attempts times (3), each with -TimeoutSec (100): a read that must stay short, after a stop's
+    billable work (item 10, 2026-12-09), asks for one try of 30 seconds.
     #>
     param(
         [Parameter(Mandatory = $true)]
@@ -255,7 +256,13 @@ function Invoke-DbHubArm {
         [string] $ApiVersion,
 
         [AllowNull()]
-        [object] $Body
+        [object] $Body,
+
+        [ValidateRange(1, 300)]
+        [int] $TimeoutSec = 100,
+
+        [ValidateRange(1, 3)]
+        [int] $Attempts = 3
     )
 
     $prefix = '/subscriptions/{0}/' -f [string]$Context.Settings.subscriptionId
@@ -274,7 +281,7 @@ function Invoke-DbHubArm {
         Uri             = ('{0}{1}{2}api-version={3}' -f $script:DbHubArmRoot, $Path, $separator, $ApiVersion)
         Headers         = @{ Authorization = ('Bearer ' + $Context.Token) }
         UseBasicParsing = $true
-        TimeoutSec      = 100
+        TimeoutSec      = $TimeoutSec
     }
     if ($null -ne $Body) {
         $request['Body'] = [System.Text.Encoding]::UTF8.GetBytes(($Body | ConvertTo-Json -Depth 20 -Compress))
@@ -310,7 +317,7 @@ function Invoke-DbHubArm {
                 $content = [string]$_.ErrorDetails.Message
             }
         }
-        if (($status -eq 429 -or $status -ge 500) -and $attempt -lt 3) {
+        if (($status -eq 429 -or $status -ge 500) -and $attempt -lt $Attempts) {
             Start-Sleep -Seconds (10 * $attempt)
             continue
         }
@@ -13139,7 +13146,101 @@ function Write-DbHubStopStatus {
             $status['rcaLines'] = $lines
         }
     }
+    # T2's migration readiness at each session's stop (item 10, 2026-12-09), after the stop's billable work, for the history.
+    $status['t2Migration'] = Read-DbHubT2Migration -Context $Context -SessionId $session
     $null = Write-DbHubSessionStatus -Context $Context -Status $status
+}
+
+$script:DbHubT2MigrationTargets = @('azureSqlManagedInstance', 'azureSqlVirtualMachine', 'azureSqlDatabase')
+
+function Read-DbHubT2Migration {
+    <#
+    .SYNOPSIS
+    T2's migration readiness at a session's stop (item 10, 2026-12-09; ADR 0030's amendment of 2026-12-09): one read of the
+    demo resource group's Microsoft.AzureArcData/sqlServerInstances, one try of at most 30 seconds, after the stop's
+    billable work. The instance hosted on T2's Arc machine (t2GuestName), the default instance first, and its
+    properties.migration.assessment, as Get-DemoT2Migration reads it at each deploy: each Azure SQL target type's readiness
+    in Azure's own words, the recommended tier and vCores, and when Azure Arc uploaded the assessment. Words and numbers
+    only, each checked against a pattern, and never Azure's error text, which can name the subscription. Returns the
+    stopped status's t2Migration member: version 1, source session, sessionId, status (Read, NoAssessment, NotFound,
+    NotGranted: the role has no Microsoft.AzureArcData/sqlServerInstances/read yet, or Failed), readAtUtc, and with Read or
+    NoAssessment resource, enabled, assessedAtUtc, and targets ({type: {readiness, tier, vcores}}). Never throws.
+    https://learn.microsoft.com/rest/api/arcdata/sql-server-instances/list-by-resource-group
+    #>
+    param(
+        [Parameter(Mandatory = $true)]
+        [object] $Context,
+
+        [AllowEmptyString()]
+        [string] $SessionId = ''
+    )
+
+    $settings = $Context.Settings
+    $answer = [ordered]@{ version = 1; source = 'session'; sessionId = $SessionId; status = 'Failed'; readAtUtc = (ConvertTo-DbHubTimeText -Value (Get-DbHubUtcNow)) }
+    try {
+        $version = Get-DbHubApiVersion -Settings $settings -Type 'Microsoft.AzureArcData/sqlServerInstances'
+        $read = Invoke-DbHubArm -Context $Context -Method GET -Path ('{0}/providers/Microsoft.AzureArcData/sqlServerInstances' -f (Get-DbHubDemoPath -Settings $settings)) -ApiVersion $version -TimeoutSec 30 -Attempts 1
+        if ($read.StatusCode -eq 403) {
+            $answer['status'] = 'NotGranted'
+            Write-DbHubLog -Context $Context -Message 'T2''s migration readiness wasn''t read: the session control''s role has no Microsoft.AzureArcData/sqlServerInstances/read yet; an Owner''s ./scripts/grant-safety-stop.ps1 adds it, and deploy.ps1 reads it meanwhile.'
+            return $answer
+        }
+        if ($read.StatusCode -ne 200) {
+            Write-DbHubLog -Context $Context -Message ('T2''s migration readiness wasn''t read: HTTP {0}.' -f $read.StatusCode)
+            return $answer
+        }
+        $machine = '/providers/Microsoft.HybridCompute/machines/{0}' -f [string]$settings.t2GuestName
+        $hosted = @(@(Get-DbHubMember -InputObject $read.Body -Name 'value') | Where-Object {
+                $null -ne $_ -and ([string](Get-DbHubMember -InputObject (Get-DbHubMember -InputObject $_ -Name 'properties') -Name 'containerResourceId')).EndsWith($machine, [System.StringComparison]::OrdinalIgnoreCase)
+            } | Sort-Object -Property @{ Expression = { [string](Get-DbHubMember -InputObject (Get-DbHubMember -InputObject $_ -Name 'properties') -Name 'instanceName') -ne 'MSSQLSERVER' } })
+        $name = ''
+        if ($hosted.Count -gt 0) {
+            $name = [string](Get-DbHubMember -InputObject $hosted[0] -Name 'name')
+        }
+        if ($name -notmatch '^[A-Za-z0-9._-]{1,128}$') {
+            $answer['status'] = 'NotFound'
+            return $answer
+        }
+        $assessment = Get-DbHubMember -InputObject (Get-DbHubMember -InputObject (Get-DbHubMember -InputObject $hosted[0] -Name 'properties') -Name 'migration') -Name 'assessment'
+        $results = Get-DbHubMember -InputObject $assessment -Name 'skuRecommendationResults'
+        $targets = [ordered]@{}
+        foreach ($key in $script:DbHubT2MigrationTargets) {
+            $result = Get-DbHubMember -InputObject $results -Name $key
+            $readiness = [string](Get-DbHubMember -InputObject $result -Name 'recommendationStatus')
+            if ($readiness -cnotmatch '^[A-Za-z][A-Za-z ]{0,31}$') {
+                continue
+            }
+            $entry = [ordered]@{ readiness = $readiness }
+            $sku = Get-DbHubMember -InputObject $result -Name 'targetSku'
+            $tier = ([string](Get-DbHubMember -InputObject (Get-DbHubMember -InputObject $sku -Name 'category') -Name 'sqlServiceTier')) -creplace '([a-z])([A-Z])', '$1 $2'
+            if ($tier -cmatch '^[A-Za-z][A-Za-z ]{0,47}$') {
+                $entry['tier'] = $tier
+            }
+            $size = [string](Get-DbHubMember -InputObject $sku -Name 'computeSize')
+            if ($size -match '^[1-9][0-9]{0,3}$') {
+                $entry['vcores'] = [int]$size
+            }
+            $targets[$key] = $entry
+        }
+        $enabled = Get-DbHubMember -InputObject $assessment -Name 'enabled'
+        $uploaded = ConvertTo-DbHubUtc -Value (Get-DbHubMember -InputObject $assessment -Name 'assessmentUploadTime')
+        $answer['status'] = 'NoAssessment'
+        if ($targets.Count -gt 0) {
+            $answer['status'] = 'Read'
+        }
+        $answer['resource'] = $name
+        $answer['enabled'] = ($enabled -eq $true -or [string]$enabled -eq 'true')
+        $answer['assessedAtUtc'] = ''
+        if ($null -ne $uploaded) {
+            $answer['assessedAtUtc'] = ConvertTo-DbHubTimeText -Value $uploaded
+        }
+        $answer['targets'] = $targets
+    }
+    catch {
+        Write-DbHubLog -Context $Context -Message ('T2''s migration readiness wasn''t read: {0}' -f $_.Exception.GetType().Name)
+        $answer['status'] = 'Failed'
+    }
+    return $answer
 }
 
 function Invoke-DbHubControl {

@@ -10652,6 +10652,75 @@ The owner's request of 2026-12-09: "Go ahead and do all the suggestions you prov
 
 **Risks.** Run all can't read a job's state, so a start's job that ran but couldn't write its status reads as not started. Its Warning names that case and its fix, as before. The live proof: the normal path shows no "queued" line.
 
+#### (e) T2's migration readiness at every session (item 10)
+
+**Work summary.** The Insights app showed T2's migration readiness as of the last deploy only (`Get-DemoT2Migration`, in `dbhub-app.json`). The coordinator's decision: the session control reads it at each session's stop, with the metrics, the history keeps one row per read, and the app shows the latest with its time, and its trend.
+
+- **The runbook** (`DbHubControl.Common.ps1`):
+  - `Read-DbHubT2Migration` lists the demo resource group's `Microsoft.AzureArcData/sqlServerInstances` once, at most 30 seconds, and never tries again (`Invoke-DbHubArm` gained `-TimeoutSec` and `-Attempts`, defaults 100 and 3).
+  - It takes the instance on T2's Arc machine (`t2GuestName`), the default instance first, and returns version 1 with a status: `Read`, `NoAssessment`, `NotFound`, `NotGranted`, or `Failed`. A reading holds the instance's name, whether the assessment is on, its upload time, and each target type's readiness, tier, and vCores. Each value is checked against `ConvertTo-DemoT2MigrationVerdict`'s patterns, and Azure's error text is never kept.
+  - `Write-DbHubStopStatus` calls it last, after the stop's billable work, into the stopped status's `t2Migration`.
+  - The runbook settings carry the API version (2026-01-01, `config/versions.json`).
+- **The role:** "DbHub Demo Activity Operator" gains `Microsoft.AzureArcData/sqlServerInstances/read` (33 actions), at the demo resource group as before, with what it could reach.
+  - It's optional: a role without it doesn't keep Run all from a whole session.
+  - `CONTROL.ROLE.DEFINITION` says what waits ("a session's stop can't read T2's migration readiness, and the Insights app shows it as of each deploy instead of each session"), and **DONE**'s first note names it.
+  - ADR 0020's list, `docs/permissions.md`, and the grant script's help follow.
+- **Run all** (`NB_DatabaseHub_Control`): `history_parameters` passes the stopped status's `t2Migration` as `MIGRATION_READINESS` when it's the session's own and holds a reading (`Read` or `NoAssessment`). `resave_parameters` does the same from the vault's status, when a later Run all or Stop now saves the session.
+- **The activity notebook** (`NB_DatabaseHub_LiveActivity`):
+  - New `MIGRATION_READINESS` parameter.
+  - `parse_migration_readiness` checks it: version, source, status, times, and patterns. `migration_readiness_rows` turns it into the new table `migration_readiness`, with one row per target type, or one empty row while Azure hasn't assessed T2. A read that didn't work writes no row. It's registered as the RCA tables are, so `prepare_report_tables` creates it.
+  - The persist cell writes it before the report tables and says what it held in one line.
+  - The deployment notebook's purge drops the table.
+- **The scripts:** `deploy.ps1`'s history snapshot and `stop-demo.ps1 -SaveHistory` read the same document with the person's sign-in (`Get-DemoMigrationReading`, `MigrationReadinessHelpers.ps1`). They pass it only to a copy of the notebook that declares the parameter (`Add-DemoMigrationReadinessParameter`), and record what they did in the evidence's `migrationReadiness`.
+- **The history model:**
+  - **Migration Readiness** has no measure and relates to Target and Date. The Insights app's model guide was regenerated.
+  - `Get-DemoRcaModelTablePlan` leaves it out while the lakehouse lacks it, with `FABRIC.SEMANTICMODEL.HISTORY`, a Warning with the RCA tables' fix. Its plan now also returns History, Missing, and Listed.
+  - `configure-fabric.ps1` runs an updated activity notebook once when that table is missing too, and `deploy.ps1` follows a first run that creates it. `Test-DemoSemanticModelData` treats it as optional.
+- **Docs:** ADR 0030's amendment (item 10 as built), ADR 0020, `docs/permissions.md`, `fabric/README.md`, `fabric/powerbi/README.md`, `fabric/control/README.md`, `docs/troubleshooting.md`, and `AGENTS.md`.
+
+**Changed files.**
+
+- `automation/runbooks/DbHubControl.Common.ps1`
+- `fabric/control/NB_DatabaseHub_Control.ipynb`, `fabric/notebooks/NB_DatabaseHub_LiveActivity.ipynb`, `fabric/notebooks/NB_DatabaseHub_Deployment.ipynb`, and `fabric/notebooks/published-versions.json`
+- `fabric/powerbi/SM_DatabaseHub_History.SemanticModel/definition/` (`model.tmdl`, `relationships.tmdl`, and `tables/Migration Readiness.tmdl`), and `fabric/app/src/copilot/model-guide.generated.ts`
+- `scripts/configure-fabric.ps1`, `scripts/configure-powerbi.ps1`, and `scripts/grant-safety-stop.ps1`
+- In `scripts/modules/DbHubDemo/`:
+  - Private: `ActivityControlHelpers.ps1`, `DeployExperience.ps1`, `FabricCapacityHelpers.ps1`, `HistorySnapshotHelpers.ps1`, `TrackHelpers.ps1`, and the new `HistoryModelHelpers.ps1` and `MigrationReadinessHelpers.ps1`;
+  - Public: `Get-DemoRcaModelTablePlan.ps1` and `Test-DemoSemanticModelData.ps1`.
+- Tests: `Automation.Runbooks`, `DbHubDemo.ActivityControl`, `DbHubDemo.OneCommand`, `DbHubDemo.HistorySnapshot`, `DbHubDemo.FirstRun`, `DbHubDemo.PowerBI`, `DbHubDemo.Fabric`, `Fabric.Notebooks`, `Fabric.ControlNotebook`, and `Fabric.PowerBI`.
+- The docs above, `CHANGELOG.md`, and this report.
+
+**Validation.** Pester in strict mode with the Azure CLI guard (no test reached the Azure CLI), with Python 3.11 and pandas:
+
+- `Automation.Runbooks` and `DbHubDemo.ActivityControl`: 558 passed.
+- `Fabric.Notebooks`, `Fabric.ControlNotebook`, `Fabric.PowerBI`, `DbHubDemo.PowerBI`, `DbHubDemo.Fabric`, and `DbHubDemo.OneCommand`: 614 passed, 1 skipped.
+- `DbHubDemo.HistorySnapshot`, `DbHubDemo.FirstRun`, `DbHubDemo.FabricItem`, and `DbHubDemo.Lifecycle`: 481 passed.
+- `Repo.Conventions`, `DbHubDemo.OneClick`, `DbHubDemo.FabricApp`, and `DbHubDemo.SafetyStop`: 383 passed.
+
+The Insights app's `npm run guide:build`, then `npm run verify` (types, lint, tests, licenses, and build), passed. PSScriptAnalyzer found nothing in the changed PowerShell files, which are ASCII, and markdownlint found no issue.
+
+New tests that fail without the change:
+
+- **The stop's read:**
+  - one GET of at most 30 seconds, never tried again, after the VMs' deallocation, the replica's delete, and T4's stop;
+  - the default instance on T2's machine, and the reading's fields;
+  - `NotGranted`, `Failed`, `NotFound`, and `NoAssessment`, without Azure's words, and the stop goes on;
+  - `Invoke-DbHubArm`'s `-Attempts` and `-TimeoutSec`.
+- **The role:** its new action, ADR 0020's list, the lacking text, and **DONE**'s first note, with the read alone and with the joins.
+- **Run all:** it passes the stop's reading, and a leftover session's, and nothing for a refused read.
+- **The notebook:**
+  - its parser and rows: one per target type, one empty, and none for a read that didn't work;
+  - documents it refuses, and its one line;
+  - the purge drops the table.
+- **The scripts:** their reading, and the parameter for a copy of the notebook that knows it, in the deploy snapshot and in `stop-demo.ps1 -SaveHistory`.
+- **The model:** the plan for the table (`FABRIC.SEMANTICMODEL.HISTORY`), the counts, and `configure-fabric.ps1`'s run.
+
+**Risks.**
+
+- A Contributor's environment refuses the stop's read until an Owner's grant. That's by design: Run all runs as before, and the history keeps the scripts' readings.
+- Azure Arc uploads the assessment weekly, so readings between two uploads repeat the same verdict. The trend changes at the read after an upload.
+- The live proof is a `migration_readiness` row from a Run all session's stop, with source `session` and that session's ID, and **Migration Readiness** in the model.
+
 ### Feature Enhancements 2, S1: the platform fixes (2026-12-09)
 
 **Why.** The owner's request of 2026-12-09, "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks", for the coordinator's list of suggestions. This is S1's part: the VMs, T2's guest, the workload runner, the RCA evidence path, and T4's Query Store. Each fix is a commit of its own, so the live proof can drop any one of them.

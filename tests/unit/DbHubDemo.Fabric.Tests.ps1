@@ -827,7 +827,8 @@ Describe 'configure-fabric.ps1' {
 
         # The lakehouse has them already, or its tables can't be listed: nothing more runs (the model's step leaves out what
         # it can't read, FABRIC.SEMANTICMODEL.RCA).
-        foreach ($tables in @(@($script:lakeTables + @(InModuleScope DbHubDemo { Get-DemoRcaHistoryTable } | ForEach-Object Name)), $null)) {
+        # The history's added tables (2026-12-09, migration_readiness) count the same way.
+        foreach ($tables in @(@($script:lakeTables + @(InModuleScope DbHubDemo { Get-DemoRcaHistoryTable } | ForEach-Object Name) + @(InModuleScope DbHubDemo { Get-DemoHistoryExtraTable } | ForEach-Object Name)), $null)) {
             $script:lakeTables = $tables
             Set-FabricMock -Routes $fabricRoutes
             $null = & $configureFabric -ConfigPath $idConfigPath -OutputPath $outputPath -SkipHubChecks -FabricToken (ConvertTo-TestSecureString -Value $plainToken) -Confirm:$false *>&1
