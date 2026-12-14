@@ -2698,7 +2698,7 @@ Describe 'The Incident RCA''s evidence in NB_DatabaseHub_LiveActivity (ADR 0031)
         if (-not $rcaSkip) {
             $script = Join-Path -Path $TestDrive -ChildPath 'rca_evidence.py'
             Set-Content -LiteralPath $script -Encoding utf8NoBOM -Value @'
-import base64, contextlib, copy, datetime as dt, gzip, hashlib, io, json, re, sys, types
+import ast, base64, contextlib, copy, datetime as dt, gzip, hashlib, io, json, random, re, sys, types
 
 sys.modules.setdefault("requests", types.SimpleNamespace(RequestException=Exception))
 spark_types = types.ModuleType("pyspark.sql.types")
@@ -2839,7 +2839,7 @@ class Lake:
         return types.SimpleNamespace(collect=lambda: result)
 
 
-def run(lake, files, session_id=SID, evidence_file="", evidence="", rca_only=False, save=True, reference=False):
+def run(lake, files, session_id=SID, evidence_file="", evidence="", rca_only=False, save=True, reference=False, evidence_files=""):
     """One run of the notebook: its setup, the sidecar's cell (no sidecar passed), section 3, and the persist cell, which
     sections 4 to 10 add nothing to here."""
     exits, printed = [], io.StringIO()
@@ -2848,7 +2848,7 @@ def run(lake, files, session_id=SID, evidence_file="", evidence="", rca_only=Fal
     with contextlib.redirect_stdout(printed):
         exec(setup[0], ns)
         ns.update(SESSION_ID=session_id, SESSION_PLAN="", RCA_EVIDENCE=evidence, RCA_EVIDENCE_FILE=evidence_file, RCA_ONLY=rca_only,
-                  SAVE_RESULTS=save, WORKSPACE_ID=WS, LAKEHOUSE_ID=LH)
+                  SAVE_RESULTS=save, WORKSPACE_ID=WS, LAKEHOUSE_ID=LH, RCA_EVIDENCE_FILES=evidence_files)
         for cell in setup[1:]:
             exec(cell, ns)
         lake.columns = ns["TABLE_COLUMNS"]
@@ -3044,6 +3044,47 @@ files.add(staged, json.dumps(PARAMETER))
 only, _ = run(lake, files, evidence_file=staged, rca_only=True, save=False)
 only["runIds"] = sorted({row["run_id"] for name in spec for row in lake.tables.get(name, [])})
 report["rcaOnly"] = only
+
+# A 90-minute session's evidence, the size of the 2026-12-10 proof's: 6 documents in 33 parts, about 106 KB of part lines.
+# notebookutils kept a file whole only to about 100 KB (CutFiles), so staged in one file, as before 2026-12-14, it read back
+# as not JSON. The control notebook's own packer (rca_file_parts, from its notebook) stages it in files of at most 64 KiB,
+# which this notebook joins again: the first as RCA_EVIDENCE_FILE, the others in RCA_EVIDENCE_FILES.
+class CutFiles(Files):
+    def head(self, path, max_bytes):
+        return super().head(path, min(max_bytes, 102400))
+
+
+control = json.load(open(repo + "/fabric/control/NB_DatabaseHub_Control.ipynb", encoding="utf-8"))
+control_code = next(("".join(cell["source"]) for cell in control["cells"] if "def rca_file_parts(" in "".join(cell["source"])), "")
+packer = {"json": json, "rca_file_parts": lambda documents: [[line for _, lines in documents for line in lines]]}
+for node in ast.parse(control_code).body:
+    if (isinstance(node, ast.Assign) and any(getattr(target, "id", "") in ("RCA_MAX_PARTS", "RCA_FILE_BYTES") for target in node.targets)) \
+            or (isinstance(node, ast.FunctionDef) and node.name == "rca_file_parts"):
+        exec(compile(ast.Module(body=[node], type_ignores=[]), "NB_DatabaseHub_Control", "exec"), packer)
+noise, ninety = random.Random(20261210), {}
+for number, wanted in enumerate((5, 6, 5, 6, 5, 6), 1):
+    document = copy.deepcopy(DOCUMENTS[t1])
+    document.update(documentId="20261210T233200Z-sqlvm01-%04d" % number, sequence=number)
+    # Strings gzip can't shrink much, until the document takes the parts the proof's did, its last one nearly full.
+    while len(gzip.compress(json.dumps(document, separators=(",", ":")).encode("utf-8"))) < (wanted - 1) * 2400 + 1700:
+        document["strings"].append("%0250x" % noise.getrandbits(1000))
+    ninety[document["documentId"]] = encode(document)
+lines90 = [line for lines in ninety.values() for line in lines]
+single = "Files/rca/inbox/20261211T004822Z-5f1c0e7a-8a7db055.json"
+files = CutFiles()
+files.add(single, evidence(lines90))
+one = run(Lake(), files, evidence_file=single)[0]
+one["bytes"] = len(evidence(lines90))
+chunks = packer["rca_file_parts"](list(ninety.items()))
+names = ["Files/rca/inbox/20261211T020239Z-5f1c0e7a-d4eee98d.json"] + [
+    "Files/rca/inbox/20261211T020239Z-5f1c0e7a-d4eee98d-%d.json" % number for number in range(2, len(chunks) + 1)]
+files = CutFiles()
+for name, lines in zip(names, chunks):
+    files.add(name, evidence(lines))
+split = run(Lake(), files, evidence_file=names[0], evidence_files=",".join(names[1:]))[0]
+split.update(names=names, bytes=[len(evidence(lines)) for lines in chunks])
+report["ninety"] = {"parts": len(lines90), "documents": sorted(ninety), "partsEach": [len(lines) for lines in ninety.values()],
+                    "one": one, "split": split, "packer": bool(control_code)}
 print(json.dumps(report, default=str))
 '@
             $PSNativeCommandUseErrorActionPreference = $false
@@ -3062,7 +3103,11 @@ print(json.dumps(report, default=str))
         $pattern = $schema['$defs']['evidenceFile']['pattern']
         $part4[0].Source | Should -Match ('(?m)^RCA_EVIDENCE_FILE_PATTERN = re\.compile\(r"{0}"\)$' -f [regex]::Escape($pattern.TrimStart('^').TrimEnd('$')))
         $part4[0].Source | Should -Match '"fileBytes": 262144'
-        $part4[0].Source | Should -Match 'utils\.fs\.head\(_rca_path\(RCA_EVIDENCE_FILE\), RCA_LIMITS\["fileBytes"\]\)'
+        # Each staged file the save names, RCA_EVIDENCE_FILE and those in RCA_EVIDENCE_FILES (2026-12-14), read the same way.
+        $part4[0].Source | Should -Match 'for name in staged:\s+value, why = None, ""'
+        $part4[0].Source | Should -Match 'staged = rca_staged_files\(RCA_EVIDENCE_FILE, RCA_EVIDENCE_FILES\)'
+        $part4[0].Source | Should -Match 'utils\.fs\.head\(_rca_path\(name\), RCA_LIMITS\["fileBytes"\]\)'
+        @($live.Code | Where-Object { @($_.Metadata['tags']) -contains 'parameters' })[0].Source | Should -Match '(?m)^RCA_EVIDENCE_FILES = ""$'
         $part4[0].Source | Should -Not -Match 'requests\.|get_token\(|getToken\(|getSecret\(|KEY_VAULT|vault\.azure\.net'
         foreach ($url in [regex]::Matches($part4[0].Source, 'https://[^\s)"]+')) {
             $url.Value | Should -Match '^https://learn\.microsoft\.com/'
@@ -3227,6 +3272,33 @@ print(json.dumps(report, default=str))
         }
         # One it wrote from goes: the fixtures' run above.
         @($rcaReport['fixtures']['left']) | Should -BeNullOrEmpty
+    }
+
+    It 'saves a 90-minute session''s evidence, 6 documents in 33 parts, from the files the control notebook stages it in, though notebookutils keeps a file whole only to about 100 KB (2026-12-14)' {
+        if ($rcaSkip) {
+            Set-ItResult -Skipped -Because $rcaSkip
+            return
+        }
+        $ninety = $rcaReport['ninety']
+        $ninety['packer'] | Should -BeTrue -Because 'NB_DatabaseHub_Control stages the evidence with rca_file_parts'
+        $ninety['parts'] | Should -Be 33
+        @($ninety['partsEach']) | Should -Be @(5, 6, 5, 6, 5, 6)
+        # In one file, as Run all staged it until 2026-12-14, it comes back cut, as the 2026-12-10 proof's did.
+        $ninety['one']['bytes'] | Should -BeGreaterThan 102400
+        $ninety['one']['status'] | Should -Be 'Warning'
+        $ninety['one']['message'] | Should -Match 'wasn''t used: it isn''t JSON, or it''s larger than 262144 bytes'
+        @($ninety['one']['documents']) | Should -BeNullOrEmpty
+        # In the control notebook's files, each at most 64 KiB, every document is written, each file is read once, and every
+        # file goes.
+        @($ninety['split']['names']).Count | Should -BeGreaterThan 1
+        foreach ($bytes in @($ninety['split']['bytes'])) {
+            $bytes | Should -BeLessOrEqual 65536
+        }
+        $ninety['split']['status'] | Should -Be 'Pass' -Because $ninety['split']['message']
+        $ninety['split']['message'] | Should -Match '^Wrote 6 evidence document\(s\) from sqlvm01 '
+        @($ninety['split']['documents']) | Should -Be @($ninety['documents'])
+        @($ninety['split']['reads']) | Should -Be @($ninety['split']['names'])
+        @($ninety['split']['left'] | Where-Object { $_ -like 'Files/rca/inbox/*' }) | Should -BeNullOrEmpty
     }
 
     It 'merges the staged file''s parts with the inline RCA_EVIDENCE when both are passed, and writes each document once (review of 15ad76d)' {
@@ -3751,7 +3823,7 @@ class Lake:
         return types.SimpleNamespace(collect=lambda: result)
 
 
-def run(lake, files, sidecar_file="", session_id="", rca_only=False, save=True, lakehouse=LH):
+def run(lake, files, sidecar_file="", session_id="", rca_only=False, save=True, lakehouse=LH, sidecar_files=""):
     """One run of the notebook: its setup, the sidecar's cell, section 3, and the persist cell when section 3 didn't end it."""
     exits, printed = [], io.StringIO()
     utils = types.SimpleNamespace(fs=files, notebook=types.SimpleNamespace(exit=exits.append))
@@ -3759,7 +3831,7 @@ def run(lake, files, sidecar_file="", session_id="", rca_only=False, save=True, 
     with contextlib.redirect_stdout(printed):
         exec(setup[0], ns)
         ns.update(SESSION_ID=session_id, SESSION_PLAN="", RCA_EVIDENCE="", RCA_EVIDENCE_FILE="", RCA_ONLY=rca_only,
-                  RCA_SIDECAR_FILE=sidecar_file, SAVE_RESULTS=save, WORKSPACE_ID=WS, LAKEHOUSE_ID=LH)
+                  RCA_SIDECAR_FILE=sidecar_file, SAVE_RESULTS=save, WORKSPACE_ID=WS, LAKEHOUSE_ID=LH, RCA_SIDECAR_FILES=sidecar_files)
         for cell in setup[1:]:
             exec(cell, ns)
         lake.columns = ns["TABLE_COLUMNS"]
@@ -4172,6 +4244,16 @@ leaky["strings"][statement] = "SELECT 1 -- " + "eyJ" + "a" * 12 + "." + "b" * 12
 lake, files = Lake(), Files()
 report["redacted"] = dict(run(lake, files, sidecar_file=stage(files, parameter(encode(leaky))))[0],
                           statement=next(row["statement_text"] for row in lake.tables["rca_query_stats"] if row["statement_text"].startswith("SELECT 1")))
+
+# A payload in two files, as Run all stages one past 64 KiB (2026-12-14): T3's sidecar, in parts small enough that they
+# span both, is joined again; one acknowledgement, under the first file's name, lists every sidecar; and both files go.
+lake, files = Lake(), Files()
+small = encode(DOCUMENTS[T3], size=600)
+half = len(small) // 2
+first_name = stage(files, parameter(small[:half]), suffix="-runall-0a1b2c3d")
+second_name = stage(files, parameter(small[half:] + [line for line in PARAMETER["parts"] if T3 not in line]), suffix="-runall-0a1b2c3d-2")
+report["split"] = dict(run(lake, files, sidecar_file=first_name, sidecar_files=second_name)[0], first=first_name, second=second_name,
+                       parts=len(small))
 print(json.dumps(report, default=str))
 '@
             $PSNativeCommandUseErrorActionPreference = $false
@@ -4220,7 +4302,10 @@ print(json.dumps(report, default=str))
         @($live.Code | Where-Object { @($_.Metadata['tags']) -contains 'parameters' })[0].Source | Should -Match '(?m)^RCA_SIDECAR_FILE = ""$'
         $pattern = $transport['$defs']['sidecarFile']['pattern']
         $part6[0].Source | Should -Match ('(?m)^RCA_SIDECAR_FILE_PATTERN = re\.compile\(r"{0}"\)$' -f [regex]::Escape($pattern.TrimStart('^').TrimEnd('$')))
-        $part6[0].Source | Should -Match 'utils\.fs\.head\(_rca_path\(RCA_SIDECAR_FILE\), RCA_LIMITS\["fileBytes"\]\)'
+        # Each staged file the save names, RCA_SIDECAR_FILE and those in RCA_SIDECAR_FILES (2026-12-14), read the same way.
+        @($live.Code | Where-Object { @($_.Metadata['tags']) -contains 'parameters' })[0].Source | Should -Match '(?m)^RCA_SIDECAR_FILES = ""$'
+        $part6[0].Source | Should -Match 'for name in rca_staged_files\(RCA_SIDECAR_FILE, RCA_SIDECAR_FILES\):'
+        $part6[0].Source | Should -Match 'utils\.fs\.head\(_rca_path\(name\), RCA_LIMITS\["fileBytes"\]\)'
         foreach ($source in $part6[0].Source, $saveCell[0].Source) {
             $source | Should -Not -Match 'requests\.|get_token\(|getToken\(|getSecret\(|KEY_VAULT|vault\.azure\.net'
             foreach ($url in [regex]::Matches($source, 'https://[^\s)"]+')) {
@@ -4292,6 +4377,15 @@ print(json.dumps(report, default=str))
         @($fixtures['runs'][$fixtureIds[2]]) | Should -Be @($fixtures['runId'])
         $fixtures['runId'] | Should -Match '^\d{8}T\d{6}Z-[0-9a-f]{8}$'
         Assert-SidecarAck -Result $fixtures -Payload $fixtures['staged'] -Status @{ $fixtureIds[0] = 'written'; $fixtureIds[1] = 'written'; $fixtureIds[2] = 'written' }
+        # A payload in two files (2026-12-14): a sidecar whose parts span both is written whole, one acknowledgement under the
+        # first file's name lists every sidecar, each file is read once, and both go.
+        $split = $sidecarReport['split']
+        $split['parts'] | Should -BeGreaterThan 1
+        $split['status'] | Should -Be 'Pass' -Because $split['message']
+        @($split['documents']) | Should -Be $fixtureIds
+        Assert-SidecarAck -Result $split -Payload $split['first'] -Status @{ $fixtureIds[0] = 'written'; $fixtureIds[1] = 'written'; $fixtureIds[2] = 'written' }
+        @($split['reads']) | Should -Be @($split['first'], $split['second'])
+        @($split['left'] | Where-Object { $_ -like 'Files/rca/inbox*' }) | Should -BeNullOrEmpty
         # The file was read once and deleted; the acknowledgement stays for the scripts.
         @($fixtures['reads']) | Should -Be @($fixtures['staged'])
         @($fixtures['left'] | Where-Object { $_ -like 'Files/rca/inbox*' }) | Should -BeNullOrEmpty

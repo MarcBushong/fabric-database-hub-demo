@@ -176,7 +176,19 @@ VERSIONS, FILES, FOLDERS, STAGED, VAULTREADS = {}, {}, set(), [], []
 # job's state at Run all's look is queued, Completed after its notebook deleted the file, Completed with the file left (a
 # copy from before the Incident RCA), or Failed; or Completed with the staged file's check raising (review of 37a546bc).
 RCA_JOB_SCENARIOS = ("rcajobqueued", "rcajobdone", "rcajobold", "rcajobfailed", "rcajobunchecked")
-RCA_SCENARIOS = ("sessionrca", "sessionrcaold", "earlierrca", "leftoverrca", "bundlefail", "sessionrcalate", "sessionrcapinfail", "takenoverrca") + RCA_JOB_SCENARIOS + ("sessionqs",)
+# A 90-minute session's evidence, the size of the 2026-12-10 proof's (2026-12-14): 6 documents in 33 parts of 2,400 gzip
+# bytes (each document's last of 1,800), in bundles of at most 6 parts, about 105 KB of part lines in all. In these
+# scenarios notebookutils keeps a file whole only to about 100 KB, as that proof found; in "sessionrca90old" the activity
+# notebook's copy is from before 2026-12-14, so it reads RCA_EVIDENCE_FILE alone.
+NINETY_SCENARIOS = ("sessionrca90", "sessionrca90old")
+RCA_SCENARIOS = ("sessionrca", "sessionrcaold", "earlierrca", "leftoverrca", "bundlefail", "sessionrcalate", "sessionrcapinfail", "takenoverrca") + RCA_JOB_SCENARIOS + ("sessionqs",) + NINETY_SCENARIOS
+NINETY_LINES, NINETY_REFS = [], []
+for _number, _count in enumerate((5, 6, 5, 6, 5, 6), 1):
+    _document, _digest = "20261210T233200Z-sqlvm01-%04d" % _number, "%064x" % _number
+    NINETY_REFS.append({"documentId": _document, "parts": _count, "sha256": _digest})
+    NINETY_LINES += ["DBHUBDEMO-RCA 1 %s %d/%d %s %s" % (_document, _index, _count, _digest, base64.b64encode(
+        bytes([_number * 16 + _index]) * (2400 if _index < _count else 1800)).decode("ascii")) for _index in range(1, _count + 1)]
+NINETY_BUNDLES = {("%02x" % (0xa0 + _index)) * 16: NINETY_LINES[_index * 6:_index * 6 + 6] for _index in range((len(NINETY_LINES) + 5) // 6)}
 FIXTURE = json.load(open(sys.argv[4] + "/rca/fixtures/rca-evidence.parameter.json", encoding="utf-8")) if len(sys.argv) > 4 else {"parts": []}
 BUNDLE_PARTS = {"1" * 32: FIXTURE["parts"][:2], "2" * 32: FIXTURE["parts"][2:], "3" * 32: FIXTURE["parts"][:2]}
 DOCUMENT_REFS = [{"documentId": part.split()[2], "parts": int(part.split()[3].split("/")[1]), "sha256": part.split()[4]} for part in FIXTURE["parts"][::2]]
@@ -191,7 +203,7 @@ FIXTURES = (sys.argv[4] + "/rca/fixtures/") if len(sys.argv) > 4 else ""
 SIDECAR_BUNDLE = json.load(open(FIXTURES + "sidecar-bundle.json", encoding="utf-8")) if FIXTURES else {}
 SIDECAR_INDEX = json.load(open(FIXTURES + "sidecar-bundle-index.json", encoding="utf-8")) if FIXTURES else {}
 SIDECAR_POINTER = json.load(open(FIXTURES + "metrics-rca-sidecars-member.json", encoding="utf-8")) if FIXTURES else {}
-SIDECARS, DEFREADS, PUTS = [], [], []
+SIDECARS, DEFREADS, PUTS, EVIDENCE_PUTS = [], [], [], []
 BASE = "abfss://bbbbbbbb-0000-0000-0000-000000000002@onelake.dfs.fabric.microsoft.com/cccccccc-0000-0000-0000-000000000003/"
 
 
@@ -231,7 +243,13 @@ def acks_sent_later(result, by):
 
 
 def rca_bundle_index(session, bundles):
-    """The rca member the runbook writes (rca/transport.schema.json, bundleIndex), for the bundles given."""
+    """The rca member the runbook writes (rca/transport.schema.json, bundleIndex), for the bundles given; in the 90-minute
+    scenarios, for the session's 6 documents."""
+    if scenario in NINETY_SCENARIOS:
+        for version, lines in NINETY_BUNDLES.items():
+            VERSIONS[version] = json.dumps({"kind": "ContosoCare.RcaBundle", "version": 1, "sessionId": session, "parts": lines})
+        return {"kind": "ContosoCare.RcaBundleIndex", "version": 1, "sessionId": session, "bundles": list(NINETY_BUNDLES),
+                "documents": NINETY_REFS, "status": "Pass", "message": "6 evidence document(s) from sqlvm01."}
     for version in bundles:
         VERSIONS[version] = json.dumps({"kind": "ContosoCare.RcaBundle", "version": 1, "sessionId": session, "parts": BUNDLE_PARTS[version]})
     return {"kind": "ContosoCare.RcaBundleIndex", "version": 1, "sessionId": session, "bundles": bundles,
@@ -246,9 +264,11 @@ class FileSystem:
         return True
 
     def put(self, path, content, overwrite=False):
-        FILES[path] = content
+        FILES[path] = content[:102400] if scenario in NINETY_SCENARIOS else content
         if path.startswith(BASE + "Files/rca/inbox/sidecar-"):
             PUTS.append({"name": path[len(BASE):], "document": json.loads(content)})
+        elif path.startswith(BASE + "Files/rca/inbox/"):
+            EVIDENCE_PUTS.append({"name": path[len(BASE):], "bytes": len(content.encode("utf-8"))})
         return True
 
     def exists(self, path):
@@ -825,15 +845,29 @@ class Notebook:
                 acknowledge(arguments["RCA_SIDECAR_FILE"], statuses)
                 if all(status != "skipped" for _, status in statuses):
                     del FILES[sidecar[0]]
-        staged = [name for name in FILES if arguments.get("RCA_EVIDENCE_FILE") and name.endswith("/" + arguments["RCA_EVIDENCE_FILE"])]
+        # The activity notebook reads the staged evidence: RCA_EVIDENCE_FILE, and since 2026-12-14 the files RCA_EVIDENCE_FILES
+        # names, which a copy from before reads not ("sessionrca90old"). Since the Incident RCA it deletes the files it wrote
+        # from and answers with RCA.EVIDENCE, and a copy from before it does neither ("sessionrcaold"). A file it can't
+        # parse it doesn't use, as the notebook says it.
+        names = [str(arguments.get("RCA_EVIDENCE_FILE") or "")]
+        if scenario not in ("sessionrcaold", "sessionrca90old"):
+            names += [name for name in str(arguments.get("RCA_EVIDENCE_FILES") or "").split(",") if name]
+        staged = [(name, path) for name in names if name for path in list(FILES) if path.endswith("/" + name)]
         if staged:
-            # The activity notebook reads the staged evidence; since the Incident RCA it deletes the file and answers with
-            # RCA.EVIDENCE, and a copy from before it does neither ("sessionrcaold").
-            document = json.loads(FILES[staged[0]])
-            STAGED.append({"name": arguments["RCA_EVIDENCE_FILE"], "document": document})
+            documents, unusable = set(), []
+            for name, path in staged:
+                try:
+                    document = json.loads(FILES[path])
+                except ValueError:
+                    unusable.append(name)
+                    continue
+                STAGED.append({"name": name, "document": document})
+                documents.update(part.split()[2] for part in document["parts"])
             if scenario != "sessionrcaold":
-                del FILES[staged[0]]
-                documents = sorted({part.split()[2] for part in document["parts"]})
+                if unusable:
+                    return "RCA.EVIDENCE Warning: The RCA evidence in %s wasn't used: it isn't JSON, or it's larger than 262144 bytes." % unusable[0]
+                for _, path in staged:
+                    del FILES[path]
                 return "RCA.EVIDENCE Pass: Wrote %d evidence document(s) from sqlvm01." % len(documents)
         return ""
 
@@ -972,7 +1006,7 @@ with contextlib.redirect_stdout(buffer):
         error = "%s: %s" % (type(failure).__name__, failure)
 printed = buffer.getvalue()
 print(json.dumps({"sent": SENT, "jobs": JOBS, "refs": REFS, "validators": VALIDATORS, "order": ORDER, "refused": REFUSED[0], "jobReads": JOBREADS[0], "stops": STOPS[0], "statusReads": STATUSREADS[0], "vaultMetrics": VAULT["dbhub-session-metrics"], "printed": printed, "error": error, "leaked": SECRET_URL.split("token=")[1] in printed,
-                  "staged": STAGED, "files": sorted(FILES), "vaultReads": VAULTREADS, "sidecars": SIDECARS, "defReads": DEFREADS, "puts": PUTS, "coldStart": COLD_START[0], "timed": buffer.timed,
+                  "staged": STAGED, "files": sorted(FILES), "vaultReads": VAULTREADS, "sidecars": SIDECARS, "defReads": DEFREADS, "puts": PUTS, "evidencePuts": EVIDENCE_PUTS, "coldStart": COLD_START[0], "timed": buffer.timed,
                   "acks": {name[len(BASE):]: json.loads(text) for name, text in FILES.items() if name.startswith(BASE + "Files/rca/acks/")}}))
 '@
 
@@ -2801,6 +2835,45 @@ print(json.dumps(out))
         if ($Scenario -eq 'stoppedold') {
             $report.printed | Should -Not -Match 'already stopped'
         }
+    }
+
+    It 'saves a 90-minute session''s RCA evidence, 6 documents in 33 parts, in files of at most 64 KiB, though notebookutils keeps a file whole only to about 100 KB, in <Case> (2026-12-14)' -ForEach @(
+        @{ Case = 'a reference run: both files read, every document written, and nothing left in the inbox'; Scenario = 'sessionrca90' }
+        @{ Case = 'an activity notebook from before 2026-12-14, which reads only the first file: a Warning with the fix, and the other deleted'; Scenario = 'sessionrca90old' }
+    ) {
+        if (-not $script:python) {
+            Set-ItResult -Skipped -Because 'Python 3 is not installed'
+            return
+        }
+        $report = Invoke-Simulation -Path (Get-FilledNotebook -Zone 'UTC') -Scenario $Scenario -Start '2026-11-14T14:00:00Z'
+        $report.error | Should -BeNullOrEmpty
+        $report.leaked | Should -BeFalse
+        $short = $report.sent[0].sessionId.Substring(0, 8)
+        # Two files, the second named as the first with -2, each within 64 KiB, which notebookutils keeps whole.
+        $puts = @($report.evidencePuts)
+        $puts.Count | Should -Be 2
+        $puts[0].name | Should -Match ('^Files/rca/inbox/\d{{8}}T\d{{6}}Z-{0}-[0-9a-f]{{8}}\.json$' -f $short)
+        $puts[1].name | Should -Be ($puts[0].name -replace '\.json$', '-2.json')
+        foreach ($put in $puts) {
+            $put.bytes | Should -BeLessOrEqual 65536 -Because $put.name
+        }
+        @($report.refs).Count | Should -Be 1
+        $report.refs[0].args.RCA_EVIDENCE_FILE | Should -Be $puts[0].name
+        $report.refs[0].args.RCA_EVIDENCE_FILES | Should -Be $puts[1].name
+        $report.printed | Should -Match ('Session {0}''s RCA evidence: 6 document\(s\) in 33 part\(s\), in 2 files, passed to its history\.' -f $short)
+        # Each document whole in one file: the first three in the first, the last three in the second.
+        @($report.staged[0].document.parts | ForEach-Object { $_.Split(' ')[2] } | Select-Object -Unique) | Should -Be @('20261210T233200Z-sqlvm01-0001', '20261210T233200Z-sqlvm01-0002', '20261210T233200Z-sqlvm01-0003')
+        if ($Scenario -eq 'sessionrca90') {
+            @($report.staged).Count | Should -Be 2
+            @($report.staged | ForEach-Object { @($_.document.parts) }).Count | Should -Be 33
+            $report.printed | Should -Match 'RCA\.EVIDENCE Pass: Wrote 6 evidence document\(s\) from sqlvm01\.'
+            $report.printed | Should -Not -Match 'RCA\.EVIDENCE Warning'
+        }
+        else {
+            $report.printed | Should -Match 'RCA\.EVIDENCE Pass: Wrote 3 evidence document\(s\) from sqlvm01\.\s+RCA\.EVIDENCE Warning: NB_DatabaseHub_LiveActivity in the demo workspace read only the first of the session''s 2 evidence files, so the documents in the other 1 aren''t in its history yet: its copy is from before 2026-12-14, which doesn''t know RCA_EVIDENCE_FILES\. Fix: \./scripts/deploy\.ps1 updates it when fabric\.importNotebooks is true, or \./scripts/configure-fabric\.ps1 -SkipHubChecks -Notebook NB_DatabaseHub_LiveActivity updates it alone; then Run all again saves them'
+        }
+        # Nothing is left in the inbox: the activity notebook deletes what it reads, and the control what it doesn't.
+        @($report.files | Where-Object { $_ -like '*/Files/rca/inbox/*' }) | Should -BeNullOrEmpty
     }
 
     It 'passes the Incident RCA''s evidence to the history in <Case> (ADR 0031)' -ForEach @(

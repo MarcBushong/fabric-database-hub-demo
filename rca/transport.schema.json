@@ -98,7 +98,7 @@
     "evidenceFile": {
       "type": "string",
       "pattern": "^Files/rca/inbox/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\\.json$",
-      "description": "RCA_EVIDENCE_FILE, NB_DatabaseHub_LiveActivity's other parameter: a path in the demo's lakehouse to a file holding exactly one RCA_EVIDENCE document (#/$defs/parameter). The notebook reads it with notebookutils.fs.head and max_bytes 262144, and deletes it once the tables are written."
+      "description": "RCA_EVIDENCE_FILE, NB_DatabaseHub_LiveActivity's other parameter: a path in the demo's lakehouse to a file holding exactly one RCA_EVIDENCE document (#/$defs/parameter). The notebook reads it with notebookutils.fs.head and max_bytes 262144, and deletes it once the tables are written. Evidence past 65,536 bytes goes in several such files (2026-12-14): RCA_EVIDENCE_FILES names the others, comma-separated, each matching this pattern, and the notebook joins their parts before it decodes."
     },
     "sidecarId": {
       "type": "string",
@@ -155,7 +155,7 @@
     "sidecarFile": {
       "type": "string",
       "pattern": "^Files/rca/inbox/sidecar-[0-9]{8}T[0-9]{6}Z(-[A-Za-z0-9][A-Za-z0-9._-]{0,63})?\\.json(?![\\s\\S])",
-      "description": "RCA_SIDECAR_FILE, NB_DatabaseHub_LiveActivity's parameter for sidecars: a path in the demo's lakehouse, Files/rca/inbox/sidecar-<yyyyMMddTHHmmssZ>[-<name>].json, to a file holding exactly one #/$defs/sidecarParameter document, read as RCA_EVIDENCE_FILE is. The sweep of evidence files staged more than a day ago never matches the name. The notebook deletes it only when its acknowledgement says every document in it is written or already written."
+      "description": "RCA_SIDECAR_FILE, NB_DatabaseHub_LiveActivity's parameter for sidecars: a path in the demo's lakehouse, Files/rca/inbox/sidecar-<yyyyMMddTHHmmssZ>[-<name>].json, to a file holding exactly one #/$defs/sidecarParameter document, read as RCA_EVIDENCE_FILE is. The sweep of evidence files staged more than a day ago never matches the name. The notebook deletes it only when its acknowledgement says every document in it is written or already written. A payload past 65,536 bytes goes in several such files (2026-12-14): RCA_SIDECAR_FILES names the others, comma-separated, and the one acknowledgement, under this file's name, lists every file's sidecars."
     },
     "ack": {
       "type": "object",

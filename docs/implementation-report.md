@@ -11215,6 +11215,65 @@ Run all's path, through the runbook, isn't part of it.
 - More advisories from the 2026-12-08 release may follow. The runner's packages from it are all at 10.0.16, and the runtime with them.
 - **Live proof (Final tests):** CI's restore and tests pass at the final SHA. On the owner's update, `DEPLOY.DOTNETSDK` installs SDK 10.0.405, or finds one, the runner is published again, and each VM's runtime is 10.0.16 (its `.runtime.json` marker under `C:\ProgramData\DbHubDemo\dotnet`), with the workload checks passing.
 
+#### (o) A 90-minute session's RCA evidence in files of at most 64 KiB (2026-12-14)
+
+**Why.** The final proof at 124b55fb: session d29528ba, the default 90-minute showcase with a 10-minute `incident:capacity-max` on T2, ended with "RCA.EVIDENCE Warning: The RCA evidence in Files/rca/inbox/20261211T004822Z-d29528ba-8a7db055.json wasn't used: it isn't JSON, or it's larger than 262144 bytes." The next start exported it again and got the same Warning, so Root cause had no capture of the session. The 30-minute sessions' evidence, 2 documents each, saved; December's test at 2b57642c, with the same load, saved 6 documents.
+
+**The cause.** No commit since 2b57642c changed how the evidence is staged or read: the control notebook's `stage_rca_evidence` and `rca_parts`, and the activity notebook's `read_rca_evidence`, are the same, and December's documents went through `RCA_EVIDENCE_FILE` too. What every 90-minute session shares is its size:
+
+- **The size:** December's, the rehearsal's at d715e90f, and d29528ba's evidence were each 6 documents in 33 parts in one file (exports of 9, 11 or 13, and 13 or 11 parts). A part line is 2,400 bytes of gzip, about 3,320 characters, so the file comes to 90 to 110 KB. It's never near the 262,144 bytes the reader asks for.
+- **The limit:** a file over about 100 KB doesn't come back whole. `notebookutils.fs.head`'s default is 100 KB (102,400 bytes, [`head`](https://learn.microsoft.com/fabric/data-engineering/notebookutils/notebookutils-file-system)), and a Fabric Community answer reports that `fs.put` keeps only the first 100 KB. Whether `put` or `head` cut d29528ba's, nothing here says. A cut file reads as "isn't JSON", which is the Warning.
+- **So it straddled the line:** December's and the rehearsal's files happened to be under it, and d29528ba's, a little more capture, was over. The files that read whole bound the limit at 90 KB or more, since December's 33-part evidence file was at least 90,474 bytes and d29528ba's 33-part sidecar file at least 84,265.
+- **The sidecars:** Run all's sidecar file is staged the same way, and its 90-minute files (33 to 39 parts) were just under the line, so they're fixed the same way.
+
+**Work summary.**
+
+- **Run all's control notebook:**
+  - `rca_file_parts` packs part lines into files of at most `RCA_FILE_BYTES` (65,536) and 64 parts. Whole documents stay together while they fit; a document too big for one file alone goes in files of its own, in order.
+  - `stage_rca_evidence` stages the files `<time>-<session>-<8 hex>.json`, then `-2`, `-3`, and so on. `save_history` passes the first as `RCA_EVIDENCE_FILE` and the rest, comma-separated, as `RCA_EVIDENCE_FILES`. The 64-part cap on a save's evidence goes; 16 files is the bound now.
+  - `clean_rca_inbox` returns the files left after the run, and `rca_outcome` and `job_rca_outcome` add an `RCA.EVIDENCE` **Warning** when an activity notebook from before deleted the first file but left the others (`rca_files_warning`, with the fix).
+  - `_stage_rca_sidecars` stages the sidecars the same way, at most 64 sidecars, what one acknowledgement lists; `drop_rca_sidecars` deletes every file of a payload.
+- **`NB_DatabaseHub_LiveActivity`:**
+  - New parameters `RCA_EVIDENCE_FILES` and `RCA_SIDECAR_FILES` (`""` by default).
+  - `rca_staged_files` lists a save's files, at most 16. `read_rca_evidence` and `read_rca_sidecar` read each with `fs.head(path, 262144)` and join their parts, so a document whose parts span files is whole again.
+  - The sidecars' one acknowledgement goes under the first file's name and lists every file's sidecars, and the files are deleted, or kept, together.
+  - `published-versions.json` lists the new version, so `deploy.ps1` updates an unedited copy.
+- **The scripts** (`RcaExportHelpers.ps1`): `Split-DemoRcaPartsDocument` packs as `rca_file_parts` does. `Invoke-DemoRcaNotebookRun` splits evidence over 64 KiB, and `Send-DemoRcaSidecarBatch` a sidecar batch over 64 KiB, the drain's included, only when the workspace's notebook declares `RCA_EVIDENCE_FILES` or `RCA_SIDECAR_FILES`; an older one gets one file, as before. The evidence counts as saved only when the notebook deleted every file.
+- **What an update does:** `./scripts/deploy.ps1` republishes the control notebook and updates an unedited activity notebook. Nothing on the VMs, in the runner, or in the runbook changes, and no format's version does. Evidence an existing environment holds saves after the update:
+  - what the VMs haven't exported yet: the next session's exports, then that session's history;
+  - the last session's evidence in the control vault: Run all, while the index is there, until the next session ends;
+  - the sidecars the VMs still offer: the next save.
+
+**Changed files.** `fabric/control/NB_DatabaseHub_Control.ipynb`, `fabric/notebooks/NB_DatabaseHub_LiveActivity.ipynb`, `fabric/notebooks/published-versions.json`, `scripts/modules/DbHubDemo/Private/RcaExportHelpers.ps1`, `tests/unit/Fabric.ControlNotebook.Tests.ps1`, `tests/unit/Fabric.Notebooks.Tests.ps1`, `tests/unit/DbHubDemo.RcaSidecar.Tests.ps1`, `rca/README.md`, `rca/transport.schema.json`, `fabric/control/README.md`, `docs/adr/0031-incident-rca.md`, `docs/cost-management.md`, `docs/troubleshooting.md`, `CHANGELOG.md`, and this report.
+
+**Validation.** Nothing ran against Azure or Fabric. Each new case fails without the fix (the notebooks, or `RcaExportHelpers.ps1`, at HEAD) and passes with it:
+
+- **The control notebook** (`Fabric.ControlNotebook`, `sessionrca90`): bundles of the 12-10 session's shape, 6 documents in 33 parts of 2,400 gzip bytes, through `stage_rca_evidence`. The simulated file system keeps only 102,400 bytes of a file, as the proof found.
+  - At HEAD: one file of about 105 KB, cut, so "isn't JSON".
+  - With the fix: two files, each within 65,536 bytes, `RCA_EVIDENCE_FILE` and `RCA_EVIDENCE_FILES` passed, "RCA.EVIDENCE Pass: Wrote 6 evidence document(s)", and the inbox empty.
+  - `sessionrca90old`: an activity notebook from before reads the first file, and the **Warning** names the fix.
+- **The activity notebook** (`Fabric.Notebooks`): 6 documents padded from the fixtures to 5 or 6 parts each, 33 in all, about 104 KB of part lines. `head` returns at most 102,400 bytes.
+  - In one file, it's "isn't JSON" and nothing is written.
+  - In the files the control notebook's own `rca_file_parts` makes (loaded from its notebook), all 6 documents are written, each file is read once, and every file goes.
+  - A sidecar whose parts span two files is written whole, with one acknowledgement under the first file's name.
+- **The scripts** (`DbHubDemo.RcaSidecar`):
+  - 33 evidence parts (about 105 KB) through `Invoke-DemoRcaNotebookRun`: two files within 65,536 bytes, both parameters, `RcaSaved`.
+  - The F9 drain's payloads of 44 to 64 parts: each run's files within 65,536 bytes, with `RCA_SIDECAR_FILES`.
+- **Suites:** results in the landing commit's message.
+
+**Risks.**
+
+- **Which side cuts** (`put` or `head`) isn't known, and doesn't need to be: 64 KiB files are well under the 90 KB or more that read whole.
+- **An activity notebook kept from before 2026-12-14:**
+  - Run all: it saves the first file's documents, and the **Warning** names `./scripts/configure-fabric.ps1 -SkipHubChecks -Notebook NB_DatabaseHub_LiveActivity`.
+  - The scripts: they stage one file for it, as before.
+  - Run all's sidecars: its acknowledgement lists fewer sidecars than were passed, which Run all reports. The rest stay on the VMs, which offer them again.
+- **Live proof (Final tests):**
+  - A default 90-minute Run all session with T2's `incident:capacity-max`: "Session ...'s RCA evidence: 6 document(s) in 33 part(s), in 2 files", then `RCA.EVIDENCE` **Pass**, "Wrote 6 evidence document(s)", and `RCA.SIDECAR` **Pass**.
+  - Root cause shows the session's capture.
+  - `Files/rca/inbox` is empty afterward.
+  - After the owner's update, evidence held from before saves: the next Run all, or the next session's start and end.
+
 ### Feature Enhancements 2, S3: the Insights app (2026-12-09)
 
 The owner's request of 2026-12-09: "Go ahead and do all the suggestions you provided and perform the testing and make sure nothing breaks." S3's part: items 7, 8, and 11b, then, after their design gate, Wave 2's views (the executive view, "Find the fault", the FinOps lens, T4's and T5's faults on the scoreboard, and T2's readiness at every session), on `feature-enhancements-2`, each layer in a commit of its own.

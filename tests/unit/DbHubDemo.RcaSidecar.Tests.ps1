@@ -232,10 +232,34 @@ BeforeAll {
             foreach ($key in @($Parameter.Keys)) {
                 $copy[[string]$key] = $Parameter[$key]
             }
-            $script:notebook.Runs.Add([pscustomobject]@{ Parameter = $copy; Content = $(if ($file -and $script:lake.Contains($file)) { [string]$script:lake[$file] } else { '' }); TimeoutMinutes = $TimeoutMinutes })
+            # The payload's files (2026-12-14): RCA_SIDECAR_FILE, then those RCA_SIDECAR_FILES names, whose parts it joins;
+            # Content is the payload as one document, and Files and Bytes are the files staged.
+            $files = @()
+            if ($file -and $script:lake.Contains($file)) {
+                $files = @(@($file) + @(([string]$Parameter['RCA_SIDECAR_FILES']).Split(',') | Where-Object { $_ -and $script:lake.Contains($_) }))
+            }
+            $content = ''
+            if ($files.Count -eq 1) {
+                $content = [string]$script:lake[$file]
+            }
+            elseif ($files.Count -gt 1) {
+                $joined = $script:lake[$file] | ConvertFrom-Json -AsHashtable
+                $joined['parts'] = @(foreach ($name in $files) { @(($script:lake[$name] | ConvertFrom-Json -AsHashtable)['parts']) })
+                $content = ConvertTo-Json -InputObject $joined -Depth 4 -Compress
+            }
+            # The evidence's files (2026-12-14): RCA_EVIDENCE_FILE, then those RCA_EVIDENCE_FILES names; the notebook deletes
+            # them once it has written the evidence.
+            $evidence = @(@([string]$Parameter['RCA_EVIDENCE_FILE']) + @(([string]$Parameter['RCA_EVIDENCE_FILES']).Split(',')) | Where-Object { $_ -and $script:lake.Contains($_) })
+            $staged = @(foreach ($name in $evidence) { [pscustomobject]@{ Name = $name; Bytes = [System.Text.Encoding]::UTF8.GetByteCount([string]$script:lake[$name]); Parts = @(($script:lake[$name] | ConvertFrom-Json -AsHashtable)['parts']) } })
+            $script:notebook.Runs.Add([pscustomobject]@{ Parameter = $copy; Content = $content; Files = $files; Bytes = @(foreach ($name in $files) { [System.Text.Encoding]::UTF8.GetByteCount([string]$script:lake[$name]) }); Evidence = $staged; TimeoutMinutes = $TimeoutMinutes })
             $script:clock = $script:clock.AddMinutes($script:notebook.Minutes)
-            if ($file -and $script:lake.Contains($file) -and $script:notebook.JobStatus -eq 'Completed' -and $script:notebook.Mode -ne 'none') {
-                $payload = $script:lake[$file] | ConvertFrom-Json -AsHashtable
+            if ($script:notebook.JobStatus -eq 'Completed' -and $script:notebook.Mode -ne 'none') {
+                foreach ($name in $evidence) {
+                    $script:lake.Remove($name)
+                }
+            }
+            if ($files.Count -gt 0 -and $script:notebook.JobStatus -eq 'Completed' -and $script:notebook.Mode -ne 'none') {
+                $payload = $content | ConvertFrom-Json -AsHashtable
                 $ids = @($payload['parts'] | ForEach-Object { $_.Split(' ')[2] } | Select-Object -Unique)
                 $entries = [System.Collections.Generic.List[object]]::new()
                 foreach ($id in $ids) {
@@ -255,7 +279,9 @@ BeforeAll {
                 $name = $file.Substring($file.LastIndexOf('/') + 1) -replace '\.json$', ''
                 $script:lake[('Files/rca/acks/{0}.ack.json' -f $name)] = ConvertTo-Json -InputObject ([ordered]@{ kind = 'ContosoCare.RcaAck'; version = 1; payload = $named; runId = 'run-test'; documents = @($listed) }) -Depth 5 -Compress
                 if (@($entries | Where-Object { $_['status'] -eq 'skipped' }).Count -eq 0) {
-                    $script:lake.Remove($file)
+                    foreach ($name in $files) {
+                        $script:lake.Remove($name)
+                    }
                 }
             }
             $status = switch ($script:notebook.JobStatus) { 'Completed' { 'Pass' } 'Failed' { 'Fail' } default { 'Warning' } }
@@ -610,6 +636,12 @@ Describe 'The Incident RCA''s sidecars from the scripts (2026-11-23, rca/README.
         $script:notebook.Runs.Count | Should -Be 3 -Because 'at most 3 runs carry sidecars in one save'
         foreach ($run in $script:notebook.Runs) {
             @(($run.Content | ConvertFrom-Json).parts).Count | Should -Be (2 * $size[0]) -Because 'two whole sidecars fit in 64 parts, and a third doesn''t'
+            # In files of at most 64 KiB, which notebookutils keeps whole (2026-12-14): RCA_SIDECAR_FILE, then RCA_SIDECAR_FILES.
+            @($run.Files).Count | Should -BeGreaterThan 1
+            foreach ($bytes in $run.Bytes) {
+                $bytes | Should -BeLessOrEqual 65536
+            }
+            $run.Parameter['RCA_SIDECAR_FILES'] | Should -Be (@($run.Files | Select-Object -Skip 1) -join ',')
         }
         foreach ($run in @($script:notebook.Runs | Select-Object -Skip 1)) {
             $run.Parameter['RCA_ONLY'] | Should -BeTrue -Because 'a drain''s run writes only the sidecars, not a second snapshot'
@@ -641,6 +673,38 @@ Describe 'The Incident RCA''s sidecars from the scripts (2026-11-23, rca/README.
         $script:notebook.Runs.Count | Should -Be 1
         @(Get-TestRequest -Action 'Rca' | ForEach-Object { $_.Request['documentId'] } | Select-Object -Unique | Sort-Object) | Should -Be @($made[0..1].Id | Sort-Object)
         $stop.Line.message | Should -Match '5 sidecar\(s\) wait on the VMs'
+    }
+
+    It 'stages a 90-minute session''s evidence, 6 documents in 33 parts, in files of at most 64 KiB for RCA_EVIDENCE_FILE and RCA_EVIDENCE_FILES, and counts it saved once the notebook took every one (2026-12-14)' {
+        $lines = [System.Collections.Generic.List[string]]::new()
+        $number = 0
+        foreach ($count in 5, 6, 5, 6, 5, 6) {
+            $number++
+            foreach ($index in 1..$count) {
+                $bytes = [byte[]]::new($(if ($index -lt $count) { 2400 } else { 1800 }))
+                [System.Random]::new($number * 100 + $index).NextBytes($bytes)
+                $lines.Add(('DBHUBDEMO-RCA 1 20261210T233200Z-sqlvm01-{0:d4} {1}/{2} {3} {4}' -f $number, $index, $count, ('{0:x64}' -f $number), [System.Convert]::ToBase64String($bytes)))
+            }
+        }
+        $evidence = ConvertTo-Json -InputObject ([ordered]@{ kind = 'ContosoCare.RcaEvidenceParts'; version = 1; sessionId = $null; parts = $lines.ToArray(); status = 'Pass'; message = '6 RCA evidence document(s), 33 part(s), for the history run.' }) -Depth 4 -Compress
+        [System.Text.Encoding]::UTF8.GetByteCount($evidence) | Should -BeGreaterThan 102400 -Because 'in one file, the 2026-12-10 proof read it back cut'
+        $run = InModuleScope DbHubDemo -Parameters @{ C = $script:config; E = $evidence } { Invoke-DemoRcaNotebookRun -Config $C -Parameter ([ordered]@{ SAVE_RESULTS = $true; RESOURCE_GROUP = 'rg-dbhub-demo'; WINDOW_MINUTES = 1440 }) -Token ([securestring]::new()) -Evidence $E }
+        $run.RcaSent | Should -BeTrue
+        $run.RcaSaved | Should -BeTrue -Because $run.RcaNote
+        $staged = @($script:notebook.Runs[0].Evidence)
+        $staged.Count | Should -Be 2
+        foreach ($file in $staged) {
+            $file.Bytes | Should -BeLessOrEqual 65536 -Because $file.Name
+        }
+        $staged[0].Name | Should -Match '^Files/rca/inbox/\d{8}T\d{6}Z-script-[0-9a-f]{8}\.json$'
+        $staged[1].Name | Should -Be ($staged[0].Name -replace '\.json$', '-2.json')
+        $script:notebook.Runs[0].Parameter['RCA_EVIDENCE_FILE'] | Should -Be $staged[0].Name
+        $script:notebook.Runs[0].Parameter['RCA_EVIDENCE_FILES'] | Should -Be $staged[1].Name
+        # Every part once, in order, each document whole in one file: the first three in the first.
+        @($staged | ForEach-Object { @($_.Parts) }) | Should -Be @($lines)
+        @($staged[0].Parts | ForEach-Object { $_.Split(' ')[2] } | Select-Object -Unique) | Should -Be @(1..3 | ForEach-Object { '20261210T233200Z-sqlvm01-{0:d4}' -f $_ })
+        @($run.RcaFiles) | Should -Be @($staged.Name)
+        @($script:lake.Keys | Where-Object { $_ -like 'Files/rca/inbox/*' }) | Should -BeNullOrEmpty
     }
 
     It 'starts no drain run once its 15 minutes have passed (F9)' {

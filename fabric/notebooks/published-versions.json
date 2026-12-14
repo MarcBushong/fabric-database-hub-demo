@@ -639,6 +639,15 @@
           "LAKEHOUSE_ID": "",
           "LAKEHOUSE_NAME": "LH_DatabaseHub"
         }
+      },
+      {
+        "sha256": "df05c7bd8a3394a314d1d7c23b68703773c801c5d65b248500ef1b13329ee872",
+        "since": "2026-12-14",
+        "parameters": {
+          "WORKSPACE_ID": "",
+          "LAKEHOUSE_ID": "",
+          "LAKEHOUSE_NAME": "LH_DatabaseHub"
+        }
       }
     ]
   }

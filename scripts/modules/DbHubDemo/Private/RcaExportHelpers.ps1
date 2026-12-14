@@ -20,6 +20,9 @@ $script:RcaMaxJsonBytes = 16MB
 # rca/README.md, Limits: RCA_EVIDENCE holds at most 64 parts, and RCA_EVIDENCE_FILE at most 262,144 bytes.
 $script:RcaMaxParts = 64
 $script:RcaEvidenceFileBytes = 262144
+# What one staged file holds when a save's evidence or sidecars take several (2026-12-14, rca/README.md, Limits): the
+# notebook reads up to 262,144 bytes of a file, but notebookutils keeps a file whole only to about 100 KB.
+$script:RcaStagedFileBytes = 65536
 $script:RcaEvidenceFilePattern = '^Files/rca/inbox/[A-Za-z0-9][A-Za-z0-9._-]{0,127}\.json$'
 $script:RcaInbox = 'Files/rca/inbox'
 $script:RcaRunCommandPrefix = 'DbHubDemo-Rca-'
@@ -1201,14 +1204,84 @@ function Invoke-DemoRcaScriptExport {
     return $answer
 }
 
+function Split-DemoRcaPartsDocument {
+    <#
+    .SYNOPSIS
+    A staged RCA document (ContosoCare.RcaEvidenceParts or ContosoCare.RcaSidecarParts, compact JSON) as the files a
+    history run reads (2026-12-14, rca/README.md, Limits): the document itself when it's at most 65,536 bytes, or else
+    several of the same members, each at most 64 parts and 65,536 bytes, because notebookutils keeps a file whole only to
+    about 100 KB. A document's part lines go together into the current file when they fit there, or else start the next;
+    one too big for a file alone fills files of its own, in order, which NB_DatabaseHub_LiveActivity joins again. Returns
+    the files' JSON, in order. Pure. Internal.
+    #>
+    [CmdletBinding()]
+    [OutputType([string[]])]
+    param(
+        [Parameter(Mandatory)]
+        [string] $Json
+    )
+
+    if ([System.Text.Encoding]::UTF8.GetByteCount($Json) -le $script:RcaStagedFileBytes) {
+        return $Json
+    }
+    $document = ConvertFrom-Json -InputObject $Json -AsHashtable
+    $make = {
+        param([string[]] $Parts)
+        $copy = [ordered]@{}
+        foreach ($key in @($document.Keys)) {
+            $copy[$key] = $document[$key]
+        }
+        $copy['parts'] = @($Parts)
+        return (ConvertTo-Json -InputObject $copy -Depth 4 -Compress)
+    }
+    $fits = {
+        param([string[]] $Parts)
+        return ($Parts.Count -le $script:RcaMaxParts -and [System.Text.Encoding]::UTF8.GetByteCount((& $make $Parts)) -le $script:RcaStagedFileBytes)
+    }
+    $groups = [ordered]@{}
+    foreach ($line in @($document['parts'])) {
+        $id = ([string]$line).Split(' ')[2]
+        if (-not $groups.Contains($id)) {
+            $groups[$id] = [System.Collections.Generic.List[string]]::new()
+        }
+        $groups[$id].Add([string]$line)
+    }
+    $files = [System.Collections.Generic.List[string]]::new()
+    $current = [System.Collections.Generic.List[string]]::new()
+    foreach ($id in @($groups.Keys)) {
+        $lines = $groups[$id]
+        if ($current.Count -gt 0 -and -not (& $fits ([string[]](@($current) + @($lines))))) {
+            $files.Add((& $make $current.ToArray()))
+            $current.Clear()
+        }
+        if (& $fits ([string[]](@($current) + @($lines)))) {
+            $current.AddRange($lines)
+            continue
+        }
+        foreach ($line in $lines) {
+            if ($current.Count -gt 0 -and -not (& $fits ([string[]](@($current) + @($line))))) {
+                $files.Add((& $make $current.ToArray()))
+                $current.Clear()
+            }
+            $current.Add($line)
+        }
+    }
+    if ($current.Count -gt 0) {
+        $files.Add((& $make $current.ToArray()))
+    }
+    return $files.ToArray()
+}
+
 function Send-DemoRcaEvidenceFile {
     <#
     .SYNOPSIS
     Stages one RCA_EVIDENCE document in the demo lakehouse's Files/rca/inbox for NB_DatabaseHub_LiveActivity's
     RCA_EVIDENCE_FILE (rca/README.md), through OneLake's ADLS Gen2 API with the operator's Storage token
     (Send-DemoOneLakeFile): the workspace role deploy gave them writes it, and nothing is granted. The name is
-    <yyyyMMddTHHmmssZ>-script-<8 hex>.json, which the notebook's clean-up reads for its day-old sweep. Returns Path (''
-    when it wasn't staged) and Error. Never throws. Internal.
+    <yyyyMMddTHHmmssZ>-script-<8 hex>.json, which the notebook's clean-up reads for its day-old sweep. Several documents
+    of one save (Split-DemoRcaPartsDocument, 2026-12-14) go as the first's name with -2, -3, and so on, for
+    RCA_EVIDENCE_FILES. Returns Path (the first; '' when none was staged), Paths, and Error; a file of them that can't be
+    staged takes the others back. Never throws. Internal.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -1217,32 +1290,46 @@ function Send-DemoRcaEvidenceFile {
         [System.Collections.IDictionary] $Config,
 
         [Parameter(Mandatory)]
-        [string] $Evidence
+        [string[]] $Evidence
     )
 
     $workspaceId = [string](Get-DemoMemberValue -InputObject $Config['fabric'] -Name 'workspaceId')
     $lakehouseId = [string](Get-DemoMemberValue -InputObject $Config['fabric'] -Name 'lakehouseId')
     if ($workspaceId -notmatch $script:OneLakeGuidPattern -or $lakehouseId -notmatch $script:OneLakeGuidPattern) {
-        return [pscustomobject]@{ Path = ''; Error = 'the demo lakehouse isn''t resolved' }
+        return [pscustomobject]@{ Path = ''; Paths = @(); Error = 'the demo lakehouse isn''t resolved' }
     }
-    $size = [System.Text.Encoding]::UTF8.GetByteCount($Evidence)
-    if ($size -gt $script:RcaEvidenceFileBytes) {
-        return [pscustomobject]@{ Path = ''; Error = ('it''s {0:N0} bytes, more than the 262,144 the notebook reads' -f $size) }
+    foreach ($text in $Evidence) {
+        $size = [System.Text.Encoding]::UTF8.GetByteCount($text)
+        if ($size -gt $script:RcaEvidenceFileBytes) {
+            return [pscustomobject]@{ Path = ''; Paths = @(); Error = ('it''s {0:N0} bytes, more than the 262,144 the notebook reads' -f $size) }
+        }
     }
-    $path = '{0}/{1}-script-{2}.json' -f $script:RcaInbox, (Get-DemoUtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $stem = '{0}/{1}-script-{2}' -f $script:RcaInbox, (Get-DemoUtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $paths = [System.Collections.Generic.List[string]]::new()
+    $why = ''
     try {
         $token = Get-DemoStorageToken -SubscriptionId ([string]$Config['subscriptionId'])
-        $sent = Send-DemoOneLakeFile -WorkspaceId $workspaceId -LakehouseId $lakehouseId -Path $path -Content $Evidence -Token $token
+        for ($index = 0; $index -lt $Evidence.Count; $index++) {
+            $path = if ($index -eq 0) { $stem + '.json' } else { '{0}-{1}.json' -f $stem, ($index + 1) }
+            $sent = Send-DemoOneLakeFile -WorkspaceId $workspaceId -LakehouseId $lakehouseId -Path $path -Content $Evidence[$index] -Token $token
+            $paths.Add($path)
+            if ([string]$sent.Status -ne 'Pass') {
+                $why = [string]$sent.Error
+                break
+            }
+        }
     }
     catch {
-        return [pscustomobject]@{ Path = ''; Error = (Protect-DemoText -Text $_.Exception.Message) }
+        $why = Protect-DemoText -Text $_.Exception.Message
     }
-    if ([string]$sent.Status -ne 'Pass') {
-        # A file it began to write goes, so nothing is left in Files/.
-        $null = Remove-DemoRcaEvidenceFile -Config $Config -Path $path -Confirm:$false
-        return [pscustomobject]@{ Path = ''; Error = [string]$sent.Error }
+    if ($why) {
+        # What it began to write goes, so nothing is left in Files/.
+        foreach ($path in $paths) {
+            $null = Remove-DemoRcaEvidenceFile -Config $Config -Path $path -Confirm:$false
+        }
+        return [pscustomobject]@{ Path = ''; Paths = @(); Error = $why }
     }
-    return [pscustomobject]@{ Path = $path; Error = '' }
+    return [pscustomobject]@{ Path = $paths[0]; Paths = $paths.ToArray(); Error = '' }
 }
 
 function Remove-DemoRcaEvidenceFile {
@@ -1300,8 +1387,9 @@ function Invoke-DemoRcaNotebookRun {
     RCA_EVIDENCE_FILE (Send-DemoRcaEvidenceFile) when there's some and the workspace's copy of the notebook knows the
     parameter, and deletes the staged file once the job has ended (Remove-DemoRcaEvidenceFile). Returns Run (the run's
     record), RcaSent, RcaSaved (sent, the run completed, and the notebook had deleted the file, which it does once it has
-    written the evidence), RcaFile, RcaNote (why it wasn't sent or saved), and SidecarBatch (the save's sidecar batch that
-    went with it, -Sidecar, 2026-11-23; $null when none did). Internal.
+    written the evidence), RcaFile, RcaFiles (each staged file: evidence past 64 KiB goes in several, 2026-12-14), RcaNote
+    (why it wasn't sent or saved), and SidecarBatch (the save's sidecar batch that went with it, -Sidecar, 2026-11-23;
+    $null when none did). Internal.
 
     .DESCRIPTION
     - A copy of the notebook from before the Incident RCA (Test-DemoFabricNotebookParameter: Known, without the parameter)
@@ -1342,7 +1430,7 @@ function Invoke-DemoRcaNotebookRun {
         [object] $Sidecar = $null
     )
 
-    $answer = [pscustomobject]@{ Run = $null; RcaSent = $false; RcaSaved = $false; RcaFile = ''; RcaNote = ''; SidecarBatch = $null }
+    $answer = [pscustomobject]@{ Run = $null; RcaSent = $false; RcaSaved = $false; RcaFile = ''; RcaFiles = @(); RcaNote = ''; SidecarBatch = $null }
     if ($Evidence) {
         $workspaceId = [string](Get-DemoMemberValue -InputObject $Config['fabric'] -Name 'workspaceId')
         $knows = Test-DemoFabricNotebookParameter -WorkspaceId $workspaceId -Name 'NB_DatabaseHub_LiveActivity' -Parameter 'RCA_EVIDENCE_FILE' -Token $Token
@@ -1350,9 +1438,27 @@ function Invoke-DemoRcaNotebookRun {
             $answer.RcaNote = 'the workspace''s NB_DatabaseHub_LiveActivity is from before the Incident RCA (2026-11-20), so it would ignore it'
         }
         else {
-            $staged = Send-DemoRcaEvidenceFile -Config $Config -Evidence $Evidence
+            # Evidence past one file of 64 KiB goes in several (2026-12-14, rca/README.md, Limits), when the workspace's
+            # copy of the notebook reads RCA_EVIDENCE_FILES, or its definition can't be read; an older copy gets one file,
+            # as before.
+            $files = @($Evidence)
+            if ([System.Text.Encoding]::UTF8.GetByteCount($Evidence) -gt $script:RcaStagedFileBytes) {
+                $knowsFiles = Test-DemoFabricNotebookParameter -WorkspaceId $workspaceId -Name 'NB_DatabaseHub_LiveActivity' -Parameter 'RCA_EVIDENCE_FILES' -Token $Token
+                if (-not ([bool]$knowsFiles.Known -and -not [bool]$knowsFiles.Has)) {
+                    $files = @(Split-DemoRcaPartsDocument -Json $Evidence)
+                }
+            }
+            $staged = Send-DemoRcaEvidenceFile -Config $Config -Evidence $files
             if ($staged.Path) {
+                $stagedPaths = Get-DemoMemberValue -InputObject $staged -Name 'Paths'
+                $answer.RcaFiles = @($stagedPaths | Where-Object { $_ })
+                if ($answer.RcaFiles.Count -eq 0) {
+                    $answer.RcaFiles = @($staged.Path)
+                }
                 $Parameter['RCA_EVIDENCE_FILE'] = $staged.Path
+                if ($answer.RcaFiles.Count -gt 1) {
+                    $Parameter['RCA_EVIDENCE_FILES'] = @($answer.RcaFiles | Select-Object -Skip 1) -join ','
+                }
                 $answer.RcaSent = $true
                 $answer.RcaFile = $staged.Path
             }
@@ -1370,9 +1476,14 @@ function Invoke-DemoRcaNotebookRun {
             $Sidecar.NotebookOld = $true
         }
         else {
-            $sidecarBatch = Send-DemoRcaSidecarBatch -Config $Config -Sidecar $Sidecar
+            $sidecarBatch = Send-DemoRcaSidecarBatch -Config $Config -Sidecar $Sidecar -FabricToken $Token
             if ($null -ne $sidecarBatch -and $sidecarBatch.Path) {
                 $Parameter['RCA_SIDECAR_FILE'] = $sidecarBatch.Path
+                $batchPaths = Get-DemoMemberValue -InputObject $sidecarBatch -Name 'Paths'
+                $more = @($batchPaths | Where-Object { $_ } | Select-Object -Skip 1)
+                if ($more.Count -gt 0) {
+                    $Parameter['RCA_SIDECAR_FILES'] = $more -join ','
+                }
             }
         }
         $answer.SidecarBatch = $sidecarBatch
@@ -1386,7 +1497,13 @@ function Invoke-DemoRcaNotebookRun {
     }
     finally {
         if ($answer.RcaFile -and $ended) {
-            $removed = Remove-DemoRcaEvidenceFile -Config $Config -Path $answer.RcaFile -Confirm:$false
+            # Each staged file (RCA_EVIDENCE_FILE and those in RCA_EVIDENCE_FILES): the evidence counts as taken only when
+            # the notebook had deleted every one.
+            $removals = @(foreach ($file in $answer.RcaFiles) { Remove-DemoRcaEvidenceFile -Config $Config -Path $file -Confirm:$false })
+            $removed = [pscustomobject]@{
+                Deleted = $removals.Count -gt 0 -and @($removals | Where-Object { -not [bool](Get-DemoMemberValue -InputObject $_ -Name 'Deleted') }).Count -eq 0
+                Found = @($removals | Where-Object { [bool](Get-DemoMemberValue -InputObject $_ -Name 'Found') }).Count -gt 0
+            }
         }
         if ($null -ne $sidecarBatch) {
             Complete-DemoRcaSidecarBatch -Config $Config -Batch $sidecarBatch -Run $answer.Run
@@ -2577,8 +2694,11 @@ function Send-DemoRcaSidecarBatch {
     ContosoCare.RcaSidecarParts document goes to Files/rca/inbox/sidecar-<yyyyMMddTHHmmssZ>-script-<8 hex>.json, the name
     the notebook's sidecar sweep matches and its day-old sweep of evidence files never does, through OneLake's ADLS Gen2
     API with the operator's Storage token (Send-DemoOneLakeFile), as Send-DemoRcaEvidenceFile stages the evidence: nothing
-    is granted. Records the batch (Number, Path, Ids, Parts, Bytes, Ack, Note) in -Sidecar and returns it, or $null when
-    nothing is left to stage. Never throws. Internal.
+    is granted. A payload past 64 KiB goes in several files (Split-DemoRcaPartsDocument, 2026-12-14), the first's name
+    with -2, -3, and so on, for RCA_SIDECAR_FILES, when -FabricToken is given and the workspace's copy of the notebook
+    reads that parameter, or its definition can't be read; otherwise in one, as before. Records the batch (Number, Path,
+    Paths, Ids, Parts, Bytes, Ack, Note) in -Sidecar and returns it, or $null when nothing is left to stage. Never throws.
+    Internal.
     #>
     [CmdletBinding()]
     [OutputType([pscustomobject])]
@@ -2587,7 +2707,10 @@ function Send-DemoRcaSidecarBatch {
         [System.Collections.IDictionary] $Config,
 
         [Parameter(Mandatory)]
-        [object] $Sidecar
+        [object] $Sidecar,
+
+        [AllowNull()]
+        [securestring] $FabricToken = $null
     )
 
     $staged = @(foreach ($item in $Sidecar.Batches) { @($item.Ids) })
@@ -2607,7 +2730,7 @@ function Send-DemoRcaSidecarBatch {
     if (@($payload.Ids).Count -eq 0) {
         return $null
     }
-    $batch = [pscustomobject]@{ Number = ($Sidecar.Batches.Count + 1); Path = ''; Ids = @($payload.Ids); Parts = $payload.Parts; Bytes = $payload.Bytes; Ack = $null; Note = '' }
+    $batch = [pscustomobject]@{ Number = ($Sidecar.Batches.Count + 1); Path = ''; Paths = @(); Ids = @($payload.Ids); Parts = $payload.Parts; Bytes = $payload.Bytes; Ack = $null; Note = '' }
     $Sidecar.Batches.Add($batch)
     $workspaceId = [string](Get-DemoMemberValue -InputObject $Config['fabric'] -Name 'workspaceId')
     $lakehouseId = [string](Get-DemoMemberValue -InputObject $Config['fabric'] -Name 'lakehouseId')
@@ -2615,22 +2738,39 @@ function Send-DemoRcaSidecarBatch {
         $batch.Note = 'not staged: the demo lakehouse isn''t resolved'
         return $batch
     }
-    $path = '{0}/sidecar-{1}-script-{2}.json' -f $script:RcaInbox, (Get-DemoUtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $files = @($payload.Json)
+    if ($null -ne $FabricToken -and $payload.Bytes -gt $script:RcaStagedFileBytes) {
+        $knowsFiles = Test-DemoFabricNotebookParameter -WorkspaceId $workspaceId -Name 'NB_DatabaseHub_LiveActivity' -Parameter 'RCA_SIDECAR_FILES' -Token $FabricToken
+        if (-not ([bool]$knowsFiles.Known -and -not [bool]$knowsFiles.Has)) {
+            $files = @(Split-DemoRcaPartsDocument -Json $payload.Json)
+        }
+    }
+    $stem = '{0}/sidecar-{1}-script-{2}' -f $script:RcaInbox, (Get-DemoUtcNow).ToString("yyyyMMdd'T'HHmmss'Z'", [System.Globalization.CultureInfo]::InvariantCulture), [guid]::NewGuid().ToString('N').Substring(0, 8)
+    $paths = [System.Collections.Generic.List[string]]::new()
     try {
         $token = Get-DemoStorageToken -SubscriptionId ([string]$Config['subscriptionId'])
-        $sent = Send-DemoOneLakeFile -WorkspaceId $workspaceId -LakehouseId $lakehouseId -Path $path -Content $payload.Json -Token $token
+        for ($index = 0; $index -lt $files.Count; $index++) {
+            $path = if ($index -eq 0) { $stem + '.json' } else { '{0}-{1}.json' -f $stem, ($index + 1) }
+            $sent = Send-DemoOneLakeFile -WorkspaceId $workspaceId -LakehouseId $lakehouseId -Path $path -Content $files[$index] -Token $token
+            $paths.Add($path)
+            if ([string]$sent.Status -ne 'Pass') {
+                $batch.Note = 'not staged: {0}' -f [string]$sent.Error
+                break
+            }
+        }
     }
     catch {
         $batch.Note = 'not staged: {0}' -f (Protect-DemoText -Text $_.Exception.Message)
+    }
+    if ($batch.Note) {
+        # What it began to write goes, so nothing is left in Files/.
+        foreach ($path in $paths) {
+            $null = Remove-DemoRcaSidecarFile -Config $Config -Path $path -Confirm:$false
+        }
         return $batch
     }
-    if ([string]$sent.Status -ne 'Pass') {
-        # A file it began to write goes, so nothing is left in Files/.
-        $null = Remove-DemoRcaSidecarFile -Config $Config -Path $path -Confirm:$false
-        $batch.Note = 'not staged: {0}' -f [string]$sent.Error
-        return $batch
-    }
-    $batch.Path = $path
+    $batch.Path = $paths[0]
+    $batch.Paths = $paths.ToArray()
     return $batch
 }
 
@@ -2789,7 +2929,11 @@ function Complete-DemoRcaSidecarBatch {
         return
     }
     if (($status -ne 'Warning' -and -not $job) -or $job -eq 'Deduped') {
-        $null = Remove-DemoRcaSidecarFile -Config $Config -Path $Batch.Path -Confirm:$false
+        $paths = Get-DemoMemberValue -InputObject $Batch -Name 'Paths'
+        $paths = @(@($paths) + @($Batch.Path) | Where-Object { $_ } | Select-Object -Unique)
+        foreach ($path in $paths) {
+            $null = Remove-DemoRcaSidecarFile -Config $Config -Path $path -Confirm:$false
+        }
         $Batch.Note = if ($job -eq 'Deduped') { 'not read: the history run was deduplicated' } else { 'not read: the history run didn''t start' }
         return
     }
@@ -2844,7 +2988,7 @@ function Invoke-DemoRcaSidecarDrain {
         if ($minutes -lt 1) {
             break
         }
-        $batch = Send-DemoRcaSidecarBatch -Config $Config -Sidecar $Sidecar
+        $batch = Send-DemoRcaSidecarBatch -Config $Config -Sidecar $Sidecar -FabricToken $Token
         if ($null -eq $batch -or -not $batch.Path) {
             break
         }
@@ -2857,6 +3001,11 @@ function Invoke-DemoRcaSidecarDrain {
         $runParameter['SAVE_RESULTS'] = $false
         $runParameter['RCA_ONLY'] = $true
         $runParameter['RCA_SIDECAR_FILE'] = $batch.Path
+        $batchPaths = Get-DemoMemberValue -InputObject $batch -Name 'Paths'
+        $more = @($batchPaths | Where-Object { $_ } | Select-Object -Skip 1)
+        if ($more.Count -gt 0) {
+            $runParameter['RCA_SIDECAR_FILES'] = $more -join ','
+        }
         $run = $null
         try {
             $run = Invoke-DemoFabricNotebookRun -Config $Config -Name 'NB_DatabaseHub_LiveActivity' -Parameter $runParameter -Token $Token -TimeoutMinutes ([System.Math]::Min(120, $minutes)) -PollSeconds $PollSeconds
